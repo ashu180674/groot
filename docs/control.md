@@ -46,10 +46,26 @@ during steps. Toggle it with ⌥⇧B.
 A task works in one app at a time: the one in front when you asked, or the one
 Groot opened or last clicked. Before each step Groot brings that app to the
 front, switching to its desktop if it is on another one or in full screen,
-because macOS ignores clicks on windows of an app that isn't in front. If you
-click into another app during a task, Groot brings its app back at the next
-step. Each screenshot shows the display that app is on, so it works on any
-display. Screenshots can still include other windows on that display.
+because macOS ignores clicks on windows of an app that isn't in front. Each
+screenshot shows the display that app is on, so it works on any display.
+Screenshots can still include other windows on that display.
+
+**Going back to your own work.** Switch to another app during a task and yours
+stays in front. Groot goes on behind it:
+
+- **Looking** never switches windows. Groot sees its own window alone, wherever it
+  is; a covered browser or Electron window (Slack, VS Code), which stops drawing,
+  it reads as text.
+- **Clicking** a button, link, tab or checkbox works from behind. Since you are
+  looking elsewhere, Groot asks about more buttons (also Accept, Merge, Share,
+  Install and the like).
+- **Typing, keys, scrolling, dragging and menus** need the window in front, and so
+  does opening another app or page. Groot waits until you come back or haven't
+  touched the keyboard, mouse or trackpad for 3 seconds, does the step, and
+  gives you your app back. After a minute without a pause it leaves that step out
+  and tells you what is left.
+
+The first app or page a task opens still comes to the front at once.
 
 ## Talking over a task
 

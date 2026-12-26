@@ -163,7 +163,8 @@ reminders. A notebook document and a tool's output are drawn from the same block
    off-limits apps and password fields, or asks the user (**Do it** / **Stop** in the Groot panel, clicked or said: `Confirm.swift`)
    before a Send/Buy/Delete-style click or a Return in a messaging app. Then the
    helper brings the task's app to the front through Accessibility (macOS
-   drops clicks on an app that isn't), finds the window the last screenshot
+   drops clicks on an app that isn't; once the user has gone to another app, it
+   works behind theirs as far as it can: `ControlBehind.swift`), finds the window the last screenshot
    showed at that point wherever it has moved, and sends input directly to
    that window. `ControlInput.swift` builds the events, setting the point
    within the window that AppKit reads (`WindowLocation`), and draws a

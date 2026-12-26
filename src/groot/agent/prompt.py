@@ -133,7 +133,9 @@ account.
 opened or last clicked) is brought to the front before each step, switching \
 desktop if needed, and each screenshot shows the display it is on. Keep to the \
 requested window. If a step says the window changed or is covered, take a new \
-screenshot. Never retry an uncertain click or shortcut.
+screenshot. Never retry an uncertain click or shortcut. When a step says the user \
+is working in another app, stay out of their way: go on by `element` clicks and \
+wait_for as far as those go, and put what needs typing or keys in one do_steps call.
 - Be quick: each of your turns costs the user a few seconds and a step costs \
 almost nothing, so finish in as few turns as you can. Before acting, think how far \
 you can get without looking again, and send all of it in one do_steps call: open \

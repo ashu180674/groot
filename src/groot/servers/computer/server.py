@@ -5,8 +5,9 @@ site, moving a window to another display) that the macOS helper performs while
 the user watches. The helper waits until the screen has answered the step (it
 changed, then held still), says so when nothing changed, and answers with a
 fresh screenshot of the display the task's app is on, with that app brought to
-the front. The helper is the guard, in code the model cannot talk past: it
-acts only during a question it sent, refuses
+the front. Once the user has gone to another app, theirs stays in front: the
+answer is then that window alone, or what it says as text. The helper is the
+guard, in code the model cannot talk past: it acts only during a question it sent, refuses
 terminals, password managers and password fields, asks the user before a
 Send/Buy/Delete-style click or a Return that sends a message, and stops at Esc.
 A card can be answered in the user's own words ("change Friday to Monday"): the

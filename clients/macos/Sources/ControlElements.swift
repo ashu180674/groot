@@ -146,7 +146,7 @@ enum Elements {
     /// Electron's setting, only the one VoiceOver uses, which every other Mac
     /// app has too and should not be given. All of them ship this loader, for
     /// web pages installed as apps.
-    private static func isChromium(_ pid: pid_t) -> Bool {
+    static func isChromium(_ pid: pid_t) -> Bool {
         guard let bundle = NSRunningApplication(processIdentifier: pid)?.bundleURL else { return false }
         let frameworks = bundle.appending(path: "Contents/Frameworks")
         let names = (try? FileManager.default.contentsOfDirectory(atPath: frameworks.path)) ?? []
@@ -258,13 +258,20 @@ enum Elements {
         return labels
     }
 
+    private static func names(of element: AXUIElement, role: String) -> [String] {
+        names(from: AX.values(element, naming), role: role)
+    }
+
+    /// The attributes a control's names come from, in the order `names(from:)` reads them.
+    nonisolated static let naming = [
+        kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute, kAXValueAttribute,
+        kAXTitleUIElementAttribute,
+    ]
+
     /// What people call a control: its title, description, placeholder or the
     /// label beside it. A field's contents are not its name; a static text's are.
-    private static func names(of element: AXUIElement, role: String) -> [String] {
-        let own = [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute]
-            + (fields.contains(role) ? [] : [kAXValueAttribute])
-        let found = AX.values(element, own + [kAXTitleUIElementAttribute])
-        var names = found.dropLast().compactMap { $0 as? String }
+    nonisolated static func names(from found: [CFTypeRef?], role: String) -> [String] {
+        var names = found.prefix(fields.contains(role) ? 3 : 4).compactMap { $0 as? String }
         if let label = found.last ?? nil, CFGetTypeID(label) == AXUIElementGetTypeID() {
             // The type was checked on the line above.
             names += AX.values(label as! AXUIElement, [kAXValueAttribute, kAXTitleAttribute])
@@ -279,7 +286,7 @@ enum Elements {
     }
 
     /// Lower case, single spaces, without a trailing colon or ellipsis.
-    static func normal(_ text: String) -> String {
+    nonisolated static func normal(_ text: String) -> String {
         text.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
             .trimmingCharacters(in: CharacterSet(charactersIn: ":…. "))
     }

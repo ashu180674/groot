@@ -153,6 +153,13 @@ enum ControlRules {
     private static let finder = "com.apple.finder"
     private static let mail = "com.apple.mail"
 
+    /// Words on a button, beside those of `Commit`, that ask first for a press the
+    /// user can't see coming and stop.
+    private static let committingUnseen =
+        #"\b(accept|agree|allow|approve|apply|authori[sz]e|call|cancel \w+|close account|decline|deploy|"#
+        + #"disable|discard|donate|empty|end (call|meeting)|enroll?|follow|grant|install|invite|join|leave|"#
+        + #"merge|overwrite|quit|reject|release|replace|reset|revoke|rsvp|run|share|sign|"#
+        + #"trial|unfollow|uninstall|unsubscribe|upgrade|upload)\b"#
     /// Longer labels are content (a video title), not a button's action.
     private static let buttonWords = 4
 
@@ -181,6 +188,19 @@ enum ControlRules {
     static func click(_ spot: Spot, byName name: String) -> ControlDecision {
         let seen = click(spot)
         return seen == .allow ? click(Spot(label: name, app: spot.app, bundleID: spot.bundleID)) : seen
+    }
+
+    /// A press in a window behind the others, which nobody is watching: asks
+    /// about more words, and about a button however long its label is. A
+    /// link's long label is still content (the subject of a mail).
+    static func pressUnseen(_ spot: Spot, isButton: Bool) -> ControlDecision {
+        if case .refuse = app(spot.bundleID) { return app(spot.bundleID) }
+        let label = spot.label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard isButton || label.split(whereSeparator: \.isWhitespace).count <= buttonWords else { return .allow }
+        let unseen = label.range(of: committingUnseen, options: [.regularExpression, .caseInsensitive]) != nil
+        // A word of no kind counts as the gravest: no yes to anything else covers it.
+        guard let commit = Commit(label: label) ?? (unseen ? .pay : nil) else { return .allow }
+        return .confirm("Press “\(label)” in \(spot.app)", commit)
     }
 
     /// A drag can press a button where it starts and drop onto one where it
@@ -266,6 +286,21 @@ enum ControlRules {
                                                 byName: "bin"), .confirm("Click “Delete” in Mail", .remove)),
             ("Reply by name", click(Spot(label: "Reply", app: "Mail", bundleID: "com.apple.mail"), byName: "reply"),
              .allow),
+            ("Merge, unseen", pressUnseen(Spot(label: "Merge pull request", app: "Chrome", bundleID: "com.google.Chrome"),
+                                          isButton: true), .confirm("Press “Merge pull request” in Chrome", .pay)),
+            ("a long button, unseen", pressUnseen(Spot(label: "Yes, send it to all of the guests", app: "Calendar",
+                                                       bundleID: "com.apple.iCal"), isButton: true),
+             .confirm("Press “Yes, send it to all of the guests” in Calendar", .send)),
+            ("a long link, unseen", pressUnseen(Spot(label: "Please confirm your booking for Friday", app: "Chrome",
+                                                     bundleID: "com.google.Chrome"), isButton: false), .allow),
+            ("Next, unseen", pressUnseen(Spot(label: "Next", app: "Chrome", bundleID: "com.google.Chrome"),
+                                         isButton: true), .allow),
+            ("Cancel, unseen", pressUnseen(Spot(label: "Cancel", app: "Chrome", bundleID: "com.google.Chrome"),
+                                           isButton: true), .allow),
+            ("Cancel plan, unseen", pressUnseen(Spot(label: "Cancel plan", app: "Chrome", bundleID: "com.google.Chrome"),
+                                                isButton: true), .confirm("Press “Cancel plan” in Chrome", .pay)),
+            ("a terminal, unseen", pressUnseen(Spot(label: "OK", app: "Terminal", bundleID: "com.apple.Terminal"),
+                                               isButton: true), .refuse("Groot doesn't control terminals.")),
             ("password field", type(role: "AXTextField", subrole: "AXSecureTextField", bundleID: "com.apple.Safari"),
              .refuse("Groot doesn't type into password fields.")),
             ("search field", type(role: "AXTextField", subrole: nil, bundleID: "com.google.Chrome"), .allow),

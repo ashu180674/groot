@@ -172,7 +172,10 @@ step (`Consent`): to the card right before it, or, for sending only, by ordering
 it ("submit it") when nothing has changed since. It holds in one window, and
 anything else the user says ends it. Only a plain yes is a yes
 (`SpokenAnswer`): any other reply means the step isn't done, and goes to the model
-as the user's own words (`HelperReply.said`), never as a tool's result. Anything that reaches another system or
+as the user's own words (`HelperReply.said`), never as a tool's result. Once the user has gone
+to another app, never bring the task's in front of it just to look: `ControlBehind.swift`
+reads the window and presses its controls where it is, asking about more kinds of button,
+and what needs the front waits for a pause and gives it back. Anything that reaches another system or
 other people is at least `reversible_write`. Such a tool becomes a `PendingAction`, shown in full, and
 runs only through `core/actions.py` after the user confirms it, exactly as
 stored.
