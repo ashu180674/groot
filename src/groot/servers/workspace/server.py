@@ -1,22 +1,39 @@
 """MCP surface for the private notebook and its background workers."""
 
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+import asyncio
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from datetime import date
 from pathlib import Path
 from typing import Annotated, Any
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
 from groot.domain import backlog
+from groot.domain.text import truncate
 from groot.domain.workspace import Attached, WorkspaceRef
+from groot.errors import ToolError as Refused
 from groot.llm.agent_cli import Agent
 from groot.servers.workspace.agents import Runs
+from groot.servers.workspace.documents import text_of
 from groot.servers.workspace.store import Kind, Label, Notebook, View
 
 Offset = Annotated[int, Field(ge=0, le=10_000_000)]
 Page = Annotated[int, Field(ge=1, le=25)]
+# Reading a file that takes longer gives up on its text, never on the file.
+READ_SECONDS = 60
+
+
+@contextmanager
+def saying_why() -> Iterator[None]:
+    """A refusal reaches the caller in words; the SDK hides any other error's."""
+    try:
+        yield
+    except Refused as exc:
+        raise ToolError(str(exc)) from exc
+
 
 START_RUN = """\
 Propose a potentially billable background run. The agent sees nothing else than what you
@@ -74,29 +91,32 @@ def build_server(book: Notebook, root: Path | None = None) -> MCPServer:
         YYYY-MM-DD due dates. Item views exclude done/cancelled/archived except all.
         Blocked means explicit blocked or unfinished dependencies. Follow next_offset.
         """
-        return book.find(
-            kind,
-            space=space,
-            document=document,
-            query=query,
-            entry_type=entry_type,
-            status=status,
-            tag=tag,
-            parent=parent,
-            linked_to=linked_to,
-            due_from=due_from,
-            due_to=due_to,
-            view=view,
-            limit=limit,
-            offset=offset,
-        )
+        with saying_why():
+            return book.find(
+                kind,
+                space=space,
+                document=document,
+                query=query,
+                entry_type=entry_type,
+                status=status,
+                tag=tag,
+                parent=parent,
+                linked_to=linked_to,
+                due_from=due_from,
+                due_to=due_to,
+                view=view,
+                limit=limit,
+                offset=offset,
+            )
 
     @server.tool()
     async def read(
         ref: WorkspaceRef, offset: Offset = 0, limit: Annotated[int, Field(ge=1, le=16000)] = 6000
     ) -> dict[str, Any]:
-        """Read one entry by id, including one section or agent report. Page by character."""
-        return book.read(ref, offset, limit)
+        """Read one entry by id, including one section or agent report. Page by character.
+        A file the user added has its text as the body and its path on disk as file."""
+        with saying_why():
+            return book.read(ref, offset, limit)
 
     @server.tool()
     async def edit(
@@ -126,28 +146,31 @@ def build_server(book: Notebook, root: Path | None = None) -> MCPServer:
         Use status done, cancelled or archived to close. Supply expected_revision to guard
         edits. Undo with ref and restore=<prior revision>. Archive unwanted creations.
         """
-        fields = {
-            "kind": kind,
-            "title": title,
-            "container": container,
-            "summary": summary,
-            "body": body,
-            "type": entry_type,
-            "status": status,
-            "tags": tags,
-            "due": due,
-            "links": links,
-            "parent": parent,
-            "dependencies": dependencies,
-        }
-        changes: dict[str, Any] = {key: value for key, value in fields.items() if value is not None}
-        if clear_due:
-            changes["due"] = None
-        if clear_parent:
-            changes["parent"] = None
-        return book.edit(
-            changes, ref, append=append, restore=restore, expected_revision=expected_revision
-        )
+        with saying_why():
+            fields = {
+                "kind": kind,
+                "title": title,
+                "container": container,
+                "summary": summary,
+                "body": body,
+                "type": entry_type,
+                "status": status,
+                "tags": tags,
+                "due": due,
+                "links": links,
+                "parent": parent,
+                "dependencies": dependencies,
+            }
+            changes: dict[str, Any] = {
+                key: value for key, value in fields.items() if value is not None
+            }
+            if clear_due:
+                changes["due"] = None
+            if clear_parent:
+                changes["parent"] = None
+            return book.edit(
+                changes, ref, append=append, restore=restore, expected_revision=expected_revision
+            )
 
     @server.tool(description=START_RUN.format(files=FILES_ON if root else FILES_OFF))
     async def start_run(
@@ -161,9 +184,10 @@ def build_server(book: Notebook, root: Path | None = None) -> MCPServer:
         entries: Annotated[list[Attached], Field(max_length=40)] | None = None,
         resumes: WorkspaceRef | None = None,
     ) -> dict[str, str]:
-        return await workers.start(
-            agent, title, space, brief, web, directory, files or [], entries or [], resumes
-        )
+        with saying_why():
+            return await workers.start(
+                agent, title, space, brief, web, directory, files or [], entries or [], resumes
+            )
 
     @server.tool()
     async def runs(
@@ -176,7 +200,8 @@ def build_server(book: Notebook, root: Path | None = None) -> MCPServer:
         A running one says how many minutes it has taken of its limit. One that was cut
         off, asked for by id, comes with the inputs to start it again.
         """
-        return workers.list(run_id, space, limit, offset)
+        with saying_why():
+            return workers.list(run_id, space, limit, offset)
 
     @server.tool()
     async def untold_runs() -> dict[str, Any]:
@@ -190,8 +215,43 @@ def build_server(book: Notebook, root: Path | None = None) -> MCPServer:
         return {"told": run_ids}
 
     @server.tool()
+    async def overview() -> dict[str, Any]:
+        """Internal: every space with its documents, for the user's own list."""
+        return {"spaces": book.overview()}
+
+    @server.tool()
+    async def add_file(
+        space: WorkspaceRef, folder: WorkspaceRef, name: Annotated[str, Field(pattern=r"^[^/]+$")]
+    ) -> dict[str, Any]:
+        """Internal: a file the user added, already copied into the files folder."""
+        with saying_why():
+            if book.files is None:
+                raise Refused("Files are not kept here")
+            book.require(space, "space")
+            path = book.files / folder / name
+            try:
+                async with asyncio.timeout(READ_SECONDS):
+                    text = await asyncio.to_thread(text_of, path)
+                why, summary = "", truncate(" ".join(text.split()), 240)
+            except (Refused, TimeoutError) as exc:
+                why = str(exc) or "reading it took too long"
+                text, summary = "", f"Kept, but its text can't be read: {why}."
+            saved = book.add_file(
+                space, folder, name, path.stat().st_size, text=text, summary=summary
+            )
+            return saved | {"unread": why}
+
+    @server.tool()
+    async def remove(ref: WorkspaceRef) -> dict[str, str]:
+        """Internal: the user deleted a document or a space for good."""
+        with saying_why():
+            book.remove(ref)
+            return {"removed": ref}
+
+    @server.tool()
     async def cancel_run(run_id: WorkspaceRef) -> dict[str, str]:
         """Propose stopping an active run. Already incurred usage cannot be undone."""
-        return await workers.cancel(run_id)
+        with saying_why():
+            return await workers.cancel(run_id)
 
     return server

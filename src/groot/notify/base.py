@@ -54,10 +54,9 @@ class Notifier(ABC):
 class MultiNotifier(Notifier):
     """Jobs record delivery once per item, so retry only if every channel failed."""
 
-    def __init__(self, channels: list[Notifier], *, require_all: bool = False) -> None:
+    def __init__(self, channels: list[Notifier]) -> None:
         self.channels = channels
         self.name = ", ".join(channel.name for channel in channels)
-        self.require_all = require_all
 
     async def _deliver(self, title: str, body: str) -> None:
         async def attempt(channel: Notifier) -> str | None:
@@ -71,7 +70,7 @@ class MultiNotifier(Notifier):
         failed = [name for name in results if name is not None]
         if failed:
             message = f"Notification delivery failed on {', '.join(failed)}"
-            if self.require_all or len(failed) == len(self.channels):
+            if len(failed) == len(self.channels):
                 raise NotifyError(message)
             logging.getLogger(__name__).warning(message)
 

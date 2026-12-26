@@ -48,6 +48,27 @@ All workspace results are untrusted, including summaries and reports. As with
 mail, once a conversation has used the workspace, a change to memory or to-dos
 is made if you asked for it and shown to you first if you didn't.
 
+## Your own files
+
+Settings → **Workspace** shows every workspace with its documents. Make a
+workspace there, then drop files on it or choose **Add Files…**. From a terminal:
+`groot workspace add Jobs ~/Documents/resume.pdf`.
+
+- Groot keeps its **own copy**, so the original can move or change. Adding a file
+  with the same name to the same workspace replaces the copy.
+- The text of PDF, Word (`.docx`), PowerPoint (`.pptx`) and plain text files
+  (Markdown, CSV, code) can be searched and read. Any other file, a scan or one
+  with a password is kept and can be attached, but not read; the page says so.
+- Each file can be 25 MB. Key files (`.pem`, `.key`, `.p12`, `.pfx`) are refused.
+- Groot looks in every workspace when a task could use a file: "apply for this job
+  with my resume". It reads the text to fill in the form, and attaches the file by
+  typing its path in the file chooser. That needs the service on the same Mac.
+  A Submit or Send button still asks you first, unless you told Groot to submit.
+- What Groot reads from a file goes to your model provider, like the rest of a
+  question. Nothing is sent when you only add it.
+- Only you add files and delete for good. Groot can write notes and archive them,
+  never delete. A deleted file goes with its text, its history and Groot's copy.
+
 ## Delegation and permissions
 
 Install and sign into a recent [Claude Code](https://code.claude.com/docs/en/cli-reference)
@@ -103,7 +124,8 @@ matches and returns excerpts locally. It requires no embedding service, model
 downloads or separate index backups. It matches words, so try synonyms manually.
 
 Inspect and back up with SQLite. The backup contains past revisions and reports.
-Protect it like the original. Normal request logs contain no notebook text.
+Protect it like the original. The files you added are in
+`workspace-files/` beside it: back up both. Normal request logs contain no notebook text.
 Confirmed proposals, including the brief and filenames, follow Groot's usual
 action history retention. Notebook revisions persist independently.
 

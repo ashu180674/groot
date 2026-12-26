@@ -17,7 +17,7 @@ mail; `google_calendar` stays on.
 
 **In the helper:** Settings… → **MCP Servers** → **Add Server**.
 
-1. Pick a preset (**Jira and Confluence**, **Slack**, **GitHub**, **Web search**) or **Custom**.
+1. Pick a preset (**Jira and Confluence**, **Slack**, **GitHub**, **Web search**, [**Google Drive, Docs and Sheets**](google-drive.md)) or **Custom**.
 2. A preset fills in the command or web address. Add your tokens, if it asks for any. Read the
    project it links to first: a preset runs third-party code with your token.
 3. **Save**. The helper restarts the service.
@@ -40,6 +40,31 @@ groot mcp list
 ```
 
 Restart `groot serve` after a change from the command line.
+
+## Servers that sign in through the browser
+
+Some hosted servers ask you to log in (OAuth) instead of taking a token. In
+**Add Server** → **Custom**, choose **A web address**, enter it and tick
+**Signs in through the browser**. **Save** opens your browser at the server's
+own sign-in page: log in and approve, and Groot restarts the service with it
+and lists its tools. No terminal needed. Its card then shows whether you are
+signed in, with **Sign In Again** and **Sign Out**.
+
+From the command line:
+
+```sh
+groot mcp add tracker --url https://mcp.example.com/mcp --oauth
+groot mcp login tracker     # opens the browser; waits up to 5 minutes
+groot mcp logout tracker    # forgets the sign-in
+```
+
+Groot registers itself with the server's sign-in service the first time, then
+keeps the tokens owner-only in `~/.groot/mcp-auth/<name>.json`, refreshing them
+when they expire. They are never listed or logged, and removing the server
+or changing its address deletes them, so you sign in again at the new one. A server that isn't signed in, or whose sign-in has run out for
+good, is skipped with a note to sign in from Settings: the service never opens
+your browser by itself. The browser's answer comes back to
+`http://127.0.0.1:8767/callback`, so that port must be free while you sign in.
 
 ## Web search
 
@@ -121,11 +146,11 @@ briefing = [{ "title" = "Tickets", "tool" = "jira_search", "arguments" = { "jql"
 ## Add a preset
 
 Add an entry to `config/mcp_presets.toml` (title, about, docs, command and
-args or url, and the env or header names with hints). It appears under
+args or url, the env or header names with hints, and the levels its tools start
+with if they are known). It appears under
 **Add Server** at once.
 
 ## Not yet
 
-Servers that sign in through the browser (OAuth), such as some hosted
-Microsoft and Atlassian servers, aren't supported yet. Use one that takes a
-token.
+Servers that only speak the older SSE transport aren't supported: Groot
+connects to a web address with Streamable HTTP.

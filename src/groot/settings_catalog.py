@@ -10,17 +10,20 @@ import asyncio
 import os
 import sys
 from collections.abc import Awaitable, Callable
+from dataclasses import asdict
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast, get_args, get_origin
 from zoneinfo import available_timezones
 
+from annotated_types import Ge, Le
 from pydantic import SecretStr, ValidationError
 from pydantic.fields import FieldInfo
 from pydantic_settings import SettingsError
 
 from groot import envfile
 from groot.config import NOTIFY_CHANNELS, Settings
+from groot.core.quiet import preview
 from groot.errors import ConfigError, GrootError, NotifyError
 from groot.notify.registry import build_notifier
 
@@ -279,6 +282,28 @@ def _shown(value: object) -> object:
     return value
 
 
+def _range(field: FieldInfo) -> str:
+    """The numbers a setting takes, in words; empty when any will do."""
+    low = next((rule.ge for rule in field.metadata if isinstance(rule, Ge)), None)
+    high = next((rule.le for rule in field.metadata if isinstance(rule, Le)), None)
+    if low is not None and high is not None:
+        return f"{low} to {high}"
+    return "" if low is None else f"{low} or more"
+
+
+# What a change restarts, by who reads the setting.
+RESTARTS = {
+    "service": "Restarts Groot's service",
+    "client": "Restarts voice",
+    "both": "Restarts Groot's service and voice",
+}
+
+
+def _restarts(name: str, scope: str) -> str:
+    # Where the service runs decides whether this machine starts one.
+    return RESTARTS["both" if name == "service_url" else scope]
+
+
 def catalog(settings: Settings, path: Path) -> dict[str, Any]:
     suggested = _suggestions(settings)
     labels_by_name = _choice_labels()
@@ -287,6 +312,7 @@ def catalog(settings: Settings, path: Path) -> dict[str, Any]:
     for name, field in Settings.model_fields.items():
         extra = field.json_schema_extra if isinstance(field.json_schema_extra, dict) else {}
         choices = _choices(name)
+        scope = str(extra.get("scope", "service"))
         default = None if field.is_required() else field.get_default(call_default_factory=True)
         entries.append(
             {
@@ -295,7 +321,7 @@ def catalog(settings: Settings, path: Path) -> dict[str, Any]:
                 "group": extra.get("group", "Other"),
                 "section": extra.get("section"),
                 "when": extra.get("when"),
-                "scope": extra.get("scope", "service"),
+                "scope": scope,
                 # A model provider's own setting: shown only while it is the provider.
                 "provider": extra.get("provider"),
                 "help": field.description or "",
@@ -304,6 +330,9 @@ def catalog(settings: Settings, path: Path) -> dict[str, Any]:
                 "choices": choices,
                 "labels": labels_by_name.get(name, {}),
                 "suggestions": suggested.get(name, []),
+                "range": _range(field),
+                "examples": extra.get("examples", []),
+                "restarts": _restarts(name, scope),
                 "default": None if default is None else _shown(default),
                 "value": _shown(getattr(settings, name)),
                 "in_env_file": envfile.has(path, env_name(name)),
@@ -315,6 +344,7 @@ def catalog(settings: Settings, path: Path) -> dict[str, Any]:
         "env_file": str(path),
         "service_here": not settings.service_url,
         "chatgpt_signed_in": settings.chatgpt_auth_path.exists(),
+        "quiet_hours": asdict(preview(settings)),
         "settings": entries,
     }
 

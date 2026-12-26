@@ -51,7 +51,7 @@ struct Seedling: View {
         case glyph
     }
 
-    static let size: CGFloat = 48
+    nonisolated static let size: CGFloat = 48
 
     let state: BuddyState
     var level: Float = 0

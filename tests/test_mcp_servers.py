@@ -124,7 +124,7 @@ def test_without_your_file_only_groots_own_servers_load(tmp_path: Path) -> None:
         ('command = "x"\nuntrusted_content = false', "always untrusted"),
         ('command = "x"\ninternal_tools = ["a"]', "only Groot's own"),
         ('url = "https://t.example/mcp"\nbehind = "rules"', "only Groot's own"),
-        ('url = "https://t.example/mcp"\nauth = "google"', "only Groot's own"),
+        ('url = "https://t.example/mcp"\nauth = "google"', "only Google's"),
         ('command = "x"\nrequired = true', "only Groot's own"),
         ('url = "http://tickets.example/mcp"', "https"),
         ('url = "https://me:pw@tickets.example/mcp"', "header"),
@@ -430,12 +430,14 @@ def test_every_preset_makes_a_valid_server_once_filled() -> None:
             url=p.url,
             env=dict.fromkeys(p.env, "v"),
             headers=dict.fromkeys(p.headers, "v"),
+            auth=p.auth,
+            tool_permissions=p.tool_permissions,
         )
         for p in presets
     ]
 
     # Assert
-    assert {s.name for s in specs} >= {"jira", "slack", "github", "web"}
+    assert {s.name for s in specs} >= {"jira", "slack", "github", "web", "google_drive"}
 
 
 # The hub and the loop

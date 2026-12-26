@@ -341,7 +341,7 @@ private struct EntryCard: View {
     private var header: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: symbol).foregroundStyle(tint)
-            Text(entry.clock).font(.system(size: 12, design: .monospaced)).foregroundStyle(.secondary)
+            Text(entry.clock).font(Typeface.sized(12, .regular, .monospaced)).foregroundStyle(.secondary)
             Text(entry.summary).font(Typeface.body.weight(.semibold))
             Spacer(minLength: 0)
             if entry.waiting {
@@ -389,7 +389,7 @@ private struct StepRow: View {
             set: { if $0 { open.insert(step.id) } else { open.remove(step.id) } })
         ) {
             Text(technical)
-                .font(.system(size: 11, design: .monospaced))
+                .font(Typeface.code)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(8)
@@ -397,7 +397,7 @@ private struct StepRow: View {
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(String(format: "+%.2fs", Double(step.offsetMs) / 1000))
-                    .font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
+                    .font(Typeface.code).foregroundStyle(.secondary)
                     .frame(width: 64, alignment: .leading)
                 Image(systemName: symbol).foregroundStyle(tint).frame(width: 16)
                 Text(step.title).font(Typeface.detail).foregroundStyle(step.failed ? Palette.problem : .primary)
@@ -405,7 +405,7 @@ private struct StepRow: View {
                 Spacer(minLength: 8)
                 if let duration = step.durationMs {
                     Text(duration >= 1000 ? String(format: "%.1f s", Double(duration) / 1000) : "\(duration) ms")
-                        .font(.system(size: 11, design: .monospaced))
+                        .font(Typeface.code)
                         .foregroundStyle(step.slow ? Palette.waiting : .secondary)
                         .fontWeight(step.slow ? .semibold : .regular)
                 }

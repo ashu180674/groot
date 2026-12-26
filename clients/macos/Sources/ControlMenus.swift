@@ -15,14 +15,65 @@ enum MenuBar {
     /// shows the same menu bar, but Accessibility places it on one of them.
     static func item(at point: CGPoint, of pid: pid_t) -> AXUIElement? {
         let displays = Display.all()
-        guard let clicked = displays.first(where: { $0.bounds.contains(point) }) else { return nil }
-        return items(of: pid).first { item in
-            guard let frame = AX.frame(item), let home = Display.most(of: frame, in: displays) else { return false }
-            return frame.contains(
-                CGPoint(
-                    x: point.x - clicked.bounds.minX + home.bounds.minX,
-                    y: point.y - clicked.bounds.minY + home.bounds.minY))
+        return items(of: pid).first { covers($0, point, displays) }
+    }
+
+    private static func covers(_ item: AXUIElement, _ point: CGPoint, _ displays: [Display]) -> Bool {
+        guard let clicked = displays.first(where: { $0.bounds.contains(point) }), let frame = AX.frame(item),
+            let home = Display.most(of: frame, in: displays)
+        else { return false }
+        return frame.contains(
+            CGPoint(
+                x: point.x - clicked.bounds.minX + home.bounds.minX,
+                y: point.y - clicked.bounds.minY + home.bounds.minY))
+    }
+
+    /// An icon at the right of the menu bar, which belongs to its own app.
+    struct StatusIcon {
+        let element: AXUIElement
+        let app: NSRunningApplication
+        /// What to call it: its app's name, or, of several, what it says it is.
+        let name: String
+        /// The text it shows or describes itself with ("15%"), if any.
+        let text: String
+    }
+
+    /// The status icons of every app Groot may work in, whether or not the menu
+    /// bar is showing (it hides in full screen).
+    static func statusIcons() -> [StatusIcon] {
+        NSWorkspace.shared.runningApplications.flatMap { app -> [StatusIcon] in
+            guard app.activationPolicy != .prohibited, app.processIdentifier != getpid(),
+                ControlRules.app(app.bundleIdentifier ?? "") == .allow
+            else { return [] }
+            let element = AXUIElementCreateApplication(app.processIdentifier)
+            // Dozens of apps are asked: one that is stuck must not hold up the rest.
+            AXUIElementSetMessagingTimeout(element, 0.2)
+            let icons = AX.element(element, kAXExtrasMenuBarAttribute).map(AX.children) ?? []
+            return icons.map { icon in
+                let text = [kAXTitleAttribute, kAXDescriptionAttribute].lazy
+                    .compactMap { AX.string(icon, $0) }.first { !$0.isEmpty } ?? ""
+                let own = app.localizedName ?? ""
+                return StatusIcon(element: icon, app: app, name: icons.count > 1 && !text.isEmpty ? text : own, text: text)
+            }
         }
+    }
+
+    static func statusIcon(at point: CGPoint) -> StatusIcon? {
+        let displays = Display.all()
+        // Only a point in the menu bar can be on one: no need to ask every app.
+        guard isInBar(point, displays: displays.map(\.bounds)) else { return nil }
+        return statusIcons().first { covers($0.element, point, displays) }
+    }
+
+    /// The one icon `name` can mean, by its name or the text it shows.
+    static func statusIcon(named name: String) -> StatusIcon? {
+        let icons = statusIcons()
+        return MenuNames.statusIcon(name, in: icons.map { [$0.name, $0.text] }).map { icons[$0] }
+    }
+
+    /// Whether `point` is in the strip at the top of a display that the menu bar has.
+    nonisolated static func isInBar(_ point: CGPoint, displays: [CGRect]) -> Bool {
+        displays.contains { $0.contains(point) && point.y < $0.minY + 40 }
     }
 
     /// The menu of `pid` called `name`: "File", "Apple menu".
@@ -60,7 +111,7 @@ enum MenuBar {
         return press(entries[index])
     }
 
-    /// Presses a menu or an item in one. An app busy showing what the press
+    /// Presses a menu, an item in one or a window's button. An app busy showing what the press
     /// opened answers only afterwards: no answer in time is not a no.
     static func press(_ item: AXUIElement) -> Bool {
         AXUIElementSetMessagingTimeout(item, 0.3)
@@ -83,6 +134,17 @@ enum MenuNames {
         return !title.isEmpty && (name == title || name == title + " menu")
     }
 
+    /// Which icon `name` means, each given by its names; nil for none or several.
+    static func statusIcon(_ name: String, in icons: [[String]]) -> Int? {
+        let wanted = Elements.normal(name)
+        guard !wanted.isEmpty else { return nil }
+        let ranks = icons.map { names in
+            names.compactMap { SpokenName.rank(Elements.normal($0), wanted, isText: false) }.min()
+        }
+        guard let best = ranks.compactMap({ $0 }).min(), ranks.filter({ $0 == best }).count == 1 else { return nil }
+        return ranks.firstIndex(of: best)
+    }
+
     /// How well a Window menu entry answers to a window's title, lower being
     /// better, or nil: some apps cut long titles, or leave their own name off.
     static func rank(_ entry: String, window: String) -> Int? {
@@ -103,7 +165,15 @@ enum MenuNames {
 
     /// Part of `Groot --self-test`.
     static func selfTest() -> Bool {
+        let icons = [["TokenBar", "15%"], ["Wi-Fi, connected", "Wi-Fi, connected"], ["Raycast", ""], ["Raycast", ""]]
+        let display = [CGRect(x: 0, y: 0, width: 1800, height: 1169)]
         let checks = [
+            ("a status icon by its app", statusIcon("tokenbar", in: icons) == 0),
+            ("a status icon by how its text starts", statusIcon("Wi-Fi", in: icons) == 1),
+            ("not one of several", statusIcon("Raycast", in: icons) == nil),
+            ("no such status icon", statusIcon("Battery", in: icons) == nil),
+            ("the top edge is the menu bar", MenuBar.isInBar(CGPoint(x: 780, y: 0), displays: display)),
+            ("further down is not", !MenuBar.isInBar(CGPoint(x: 780, y: 60), displays: display)),
             ("the Apple menu", isMenu("Apple", called: "Apple menu")),
             ("a menu by its name", isMenu("File", called: "file")),
             ("not another menu", !isMenu("Editor", called: "Edit")),

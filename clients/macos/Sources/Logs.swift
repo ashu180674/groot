@@ -485,7 +485,7 @@ private struct LogRow: View {
                 .foregroundStyle(color)
                 .fixedSize(horizontal: true, vertical: false)
         }
-        .font(.system(size: 11, design: .monospaced))
+        .font(Typeface.code)
     }
 
     private var color: Color {
@@ -553,6 +553,7 @@ private struct ModeHost: View {
 
     var body: some View {
         LogsView(model: model, timeline: timeline, mode: mode)
+            .followsTextSize()
     }
 }
 

@@ -11,8 +11,31 @@ struct GrootTask: Decodable, Identifiable {
         let kind, text: String
     }
 
+    /// One part of a long task's plan, and what it turned up.
+    struct Part: Decodable {
+        let part: Int
+        let text, status, found: String
+
+        var symbol: String {
+            switch status {
+            case "done": "checkmark.circle.fill"
+            case "blocked": "exclamationmark.circle"
+            default: "circle"
+            }
+        }
+
+        var standing: String {
+            switch status {
+            case "done": "Done"
+            case "blocked": "Blocked"
+            default: "To do"
+            }
+        }
+    }
+
     let id, title, status, updated: String
     let notes: [Note]
+    let plan: [Part]
 
     var isOpen: Bool { ["queued", "active", "paused", "background"].contains(status) }
     var isInBackground: Bool { status == "background" }
@@ -27,7 +50,7 @@ struct GrootTask: Decodable, Identifiable {
         case "done": "Done"
         case "failed": "Failed"
         case "stopped": "You stopped it"
-        case "interrupted": "Cut off"
+        case "interrupted": "Unfinished"
         default: status
         }
     }
@@ -131,6 +154,7 @@ private struct TaskRow: View {
                     .font(Typeface.body)
                     .foregroundStyle(task.isOpen ? Color.primary : Color.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                ForEach(task.plan, id: \.part) { PartRow(part: $0) }
                 ForEach(task.notes.indices, id: \.self) { index in
                     let note = task.notes[index]
                     Text(note.kind == "correction" ? "You: \(note.text)" : note.text)
@@ -149,5 +173,25 @@ private struct TaskRow: View {
             }
         }
         .accessibilityElement(children: task.isInBackground ? .contain : .combine)
+    }
+}
+
+private struct PartRow: View {
+    let part: GrootTask.Part
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: part.symbol)
+                .font(Typeface.detail)
+                .foregroundStyle(part.status == "blocked" ? Palette.problem : .secondary)
+                .accessibilityLabel(part.standing)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(part.text).font(Typeface.detail)
+                if !part.found.isEmpty {
+                    Text(part.found).font(Typeface.detail).foregroundStyle(.secondary)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }

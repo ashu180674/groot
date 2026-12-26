@@ -75,6 +75,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             onPress: { [weak self] key in MainActor.assumeIsolated { self?.pressed(key) } },
             onRelease: { [weak self] key in MainActor.assumeIsolated { self?.released(key) } })
         control.voice = voice
+        control.start()
+        buddy.visibilityChanged = { [weak self] place in self?.control.buddyMoved(to: place) }
         voice.receive = { [weak self] event in self?.voiceEvent(event) }
         voice.setupChanged = { [weak self] setup in self?.settingsWindow?.voiceSetup(setup) }
         voice.disconnected = { [weak self] in
@@ -783,6 +785,7 @@ enum Main {
             let input = ControlInputTests.run()
             let held = ControlHeldTests.run()
             let names = SpokenName.selfTest()
+            let apps = AppNames.selfTest()
             let menus = MainActor.assumeIsolated { MenuNames.selfTest() }
             let annotate = AnnotationTests.run()
             let review = ReviewCountdown.selfTest()
@@ -790,7 +793,7 @@ enum Main {
             let geometry = MainActor.assumeIsolated { GeometryTests.run() }
             let buddy = MainActor.assumeIsolated { BuddyTests.run() }
             let logs = LogParserTests.run()
-            exit(fill && control && confirm && consent && input && held && names && menus && annotate && review && made && geometry && logs && buddy ? 0 : 1)
+            exit(fill && control && confirm && consent && input && held && names && apps && menus && annotate && review && made && geometry && logs && buddy ? 0 : 1)
         }
         if arguments.count >= 3, arguments[1] == "--listen" {
             Task {

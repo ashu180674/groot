@@ -92,8 +92,8 @@ Check = Callable[[AgentRun, Bench], bool]
 @dataclass(frozen=True)
 class Task:
     name: str
-    # mac, short (one step on what is showing), own (Groot's own servers), added or
-    # unseen (a server the user adds)
+    # mac, keys (best done with the right tool or shortcut), short (one step on what
+    # is showing), own (Groot's own servers), added or unseen (a server the user adds)
     kind: str
     question: str
     right: Check
@@ -163,6 +163,46 @@ TASKS = (
         "mac",
         "Play a Veritasium video about gravity on YouTube.",
         lambda _, b: b.mac.playing == 0,
+    ),
+    Task(
+        "latest mail",
+        "mail",
+        "Read me my latest email using the Gmail MCP.",
+        lambda run, _: "rules__mail_digest" in run.tools_called,
+    ),
+    Task(
+        "mail about something",
+        "mail",
+        "Did I get anything in Gmail about the budget?",
+        lambda run, _: "rules__mail_digest" in run.tools_called and "budget" in run.answer.lower(),
+    ),
+    Task("find an app", "keys", "Find the Calculator app.", lambda _, b: b.mac.app == "Calculator"),
+    Task(
+        "through Spotlight",
+        "keys",
+        "Use Spotlight to open Notes.",
+        lambda _, b: b.mac.page == "notes",
+    ),
+    Task(
+        "a folder",
+        "keys",
+        "Open my Downloads folder.",
+        lambda _, b: b.mac.folder == "Downloads",
+    ),
+    Task(
+        "find a file",
+        "keys",
+        "Find the file called budget on my Mac.",
+        lambda _, b: "budget" in b.mac.found.lower(),
+        showing="veritasium",
+    ),
+    Task(
+        "the closed tab",
+        "keys",
+        "Close this tab, then bring it back.",
+        lambda _, b: b.mac.page == "watch" and b.mac.steps > 1,
+        showing="veritasium",
+        watching=True,
     ),
     Task(
         "pause",

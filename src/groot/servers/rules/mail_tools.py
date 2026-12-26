@@ -1,4 +1,4 @@
-"""Mail tools: forwarded mail, filtered through your rulebook.
+"""Mail tools: the user's mail, filtered through your rulebook.
 
 `mail_digest` is what the model sees. `mail_scan` and `mail_lookup` are for
 Groot's own jobs (briefings, alerts, the labelling eval) and are registered as
@@ -35,10 +35,15 @@ def register_mail_tools(
 
     @server.tool()
     async def mail_digest(since: str) -> dict[str, Any]:
-        """List forwarded mail received since a local date-time, after your rulebook.
+        """List the user's Gmail since a local date-time, newest first, after their rulebook.
 
-        Use for questions like "what came in that matters since this morning".
-        `since` is a local ISO 8601 date-time with no offset, at most 14 days ago.
+        This is Groot's Gmail access: use it whenever they ask to read, check or
+        find mail ("my latest email", "did Sam write back", "what came in
+        that matters since this morning"), however they name it (Gmail, inbox,
+        the Gmail MCP). Each message has its sender, subject and a short preview,
+        never the full text: if the answer isn't in the preview, say so.
+        `since` is a local ISO 8601 date-time with no offset: two days ago for the
+        latest mail, 13 days ago to look for something, never more than 14.
         Each message has a verdict: "surface" and "alert" always matter to the
         user; "judge" means you decide whether it matters. Messages the rulebook
         drops are not included, only counted.

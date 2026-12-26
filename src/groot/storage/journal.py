@@ -209,6 +209,8 @@ class Journal:
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=NORMAL")
         self._conn.execute("PRAGMA busy_timeout=2000")
+        # What is deleted is overwritten, not only unlinked from its page.
+        self._conn.execute("PRAGMA secure_delete=ON")
         self._conn.executescript(_SCHEMA)
 
     def add(
@@ -281,6 +283,18 @@ class Journal:
         with self._conn:
             cursor = self._conn.execute("DELETE FROM entries WHERE at < ?", (before.timestamp(),))
         return cursor.rowcount
+
+    def clear(self) -> None:
+        """Deletes everything, the search index's own copy of the words too."""
+        with self._conn:
+            self._conn.execute("DELETE FROM entries")
+            self._conn.execute("INSERT INTO search(search) VALUES ('delete-all')")
+        self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+
+    def extent(self) -> tuple[int, float | None]:
+        """How many exchanges are kept, and when the oldest was."""
+        row = self._conn.execute("SELECT COUNT(*), MIN(at) FROM entries").fetchone()
+        return row[0], row[1]
 
     def close(self) -> None:
         self._conn.close()

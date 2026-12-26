@@ -97,8 +97,8 @@ permission = "read"
 # What you asked Groot to do and how far it got. Groot opens, queues and closes
 # tasks itself; the model only adds titles, progress and context notes, which
 # touch only Groot's own list and run without a confirmation.
-tool_permissions = { note_progress = "private_write", set_title = "private_write", save_context = "private_write", forget_context = "private_write", track_task = "private_write", update_task = "private_write", add_correction = "private_write", drop_task = "private_write" }
-internal_tools = ["track_task", "update_task", "add_correction", "drop_task", "cut_off_tasks"]
+tool_permissions = { note_progress = "private_write", plan_task = "private_write", finish_part = "private_write", set_title = "private_write", save_context = "private_write", forget_context = "private_write", track_task = "private_write", update_task = "private_write", add_correction = "private_write", drop_task = "private_write" }
+internal_tools = ["track_task", "update_task", "add_correction", "drop_task", "show_plan", "task_board", "cut_off_tasks"]
 # Notes may repeat what was on the screen.
 untrusted_content = true
 
@@ -120,8 +120,9 @@ internal_tools = ["save_tool", "save_tool_with_access", "check_tool", "made_tool
 module = "groot.servers.workspace"
 permission = "irreversible_write"
 untrusted_content = true
-tool_permissions = { performance_backlog = "read", find = "read", read = "read", edit = "private_write", runs = "read", start_run = "irreversible_write", cancel_run = "irreversible_write", untold_runs = "read", mark_runs_told = "private_write" }
-internal_tools = ["untold_runs", "mark_runs_told"]
+tool_permissions = { performance_backlog = "read", find = "read", read = "read", edit = "private_write", runs = "read", start_run = "irreversible_write", cancel_run = "irreversible_write", untold_runs = "read", mark_runs_told = "private_write", overview = "read", add_file = "private_write", remove = "private_write" }
+# Adding a file and deleting for good are the user's own clicks.
+internal_tools = ["untold_runs", "mark_runs_told", "overview", "add_file", "remove"]
 
 [servers.improve]
 module = "groot.servers.improve"

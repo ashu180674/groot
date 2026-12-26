@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 from pydantic import SecretStr
@@ -353,3 +354,63 @@ def test_voice_catalog_carries_sections_visibility_labels_and_download_note(
     assert rows["voice_kokoro_model"]["when"] == {"voice_tts": ["kokoro"]}
     assert rows["voice_whisper_model"]["when"] == {"voice_stt": ["whisper"]}
     assert rows["voice_vosk_model"]["when"] == {"voice_stt": ["vosk"], "voice_wake": ["vosk"]}
+
+
+def test_settings_say_what_they_take_and_what_a_change_restarts(
+    settings: Settings, env: Path
+) -> None:
+    # Act
+    rows = {entry["name"]: entry for entry in catalog(settings, env)["settings"]}
+
+    # Assert
+    assert rows["voice_awake_seconds"]["range"] == "5 to 300"
+    assert rows["voice_pause_seconds"]["range"] == "0.5 to 5"
+    assert rows["trace_retention_days"]["range"] == "1 or more"
+    assert rows["quiet_hours"]["range"] == ""
+    assert rows["quiet_hours"]["examples"] == ["23:00-07:00"]
+    assert rows["quiet_hours"]["restarts"] == "Restarts Groot's service"
+    assert rows["voice_awake_seconds"]["restarts"] == "Restarts voice"
+    assert rows["service_url"]["restarts"] == "Restarts Groot's service and voice"
+
+
+def test_every_number_has_a_range(settings: Settings, env: Path) -> None:
+    # Act
+    rows = catalog(settings, env)["settings"]
+
+    # Assert
+    assert [
+        row["name"] for row in rows if row["kind"] in {"int", "float"} and not row["range"]
+    ] == []
+
+
+@pytest.mark.parametrize(
+    ("name", "example"),
+    [
+        (name, example)
+        for name, field in Settings.model_fields.items()
+        if isinstance(field.json_schema_extra, dict)
+        for example in cast(list[str], field.json_schema_extra["examples"])
+    ],
+)
+def test_every_example_is_a_value_the_setting_takes(env: Path, name: str, example: str) -> None:
+    # Arrange
+    values: dict[str, Any] = {"timezone": "UTC", name: example}
+
+    # Act
+    settings = Settings(_env_file=None, **values)
+
+    # Assert
+    assert getattr(settings, name)
+
+
+def test_the_catalog_previews_quiet_hours(settings: Settings, env: Path) -> None:
+    # Arrange
+    settings.scheduler_enabled = True
+    settings.notify_channel = "macos"
+
+    # Act
+    found = catalog(settings, env)["quiet_hours"]
+
+    # Assert
+    assert "what still arrives" in found["summary"]
+    assert found["notices"][0]["fate"] == "held"

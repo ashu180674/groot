@@ -29,6 +29,7 @@ VIDEOS = {
     ),
 }
 ROW, TOP = 190, 150
+FOLDERS = {"h": "Home", "d": "Desktop", "o": "Documents", "l": "Downloads"}
 
 
 class FakeMac:
@@ -42,7 +43,8 @@ class FakeMac:
         self.playing: int | None = None
         self.paused = self.full_screen = False
         self.notes: list[str] = []
-        self.typed = ""
+        self.typed = self.folder = self.found = ""
+        self.closed_tab = False
         self.focused = False
         self.steps = 0
         if showing is not None:
@@ -91,6 +93,10 @@ class FakeMac:
         self.app, self.focused = command["name"], False
         if self.app == "Notes":
             self.page = "notes"
+        elif self.app == "Finder":
+            self.page, self.folder = "finder", "Recents"
+        else:
+            self.page = "app"
         return f"Opened {self.app}."
 
     def _wait_for(self, command: dict[str, Any]) -> str:
@@ -104,7 +110,11 @@ class FakeMac:
         key, held = command["key"].lower(), command["modifiers"]
         if self.page == "watch":
             return self._watch_key(key, held)
-        if self.page == "notes" and key == "n" and held:
+        if self.app == "Finder":
+            return self._finder_key(key, set(held))
+        if self.closed_tab and key == "t" and set(held) == {"command", "shift"}:
+            self.page, self.closed_tab = "watch", False
+        elif self.page == "notes" and key == "n" and held:
             self.notes.append("")
             self.focused = True
         elif key == "return" and self.focused and self.page in ("results", "home"):
@@ -113,9 +123,22 @@ class FakeMac:
             self.notes[-1] += "\n"
         return "Pressed."
 
+    def _finder_key(self, key: str, held: set[str]) -> str:
+        wanted = {"command", "option"} if key == "l" else {"command", "shift"}
+        if held == {"command"} and key == "n":
+            self.folder = "Recents"
+        elif held == {"command"} and key == "f":
+            self.folder, self.focused = self.folder or "Recents", True
+        elif held == wanted and key in FOLDERS:
+            self.folder = FOLDERS[key]
+        else:
+            return "Pressed. The screen didn't change."
+        self.page = "finder"
+        return "Pressed."
+
     def _watch_key(self, key: str, held: list[str]) -> str:
         if held == ["command"] and key == "w":
-            self.page = "home"
+            self.page, self.closed_tab = "home", True
         elif held == ["command"] and key in ("[", "left"):
             self.page = "results"
         elif not held and key in ("k", "space"):
@@ -132,6 +155,9 @@ class FakeMac:
         if self.page == "notes" and self.notes:
             self.notes[-1] += command["text"]
             return f"Typed. The field now holds “{self.notes[-1]}”."
+        if self.page == "finder" and self.focused:
+            self.found = command["text"]
+            return f"Typed. The field now reads “{self.found}”."
         if self.page in ("results", "home"):
             self.typed, self.focused = command["text"], True
             return f"Typed. The field now holds “{self.typed}”."
@@ -146,6 +172,12 @@ class FakeMac:
         if self.page in ("results", "home") and ("search" in named or (y or 999) < 110):
             self.focused = True
             return "Clicked."
+        if self.page == "finder":
+            hit = [f for f in FOLDERS.values() if f.lower() == named]
+            if hit or "search" in named:
+                self.folder, self.focused = (hit or [self.folder])[0], not hit
+                return "Clicked."
+            return "Clicked. The screen didn't change."
         if self.page == "watch":
             x = command.get("x") or 0
             if "full" in named or (y is not None and 650 < y < 720 and x > 980):
@@ -182,6 +214,16 @@ class FakeMac:
                 text(216, 120 + row * 60, note.split("\n")[0][:24] or "New Note")
             if self.notes:
                 text(540, 130, self.notes[-1])
+        elif self.page == "finder":
+            draw.rectangle((200, 60, 1360, 900), fill="white", outline="#999")
+            draw.rectangle((200, 60, 440, 900), fill="#eef")
+            for row, folder in enumerate(FOLDERS.values()):
+                text(216, 120 + row * 40, folder)
+            text(460, 72, self.folder, 26)
+            text(1100, 72, self.found or "Search", 20)
+        elif self.page == "app":
+            draw.rectangle((200, 60, 1360, 900), fill="white", outline="#999")
+            text(220, 72, self.app, 26)
         elif self.page in ("results", "home", "watch", "other"):
             draw.rectangle((0, 28, WIDTH, HEIGHT), fill="white")
             text(20, 40, f"youtube.com/{self.page}", 18, "#555")

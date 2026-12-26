@@ -3,6 +3,7 @@
 import json
 import re
 import secrets
+import shutil
 import sqlite3
 from datetime import date, datetime
 from pathlib import Path
@@ -93,11 +94,26 @@ UPDATE runs SET told=1 WHERE state!='running';
 PRAGMA user_version=2;
 COMMIT;
 """,
+    # The user's own files: the document each one is, and where its copy is kept.
+    """
+BEGIN;
+CREATE TABLE files (
+    entry TEXT PRIMARY KEY REFERENCES entries(id),
+    folder TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL
+);
+CREATE TRIGGER remove_search AFTER DELETE ON entries BEGIN
+    INSERT INTO search(search,rowid,title,summary,body,tags)
+    VALUES('delete',old.rowid,old.title,old.summary,old.body,old.tags);
+END;
+PRAGMA user_version=3;
+COMMIT;
+""",
 )
 
 META = """entry.id, entry.kind, entry.title, entry.container, entry.summary,
           entry.type, entry.status, entry.tags, entry.due, entry.links, entry.parent,
-          entry.dependencies, entry.created, entry.updated, entry.revision"""
+          entry.dependencies, entry.created, entry.updated, entry.revision,
+          (SELECT folder || '/' || name FROM files WHERE entry=entry.id) file"""
 BLOCKED = """(entry.status='blocked' OR EXISTS (
     SELECT 1 FROM json_each(entry.dependencies) dep JOIN entries target ON target.id=dep.value
     WHERE target.status != 'done'))"""
@@ -114,8 +130,10 @@ def unpack(row: sqlite3.Row) -> dict[str, Any]:
 
 
 class Notebook:
-    def __init__(self, path: Path | None, tz: ZoneInfo) -> None:
+    def __init__(self, path: Path | None, tz: ZoneInfo, files: Path | None = None) -> None:
+        """`files` is the folder with the copies of the files the user added."""
         self.tz = tz
+        self.files = files
         if path:
             path.parent.mkdir(parents=True, exist_ok=True)
             if not path.exists():
@@ -126,6 +144,8 @@ class Notebook:
         for script in MIGRATIONS[version:]:
             self.db.executescript(script)
         self.db.execute("PRAGMA foreign_keys=ON")
+        # What the user deletes is gone from the disk too.
+        self.db.execute("PRAGMA secure_delete=ON")
 
     def now(self) -> str:
         return datetime.now(self.tz).isoformat()
@@ -250,7 +270,7 @@ class Notebook:
         ).fetchone()
         if not row:
             raise ToolError("Unknown workspace id")
-        result = unpack(row)
+        result = self._with_path(unpack(row))
         if offset + limit < row["size"]:
             result["next_offset"] = offset + limit
         return result
@@ -337,7 +357,7 @@ class Notebook:
                ORDER BY {order}, entry.id LIMIT :limit OFFSET :offset""",
             params,
         ).fetchall()
-        results = [unpack(row) for row in rows[:limit]]
+        results = [self._with_path(unpack(row)) for row in rows[:limit]]
         for result in results:
             if "excerpt" in result:
                 result["excerpt"] = truncate(result["excerpt"], 300)
@@ -348,6 +368,109 @@ class Notebook:
         if len(rows) > limit:
             page["next_offset"] = offset + limit
         return page
+
+    def _with_path(self, entry: dict[str, Any]) -> dict[str, Any]:
+        """The file as its full path, to attach it by; nothing for an entry without one."""
+        file = entry.pop("file")
+        if file and self.files:
+            entry["file"] = str(self.files / file)
+        return entry
+
+    def overview(self) -> list[dict[str, Any]]:
+        """Every space with its documents, the last changed first."""
+        spaces = {
+            row["id"]: dict(row) | {"documents": []}
+            for row in self.db.execute(
+                """SELECT id, title, summary, updated FROM entries entry
+                   WHERE kind='space' ORDER BY title COLLATE NOCASE"""
+            )
+        }
+        for row in self.db.execute(
+            """SELECT id, container, title, type, status, summary, updated, size,
+                      length(body) > 0 readable, folder || '/' || name file
+               FROM entries entry LEFT JOIN files ON files.entry=entry.id
+               WHERE kind='document' ORDER BY updated DESC"""
+        ):
+            document = self._with_path(dict(row) | {"readable": bool(row["readable"])})
+            spaces[document.pop("container")]["documents"].append(document)
+        return list(spaces.values())
+
+    def add_file(
+        self, space: str, folder: str, name: str, size: int, *, text: str, summary: str
+    ) -> dict[str, Any]:
+        """A document for a file already in `files`. In place of one of the same name."""
+        title = truncate(name, 120)
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            old = self.db.execute(
+                """SELECT id, folder FROM entries JOIN files ON files.entry=entries.id
+                   WHERE container=? AND name=?""",
+                (space, name),
+            ).fetchone()
+            changes = {"summary": summary, "body": text, "status": "open"}
+            if old:
+                saved = self._save(changes, old["id"])
+            else:
+                saved = self._save(
+                    changes
+                    | {"kind": "document", "type": "file", "title": title, "container": space}
+                )
+            self.db.execute(
+                "INSERT OR REPLACE INTO files VALUES(?,?,?,?)", (saved["id"], folder, name, size)
+            )
+        if old:
+            self._remove_copy(old["folder"])
+        return saved | {"replaced": old is not None}
+
+    def remove(self, ref: str) -> None:
+        """Delete a document or a space for good, with all in it, its history and its files."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self.db.execute("SELECT kind FROM entries WHERE id=?", (ref,)).fetchone()
+            if not row or row["kind"] not in ("space", "document"):
+                raise ToolError("Unknown workspace or document id")
+            found = self.db.execute(
+                """WITH RECURSIVE inside(id) AS (
+                    SELECT ? UNION
+                    SELECT entries.id FROM entries JOIN inside ON entries.container=inside.id
+                ) SELECT id FROM inside""",
+                (ref,),
+            )
+            gone = {"gone": json.dumps([inside["id"] for inside in found])}
+            among = "(SELECT value FROM json_each(:gone))"
+            if self.db.execute(
+                f"SELECT 1 FROM runs WHERE state='running' AND space IN {among}", gone
+            ).fetchone():
+                raise ToolError("An agent is still working in it: stop that run first")
+            folders = [
+                file["folder"]
+                for file in self.db.execute(
+                    f"SELECT folder FROM files WHERE entry IN {among}", gone
+                )
+            ]
+            for column in ("links", "dependencies"):
+                self.db.execute(
+                    f"""UPDATE entries SET {column}=(
+                            SELECT json_group_array(value) FROM json_each(entries.{column})
+                            WHERE value NOT IN {among})
+                        WHERE EXISTS (SELECT 1 FROM json_each(entries.{column})
+                                      WHERE value IN {among})""",
+                    gone,
+                )
+            self.db.execute(f"UPDATE entries SET parent=NULL WHERE parent IN {among}", gone)
+            self.db.execute(f"DELETE FROM runs WHERE space IN {among}", gone)
+            self.db.execute(f"UPDATE runs SET report=NULL WHERE report IN {among}", gone)
+            self.db.execute(f"DELETE FROM files WHERE entry IN {among}", gone)
+            self.db.execute(f"DELETE FROM history WHERE id IN {among}", gone)
+            self.db.execute(f"DELETE FROM entries WHERE id IN {among}", gone)
+            # The index keeps deleted words until its parts are merged.
+            self.db.execute("INSERT INTO search(search) VALUES('optimize')")
+        for folder in folders:
+            self._remove_copy(folder)
+
+    def _remove_copy(self, folder: str) -> None:
+        if self.files:
+            shutil.rmtree(self.files / folder, ignore_errors=True)
 
     def finish(self, run_id: str, output: str) -> None:
         with self.db:

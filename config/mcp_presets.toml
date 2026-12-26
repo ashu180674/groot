@@ -42,3 +42,32 @@ title = "Web search"
 about = "Exa's hosted search. No key needed for everyday use. Your search words go to Exa."
 docs = "https://docs.exa.ai/reference/exa-mcp"
 url = "https://mcp.exa.ai/mcp?tools=web_search_exa"
+
+# Google's own servers, with one sign-in for the three. Nothing to fill in, so
+# adding google_drive adds `also` with it and opens Google's sign-in.
+# `v1self` is Google's address for an assistant that asks its user itself, as
+# Groot does before every change. tool_permissions: what only reads runs at once.
+[presets.google_drive]
+title = "Google Drive, Docs and Sheets"
+about = "Google's own servers: find, read and create files, and edit documents and spreadsheets."
+docs = "https://developers.google.com/workspace/drive/api/guides/configure-mcp-server"
+url = "https://drivemcp.googleapis.com/mcp/v1self"
+auth = "google"
+also = ["google_docs", "google_sheets"]
+tool_permissions = { search_files = "read", list_recent_files = "read", read_file_content = "read", download_file_content = "read", get_file_metadata = "read", get_file_permissions = "read", list_file_revisions = "read", get_shared_drive_metadata = "read", create_file = "reversible_write", copy_file = "reversible_write", update_file = "reversible_write", trash_file = "reversible_write" }
+
+[presets.google_docs]
+title = "Google Docs only"
+about = "Google's own server: read and edit documents."
+docs = "https://developers.google.com/workspace/docs/api/reference/mcp"
+url = "https://docsmcp.googleapis.com/mcp/v1self"
+auth = "google"
+tool_permissions = { read_doc = "read", update_doc = "reversible_write" }
+
+[presets.google_sheets]
+title = "Google Sheets only"
+about = "Google's own server: read and edit spreadsheets."
+docs = "https://developers.google.com/workspace/sheets/api/reference/mcp"
+url = "https://sheetsmcp.googleapis.com/mcp/v1self"
+auth = "google"
+tool_permissions = { get_values = "read", get_spreadsheet = "read", update_values = "reversible_write", append_values = "reversible_write", update_formulas = "reversible_write", insert_dimension = "reversible_write", update_spreadsheet = "reversible_write", copy_sheet_to_another_spreadsheet = "reversible_write" }

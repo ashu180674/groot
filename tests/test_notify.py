@@ -12,7 +12,7 @@ from groot.config import Settings
 from groot.errors import NotifyError
 from groot.notify.base import Notifier, NullNotifier
 from groot.notify.discord import DiscordNotifier
-from groot.notify.registry import build_notifier
+from groot.notify.registry import build_notifier, try_channels
 from groot.notify.telegram import TelegramNotifier
 
 pytestmark = pytest.mark.anyio
@@ -278,13 +278,32 @@ async def test_total_failure_still_raises_for_the_job_to_retry(
     assert len(messages) == len(posts) == 1
 
 
-async def test_notification_test_reports_even_one_failed_channel(
+async def test_each_channel_reports_its_own_test(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Arrange
-    settings, _, _ = remote_channels(tmp_path, monkeypatch, discord=500)
-    notifier = build_notifier(settings, require_all=True)
+    settings, messages, _ = remote_channels(tmp_path, monkeypatch, discord=500)
 
-    # Act & Assert
-    with pytest.raises(NotifyError, match="discord"):
-        await notifier.send("Test", "hello")
+    # Act
+    outcomes = await try_channels(settings, ["telegram", "discord"])
+
+    # Assert
+    assert [(outcome.channel, outcome.ok) for outcome in outcomes] == [
+        ("telegram", True),
+        ("discord", False),
+    ]
+    assert "500" in outcomes[1].message
+    assert len(messages) == 1
+    assert all(secret not in str(outcomes) for secret in (BOT_TOKEN, WEBHOOK))
+
+
+async def test_a_channel_not_set_up_says_what_is_missing(tmp_path: Path) -> None:
+    # Arrange
+    settings = settings_for(tmp_path)
+
+    # Act
+    [outcome] = await try_channels(settings, ["telegram"])
+
+    # Assert
+    assert not outcome.ok
+    assert "GROOT_TELEGRAM_BOT_TOKEN" in outcome.message

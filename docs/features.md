@@ -66,7 +66,7 @@ The helper runs `groot` commands from this repo.
 | --- | --- |
 | **Hold to talk (⌥/)** | Listens only while you hold the keys. If another app owns ⌥/, it uses ⌃⌥/. The menu shows which one it got. |
 | **Conversation mode (⌥⇧/)** | Arm or disarm wake-word listening. “Groot” or “Hey Groot” wakes it. “Thanks Groot” puts it back to sleep. It keeps the conversation while armed. While it speaks, say “stop”, “wait” or “hold on” (or press Esc) and it stops and listens; noise and other people talking don't stop it. |
-| **Settings…** | The same settings as `groot settings`, one page per topic, plus the helper's own **Appearance** (Match System, Light or Dark) under General, kept on this Mac. A switch or a menu applies at once; a field applies on Return (Esc puts it back), and the round arrow restores the default. Model names, the time zone, Whisper and Vosk models, the hold calendar, audio devices and `say` voices have a menu beside the field: models the provider lists for your key or server (`groot settings suggest`), the devices and voices on this Mac, or known values; you can still type any other. Each change restarts the affected local processes managed by the helper. |
+| **Settings…** | The same settings as `groot settings`, one page per topic, plus the helper's own **Appearance** (Match System, Light or Dark) and **Text size** (Standard, Large or Larger) under General, kept on this Mac. **Search** (⌘F) finds a setting on any page, and changes it there. Connections, limits and folders are together under **Advanced**. A switch or a menu applies at once; a field applies on Return (Esc puts it back), and the round arrow restores the default. Model names, the time zone, Whisper and Vosk models, the hold calendar, audio devices and `say` voices have a menu beside the field: models the provider lists for your key or server (`groot settings suggest`), the devices and voices on this Mac, or known values; you can still type any other. Each change restarts the affected local processes managed by the helper. |
 | **Talk about your screen (⌥⇧S)** | The same, and the front window is captured the moment you press: its text (password fields skipped) and a screenshot. |
 | **Shortcuts** | ⌥⇧T to-do list, ⌥⇧B buddy, Esc stops an answer. Any that another app owns gets ⌃ added; the menu shows the real keys. Hotkeys go through Carbon, so no other key you press is ever seen. |
 | **On-device speech recognition** | Apple speech on Mac, Vosk or faster-whisper. Only the recognized question goes to the service. [Ubuntu and the Raspberry Pi](linux.md) share these engines where supported. |
@@ -86,7 +86,7 @@ The helper runs `groot` commands from this repo.
 | **Fill safety** | Refused in terminals (Terminal, iTerm2, Ghostty, Warp, kitty, Alacritty, WezTerm) and password fields. Line breaks are kept only in multi-line fields, and never in code editors with built-in terminals (VS Code, Cursor, Zed, Xcode, JetBrains). If the field lost focus, the text is copied instead. Apps that refuse typed text get it through their own Edit > Paste item, and your clipboard is put back. |
 | **Changes in the Last Day** | A menu item: what Groot changed in the last 24 hours in the panel, newest first under a heading for each day, with the changes you confirmed marked. |
 | **To-do list (⌥⇧T)** | Your open to-dos in the panel, with the count in its title and overdue ones in red, each with a circle to tick it off. A ticked to-do stays struck through for a few seconds with **Undo** before it is marked done. ⌥⇧T or Esc closes it. |
-| **Tasks** | A menu item: what Groot is doing, what goes on in the background (with **Stop**), what is queued and the latest finished, each with your corrections and its progress notes, then what it saved for later tasks. The same as `groot tasks`. |
+| **Tasks** | A menu item: what Groot is doing, what goes on in the background (with **Stop**), what is queued and the latest finished, each with your corrections, its progress notes and, for a long one, its plan and what each part turned up, then what it saved for later tasks. The same as `groot tasks`. |
 | **ChatGPT sign-in** | **Settings → Model**, once ChatGPT is the provider: whether you are signed in, with **Sign in with ChatGPT** and **Sign Out**. The same as `groot chatgpt-login` and `chatgpt-logout`. |
 | **Permissions** | While Accessibility (fill, window text) or Screen Recording (screenshot) is missing, the menu offers **Allow Accessibility…** or **Allow Screen Recording…**. Without them everything else still works. |
 | **Stable signing** | `clients/macos/make-cert.sh` creates a "Groot Local" signing certificate once, in your login keychain; builds signed with it keep their permissions. Without it the build is signed ad hoc and macOS asks again after each build. |
@@ -140,6 +140,10 @@ the brief and files before it starts. You are notified when it ends; find the
 report in its space. A run that was cut off can be picked up again.
 To-dos and reminders can link to notebook items by id.
 
+Settings → **Workspace** lists every workspace and what is in it. Add your own
+files there, such as a resume: Groot reads them when a task needs them and can
+attach them on your Mac ([more](workspace.md#your-own-files)).
+
 | Feature | Description |
 | --- | --- |
 | **Set by asking** | "Remind me to call the bank tomorrow at 5" sets it straight away. No confirmation: reminders are Groot's own list on your Mac. |
@@ -190,6 +194,7 @@ To-dos and reminders can link to notebook items by id.
 | **Remembers on request** | "Remember that Ariel is my manager" is saved at once ("Noted: …"), also when the conversation has seen your screen or mail. |
 | **Update, merge, forget and list** | "Merge the two about coffee" or "Ariel is now my director, update that" rewrites the facts in one step. "Forget that Ariel is my manager" removes the closest learned fact; "what do you remember about me?" lists them. All of it works at any point in a conversation. What you wrote yourself in `profile.md` is never changed. |
 | **Settings → Memory** | Lists what Groot has learned, adds a fact in your own words and forgets one (with a few seconds to undo), or opens `profile.md`. The same from a terminal: `groot memory`, `groot memory add "…"`, `groot memory forget <id>`. Forgetting here removes exactly that fact, never a similar one. |
+| **Settings → Privacy** | Everything Groot keeps about you in one place: facts, to-dos, reminders, the tools Groot made, workspaces, past conversations, the timeline, finished tasks, problems found in Groot and mail records, with how many, the oldest, how long they stay and in which file. Delete all past conversations or the whole timeline, after a card that says what goes. The same from a terminal: `groot privacy`. |
 | **Why Groot knows something** | Each learned fact says since when, and whether you asked for it ("asked") or it was picked up from what you said ("learned"): in `profile.md`, in Settings → Memory and in `groot memory`. "Why do you think that?" gets the same answer, with your own words while the journal still has them. Facts saved by an older version show only the day. |
 | **Only from you** | It only remembers facts you state yourself, up to 300 characters, links removed, never the same fact twice, at most 200 learned facts. |
 | **Others' text needs your yes** | Once a conversation has read mail, calendar or your screen, Groot checks each change to memory against what you said. If you asked for it, it is done. If you didn't, or it would save something you never said, you see the exact change first and nothing is saved until you click Run. Learning reads only your own words, never Groot's answers, and never keeps passwords, codes or card numbers. |
@@ -215,8 +220,9 @@ To-dos and reminders can link to notebook items by id.
 
 | Feature | Description |
 | --- | --- |
+| **Google Drive, Docs and Sheets** | **Add Server** → **Google Drive, Docs and Sheets**, then sign in. "Find the budget sheet and add October", "summarise the design doc in my Drive", "save this as a Google Doc". Reading runs at once; every change is shown to you first. See [google-drive.md](google-drive.md). |
 | **One list** | Settings → **MCP Servers** shows every server Groot uses: its own (rules, memory, reminders, to-dos, workspace, desk, computer) and the ones you added. Turn any of them off. |
-| **Add any MCP server** | **Add Server** → a preset (Jira and Confluence, Slack, GitHub, Web search) or **Custom**: a command on this Mac or an https web address, with tokens as environment values or headers. |
+| **Add any MCP server** | **Add Server** → a preset (Jira and Confluence, Slack, GitHub, Web search) or **Custom**: a command on this Mac or an https web address, with tokens as environment values or headers, or **Signs in through the browser** for one that logs in with OAuth: saving opens the browser, and its card shows the sign-in. |
 | **Asks first by default** | Every tool of a server you add is a proposal until you mark it. **Test** starts the server and lists its tools; choose **Runs at once (only reads)** for the ones that only read. |
 | **Always untrusted** | Results from servers you add count as other people's text: after reading them, a change to memory or to-dos you didn't ask for is shown to you first. Long results are cut at 20,000 characters. |
 | **Many tools without slowing down** | Past about ten tools, the model sees one line for each and calls them from code it writes, in a sandbox with no files, network or access to your data. It can page through a long list and return only the answer. Every call keeps its level: a tool that asks first still asks. On by default; `code_mode` turns it off. See [code-mode.md](code-mode.md). |
@@ -263,7 +269,9 @@ list such as `GROOT_NOTIFY_CHANNEL=macos,discord`. Each selected channel receive
 briefings, mail alerts, heads-ups, reminders, to-do nudges and how background
 runs ended. The model cannot choose a
 destination. Groot strips links from every message. `groot notify-test`, or
-**Send a Test** on the Mac's Notifications page, tests all selected channels. See [delivery and retries](always-on.md#1-choose-notification-channels).
+**Test All** on the Mac's Notifications page, tests every selected channel and says
+how each one did; **Test** beside a channel, or `groot notify-test telegram`, tests
+only that one. See [delivery and retries](always-on.md#1-choose-notification-channels).
 
 | Channel | Description |
 | --- | --- |
@@ -311,8 +319,9 @@ destination. Groot strips links from every message. `groot notify-test`, or
 
 | Command | What it does |
 | --- | --- |
+| `tokens` | Token usage by day, activity and model (`--days N`, `--json`). Also in Settings → Token Usage. |
 | `settings` | Lists settings and engine choices. Use `--json`, `set NAME VALUE` or `unset NAME`. |
-| `mcp` | MCP servers, Groot's own and yours: `list`, `add NAME -- CMD…` or `--url URL` (with `--env`/`--header KEY`, asked without echo), `tools NAME` to start it and list its tools, `level NAME TOOL read`, `brief NAME TOOL TITLE KEY=VALUE…` and `unbrief NAME TITLE` for the morning briefing, `on`/`off`, `remove`, `presets`. |
+| `mcp` | MCP servers, Groot's own and yours: `list`, `add NAME -- CMD…` or `--url URL` (with `--env`/`--header KEY`, asked without echo), `--oauth` for one that signs in through the browser, `login NAME` / `logout NAME` to sign in to it or forget that, `tools NAME` to start it and list its tools, `level NAME TOOL read`, `brief NAME TOOL TITLE KEY=VALUE…` and `unbrief NAME TITLE` for the morning briefing, `on`/`off`, `remove`, `presets`. |
 | `voice` | Runs voice on this machine. |
 | `voice-ctl <action>` | Drives it: `talk` (one question, ended by a pause), `arm`, `disarm`, `toggle`, `stop` or `status`. |
 | `voice-setup` | Downloads the selected speech models; voice also does this itself when it starts. |
@@ -322,7 +331,8 @@ destination. Groot strips links from every message. `groot notify-test`, or
 | `google-login` | Signs in to the assistant's Google account. |
 | `chatgpt-login` / `chatgpt-logout` | Signs in with ChatGPT to use your plan for the model, or revokes that sign-in and deletes its tokens. |
 | `rules-check` | Validates and lists your mail rules. |
-| `notify-test` | Sends a test notification. |
+| `notify-test` | Sends a test to each selected channel and reports each result; name a channel to test only it (`--json`). |
+| `quiet-hours` | What still arrives during your quiet hours, and what waits. |
 | `ask "…"` | Asks a question (`--speak` to hear it, `--client` to label it, `--new` to start fresh instead of following up, `--session` to follow up however long the pause, `--timing` to see where the time went, `--steer` to say it to the running task (stop, pause, continue, a correction, "then …"), `--background` to let it go on alone when a client on this machine can tell you the answer; `--screen <file>`, `--fill`, `--control`, `--make-way` and `--json` are for the helper). |
 | `new-conversation` | Makes the next question start fresh. |
 | `actions` | Lists pending writes (`--json` for the helper). |
@@ -335,6 +345,8 @@ destination. Groot strips links from every message. `groot notify-test`, or
 | `timeline` | Questions, replies and what went wrong, redacted (`--steps`, `--search`, `--hours`). |
 | `tools` | The tools Groot made: list (`--json`), `show`, `on`, `off`, `back`, `delete`, `restore` a tool by id or name, `remove-access <tool> <site or folder>`, `cancel-timer <id>`. |
 | `tokens` | Tokens used per day and model over `--days` (`--json`). |
+| `privacy` | What Groot keeps about you, how much and for how long (`--json`). `delete journal` or `delete trace` empties one for good, after asking. |
+| `workspace` | Your workspaces and what is in them (`--json`). `new <title>` makes one, `add <workspace> <files>` keeps copies of files in it, `delete <id>` deletes a document or a whole workspace for good, after asking. |
 | `run-job <job>` | Runs `morning_briefing`, `mail_alerts`, `heads_up`, `reminders`, `made_tools`, `learn` or `purge` now. |
 | `stats` | Weekly usage (`--weeks N`). |
 | `perf` | Where the time goes (`--days N`, `--slowest N`). |
@@ -369,6 +381,12 @@ Local only, and every route except `/health` needs the bearer token from
 | `GET /memory` | What Groot has learned about you. |
 | `POST /memory` | Save a fact you typed (`fact`). |
 | `DELETE /memory/{fact_id}` | Forget one. |
+| `GET /workspaces` | Your workspaces with their documents: titles and summaries, never the text. |
+| `POST /workspaces` | Make one (`title`, `summary`). |
+| `POST /workspaces/{space}/files` | Keep a copy of a file, sent as the body, under `name`. 25 MB at most. |
+| `DELETE /workspaces/{ref}` | Delete a document, or a workspace with everything in it, for good. |
+| `GET /privacy` | What Groot keeps about you and for how long: counts and dates, never contents. |
+| `DELETE /privacy/{kind}` | Delete all past conversations (`journal`) or the whole timeline (`trace`). |
 | `GET /tools` | The tools Groot made, with their scripts, access and timers. |
 | `POST /tools/{tool_id}/{action}` | Turn one `on` or `off`, go `back` to its script before, or `restore` a deleted one. |
 | `DELETE /tools/{tool_id}/access` | Take a website or folder away (`access`), which turns it off. |
@@ -398,13 +416,14 @@ the repo, set it to the full path of `.groot/` here, which git ignores.
 | `reminders.db` | Your reminders. |
 | `todos.db` | Your to-dos. |
 | `tasks.db` | Tasks you asked for: title, status, your corrections, progress and context notes. Finished ones go after `GROOT_TASK_RETENTION_DAYS` (7). |
-| `improve.db`, `improve/` | What Groot found wrong with itself (counts and times only), and the report, diff and check logs of each improvement. Kept until you delete them. |
+| `improve.db`, `improve/` | What Groot found wrong with itself (counts and times only), the bugs and suggestions you added in your own words, and the report, diff and check logs of each improvement. Kept until you delete them. |
 | `benchmarks/` | Reports of `groot bench-models`. |
-| `workspace.db` | Notebook entries, revision history, full-text search and agent runs. |
+| `workspace.db` | Notebook entries, the text of files you added, revision history, full-text search and agent runs. |
+| `workspace-files/` | Groot's copies of the files you added to a workspace. |
 | `profile.md` | Your memory: what you wrote, then what Groot learned. |
 | `toolbox.db` | The tools Groot made, what you approved for each and their timers (owner-only). Never what a tool returned. |
 | `rulebook.toml` | Your mail rules. |
-| `api-token`, `google-token.json`, `chatgpt-auth.json` | Secrets. |
+| `api-token`, `google-token.json`, `google-files-token.json`, `chatgpt-auth.json` | Secrets. |
 | `device-id` | A random id, so that what finished in the background is told where you asked. |
 | `mail-labels.jsonl`, `bakeoff-*.md` | Eval labels and bakeoff reports. |
 | `logs/serve.log`, `logs/voice.log`, `logs/helper.log` | The service's, voice runtime's and helper's logs, shown in **Logs…**. |
@@ -444,6 +463,10 @@ All in `.env` (see `.env.example`).
 
 | Setting | Default | What it does |
 | --- | --- | --- |
+| `GROOT_SMART_CONTEXT` | `true` | A smaller prompt and tool list for a clear calendar or workspace question typed in a new conversation. Anything about the Mac, a spoken question and unclear ones get every tool; a conversation's set only ever widens. |
+| `GROOT_CONTEXT_TOKEN_BUDGET` | `0` | Off by default, so a conversation stays whole. Set it (for example `32000`) to start a new session, with three short redacted exchanges, once a conversation's context passes it. |
+| `GROOT_LOCAL_TEXT_MODEL` | empty | A trusted local Chat Completions model for standalone `Rewrite:`, `Fix grammar:`, `Shorten:` or `Proofread:` requests, with no tools, profile, screen or history. Empty uses the main model. |
+| `GROOT_LOCAL_TEXT_PORT` | `11434` | Port of that local model on `127.0.0.1`. |
 | `GROOT_TIMEZONE` | required | Your time zone, e.g. `Asia/Kolkata`. |
 | `GROOT_HOST` / `GROOT_PORT` | `127.0.0.1` / `8765` | Where the service listens (local addresses only). |
 | `GROOT_SERVICE_URL` | empty | Use a Groot on another machine (https). The helper then doesn't start a local one. |
@@ -473,6 +496,7 @@ All in `.env` (see `.env.example`).
 | `GROOT_CODE_MODE` | `true` | Call the tools of big added servers from sandboxed code ([code-mode.md](code-mode.md)). |
 | `GROOT_MAX_TOOL_ROUNDS` | `8` | Tool-call rounds per question. |
 | `GROOT_CONTROL_MAX_STEPS` | `40` | Rounds a task on your Mac may take once its first step has run. |
+| `GROOT_PLANNED_MAX_STEPS` | `200` | Rounds a long task may take once Groot has made a plan for it ([control.md](control.md#long-tasks)). |
 | `GROOT_VOICE_EARLY_TRANSCRIPTION` | `true` | Whisper and MLX recognizers start during the pause at the end of a question, so it is recognized sooner. |
 | `GROOT_INSTANT_COMMANDS` | `true` | Scrolling, tab switching, going back, moving a window to another display, and clicking or typing something you name run at once, without the model. |
 | `GROOT_CONVERSATION_MINUTES` | `5` | How long after an answer a question follows up on it; 0 turns follow-ups off. |
@@ -500,7 +524,7 @@ All in `.env` (see `.env.example`).
 | `GROOT_RETENTION_DAYS` | `30` | When old records are deleted. |
 | `GROOT_NOTIFY_CHANNEL` | `none` | Comma-separated `macos` or `linux`, `telegram`, `discord`, or `none` alone. |
 | `GROOT_HEADS_UPS_PER_DAY` | `3` | Heads-ups a day about deadlines, clashes and problems; 0 turns them off. |
-| `GROOT_QUIET_HOURS` | `22:00-08:00` | No heads-ups between these local times; empty: any time. |
+| `GROOT_QUIET_HOURS` | `22:00-08:00` | No heads-ups or “tell me when” between these local times; empty: any time. Everything else still arrives: `groot quiet-hours`, or Settings → Notifications, lists it. |
 | `GROOT_REMINDERS_ALOUD` | `true` | Chime and read reminders aloud, on the `macos` and `linux` channels. |
 | `GROOT_TELEGRAM_BOT_TOKEN` / `GROOT_TELEGRAM_CHAT_ID` | empty | Telegram channel. |
 | `GROOT_DISCORD_WEBHOOK_URL` | empty | Discord channel. |
@@ -536,11 +560,10 @@ All in `.env` (see `.env.example`).
 
 ## 21. Not built (on purpose, or yet)
 
-- Signing in to an MCP server through the browser (OAuth). Servers you add take a token as an env value or header for now.
 - Drafting or changing mail. Sending is off unless you turn it on, and every message is a proposal.
 - Step-by-step progress from inside a background run: it shows how long it has run and its limit, then the report.
 - Devices (lights, locks): later, as a separate server marked `physical`.
-- Steps on a Mac other than the one running the helper, or in the menu bar or the Dock.
+- Steps on a Mac other than the one running the helper, or in the Dock.
 - Looking at the screen on its own: always-on perception is out for good.
 - Direct web fetching by Groot. Confirmed background runs can use public search.
 - Reconnecting a crashed tool server without restarting the service.

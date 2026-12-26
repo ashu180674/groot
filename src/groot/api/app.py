@@ -19,7 +19,9 @@ from groot.core.actions import ActionError, ActionResult
 from groot.core.events import EventResult, JobName, Proposal, TimerEvent, UserMessage
 from groot.core.finished import FinishedWork
 from groot.core.history import HistoryEntry
+from groot.core.privacy import Kept
 from groot.core.scheduler import Scheduler, schedules_from
+from groot.core.workspaces import FILE_BYTES
 from groot.errors import GrootError, ToolError
 
 type ServicesFactory = Callable[[Settings], AbstractAsyncContextManager[Services]]
@@ -37,6 +39,11 @@ class ActionOutcome(BaseModel):
 
 class NewFact(BaseModel):
     fact: str
+
+
+class NewWorkspace(BaseModel):
+    title: str
+    summary: str = ""
 
 
 class Access(BaseModel):
@@ -244,6 +251,57 @@ def create_app(settings: Settings, services_factory: ServicesFactory = open_serv
             await svc.memories.forget(fact_id)
         except ToolError as exc:
             raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @app.get("/privacy", dependencies=protected)
+    async def what_is_kept(svc: Svc) -> list[Kept]:
+        """What Groot keeps about the user and for how long: counts, never contents."""
+        return await svc.privacy.listing()
+
+    @app.delete("/privacy/{kind}", dependencies=protected, status_code=status.HTTP_204_NO_CONTENT)
+    async def delete_kept(kind: Literal["journal", "trace"], svc: Svc) -> Response:
+        """Delete all past conversations, or the whole timeline."""
+        try:
+            await svc.privacy.delete(kind)
+        except GrootError as exc:
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @app.get("/workspaces", dependencies=protected)
+    async def list_workspaces(svc: Svc) -> list[dict[str, Any]]:
+        """Every workspace with its documents: titles and summaries, never the text."""
+        try:
+            return await svc.workspaces.listing()
+        except ToolError as exc:
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
+
+    @app.post("/workspaces", dependencies=protected)
+    async def new_workspace(body: NewWorkspace, svc: Svc) -> dict[str, Any]:
+        try:
+            return await svc.workspaces.create(body.title, body.summary)
+        except ToolError as exc:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+
+    @app.post("/workspaces/{space}/files", dependencies=protected)
+    async def add_file(space: str, name: str, request: Request, svc: Svc) -> dict[str, Any]:
+        """Keep a copy of a file, sent as the body, in a workspace."""
+        data = bytearray()
+        async for chunk in request.stream():
+            data += chunk
+            if len(data) > FILE_BYTES:
+                break
+        try:
+            return await svc.workspaces.add_file(space, name, bytes(data))
+        except ToolError as exc:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+
+    @app.delete("/workspaces/{ref}", dependencies=protected, status_code=status.HTTP_204_NO_CONTENT)
+    async def remove_from_workspace(ref: str, svc: Svc) -> Response:
+        """Delete one document, or a workspace with everything in it, for good."""
+        try:
+            await svc.workspaces.remove(ref)
+        except ToolError as exc:
+            raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
     @app.get("/tools", dependencies=protected)

@@ -90,7 +90,7 @@ struct TokensPane: View {
     private func metric(_ title: String, _ value: String, small: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title).font(Typeface.detail).foregroundStyle(.secondary)
-            Text(value).font(.system(size: small ? 15 : 24, weight: .semibold, design: .rounded))
+            Text(value).font(Typeface.sized(small ? 15 : 24, .semibold, .rounded))
                 .monospacedDigit().lineLimit(1).minimumScaleFactor(0.65)
         }.frame(maxWidth: .infinity, alignment: .leading)
     }

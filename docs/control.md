@@ -28,11 +28,18 @@ a subscription, Groot stops and tells you. Groot doesn't download the media.
 
 ## Working alongside Groot
 
-A green arrow labelled **Groot** marks each click, scroll or drag. Your pointer
+A green arrow marks each click, scroll or drag. Your pointer
 stays yours: Groot sends its clicks and keys to the app itself and never moves
 your mouse. Clicks pass through the arrow, and it goes away when the step
-ends. The little seedling beside your own pointer is a separate activity
-indicator. Toggle it with ⌥⇧B.
+ends. Turn on **Always show Groot's pointer** (Settings → General, kept on this
+Mac) to show it whenever the seedling is by your cursor (listening, thinking,
+working or speaking), and not while Groot is only in the menu bar. Each time
+the seedling appears it starts right beside it, stays where it last acted
+from then on, and moves in a straight line to each spot before Groot clicks, scrolls,
+drags or types there (a glide takes at most about a third of a second). Esc
+during a glide stops the step before it acts. The little seedling beside your
+own pointer is a separate activity indicator; with it off, the arrow shows only
+during steps. Toggle it with ⌥⇧B.
 
 A task works in one app at a time: the one in front when you asked, or the one
 Groot opened or last clicked. Before each step Groot brings that app to the
@@ -98,6 +105,30 @@ task a better title, leave progress notes on a long one so it can be picked
 up again, and keep context notes for later tasks ("the budget is the Q3
 tab"). See them with `groot tasks`. They live in `tasks.db`, only on your
 Mac, and finished ones go after `task_retention_days` (7).
+
+## Long tasks
+
+"Go through my Google Cloud project and tell me what is set up" takes many
+looks. For a request like that Groot first writes a plan (`tasks__plan_task`),
+then does each part and writes down what it found (`tasks__finish_part`). The
+plan is kept with the task, so you can follow it in **Tasks** or `groot tasks`.
+
+- **More steps.** A planned task may take `GROOT_PLANNED_MAX_STEPS` (200)
+  rounds. It ends sooner if 32 rounds go by with nothing written down.
+- **Nothing depends on old screens.** Only the last few screenshots are kept, so
+  after 8 rounds without a note Groot is reminded to write down what it saw. Past
+  100,000 tokens (or `GROOT_CONTEXT_TOKEN_BUDGET`, if set) it goes on in a new
+  transcript that starts from your request, the plan and what was found.
+- **An obstacle is a finding.** A page it can't open is closed as blocked, with
+  the reason, and the other parts still get done. If Groot tries to answer with
+  parts open, it is told once to go on.
+- **Carrying on.** When it runs out of steps, or you stop it, say "carry on":
+  finished parts are not done again, even after a restart.
+
+Every guard below stays as it is: Esc and "stop" end it at once, and a step that
+needs your yes still waits for it. What a part found is kept in `tasks.db`,
+readable only by you, without links, keys or passwords, for
+`GROOT_TASK_RETENTION_DAYS`.
 
 ## Several displays
 
@@ -221,7 +252,9 @@ changed size or is covered, Groot refuses the click and takes a new look. It
 checks the focused field before typing; Slack, Chrome and the like say which one
 that is only once asked, so Groot asks them after its first step there. Menus and
 pop-ups the app opens can be clicked too; Groot picks a menu's item through
-Accessibility. Invisible windows, such as the strip macOS lays over a
+Accessibility. A click on a window's own close, minimize or full-screen button
+(or within 4 points of it) presses that button through Accessibility as well,
+since a click sent there can do nothing. Invisible windows, such as the strip macOS lays over a
 full-screen app's toolbar, never take a click meant for what is under them.
 
 ## The menu bar
@@ -230,6 +263,13 @@ Groot can open the menus of the app in front and the Apple menu, by position or
 by name ("File", "Apple menu"), and choose what is in them. The menu bar belongs
 to no window, so it presses these through Accessibility. "Shut Down…",
 "Restart…" and "Force Quit…" ask you first, like a Delete button.
+
+The status icons at the right work the same way ("click TokenBar"), also while
+a full-screen app hides the menu bar: `list_windows` names them with the text
+they show, and a click opens the icon's menu or panel, which Groot can read and
+click in. Your mouse never moves. Terminals' and password managers' icons are
+left out, and the Mac's own (Wi-Fi, Bluetooth, Control Centre) can be opened
+and read, but nothing in them clicked.
 
 ## Setting it up
 
@@ -322,7 +362,8 @@ box: the steps go to the helper over loopback only.
   nothing; it speaks only what you can't see on screen, a failure, or a
   question. It never reads out the screen unless you ask, and doesn't ask
   "should I…?" when what you want is clear.
-- **Your work is kept.** Emptying the Bin asks you first; quitting an app
+- **Your work is kept.** Emptying the Bin and deleting files for good (⌥⌘⌫)
+  ask you first, as does ⇧⌘D in Mail, which sends; quitting an app
   (the app asks about unsaved work) and moving files to the Bin (⌘Z puts them
   back) don't. The model is told to rely
   on an app's own saving and never close unsaved work unless you asked.
@@ -380,6 +421,19 @@ left down. It types text exactly as given, then reads the field back and tells
 the model what it now holds, so a mistyped search or address is caught before
 Return. It presses any key, including , . / ; ' - = ` and \.
 
+Groot takes the surest way there is: a tool that does the thing outright, then
+a shortcut, then a control or menu item by its name, and a position on the
+screen last. It knows the common shortcuts for windows, browsers, text and
+Finder; where it isn't sure an app has one, it opens the app's menu instead.
+
+Its keys go to the app it works in, never to macOS, so they can't collide with
+what you are doing. That also means **Spotlight (⌘Space), ⌘⇥, Mission Control
+and the screenshot shortcuts can't be pressed**. Groot has its own way to do
+each: `open_app` finds installed apps by name in the index Spotlight uses,
+`focus_window` switches windows and desktops, and it searches for files in
+Finder. An app name that fits several apps opens none: Groot is told which ones
+fit. Asking for one of those shortcuts is refused with what to use instead.
+
 ## Pointing things out
 
 Groot can draw on your screen to show you something: arrows, lines, boxes,
@@ -436,11 +490,11 @@ first ([features.md](features.md#18-safety-and-privacy)).
   one model call.
 - Groot can't see an app on another desktop without switching to it, so a
   task in a full-screen app takes over that screen while it runs.
-- It can't click the Dock or the status icons at the right of the menu bar: it
-  opens apps and addresses directly and uses an app's own windows, menus and
-  shortcuts.
+- It can't click the Dock: it opens apps and addresses directly and uses an
+  app's own windows, menus and shortcuts.
 - After Shut Down or Restart, macOS asks once more, with a countdown, in a
   window of its own.
-- A task may take up to `GROOT_CONTROL_MAX_STEPS` (40) rounds.
+- A task may take up to `GROOT_CONTROL_MAX_STEPS` (40) rounds, a planned one 200
+  ([Long tasks](#long-tasks)), and an hour in all.
 - The confirmation rule for Return knows desktop messaging apps by name. In a
   web app such as WhatsApp Web, it relies on the model asking first.
