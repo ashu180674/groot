@@ -1,4 +1,4 @@
-"""The to-do list as the helper's panel sees it: list, and tick one off.
+"""The to-do list as the user's clients see it: list, and tick one off.
 
 These are the user's own clicks, so they go through the hub's direct-call path,
 which allows only read and private_write tools.

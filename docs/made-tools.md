@@ -74,7 +74,7 @@ A tool on a timer can only read. After three failures in a row it stops and tell
 
 ## Seeing and changing them
 
-Settings → **Made by Groot**, or:
+**Tools** on [Groot's board](board.md) (⌥⇧W), or:
 
 ```
 groot tools                                   # all of them, with timers

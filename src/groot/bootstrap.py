@@ -28,6 +28,7 @@ from groot.core.jobs.purge import PurgeJob
 from groot.core.jobs.reminders import ReminderJob
 from groot.core.memories import Memories
 from groot.core.privacy import Privacy
+from groot.core.reminders import ReminderList
 from groot.core.tasks import TaskBoard
 from groot.core.todos import TodoList
 from groot.core.toolbox import Toolbox, after_confirming
@@ -58,6 +59,7 @@ class Services:
     request_log: RequestLog
     actions: ActionExecutor
     todos: TodoList
+    reminders: ReminderList
     tasks: TaskBoard
     history: History
     memories: Memories
@@ -274,6 +276,7 @@ async def open_services(settings: Settings) -> AsyncIterator[Services]:
                         then=after_confirming(agent),
                     ),
                     todos=TodoList(hub),
+                    reminders=ReminderList(hub),
                     tasks=tasks,
                     history=History(hub, writes, action_store),
                     memories=memories,

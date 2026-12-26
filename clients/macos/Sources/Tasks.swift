@@ -1,8 +1,8 @@
-// The task list, a mode of the Groot panel: what is queued or running, then the
-// latest finished, each with its corrections and progress notes, and the context
-// Groot saved for later tasks. It shows what `groot tasks` lists: a running task
-// is changed by talking to it (control.md), and one that goes on in the background
-// can also be stopped here.
+// The tasks, on the board under Today: what is queued or running, then the latest
+// finished, each with its corrections and progress notes, and the context Groot
+// saved for later tasks. It shows what `groot tasks` lists: a running task is
+// changed by talking to it (control.md), and one that goes on in the background can
+// also be stopped here.
 
 import SwiftUI
 
@@ -80,7 +80,10 @@ private struct TaskBoard: Decodable {
 @MainActor
 final class TaskModel: ObservableObject {
     @Published fileprivate var board: TaskBoard?
-    @Published var problem: String?
+    @Published private(set) var problem: String?
+
+    /// What isn't over yet: the heading's count.
+    var open: Int { board?.tasks.count(where: \.isOpen) ?? 0 }
 
     func refresh() async {
         let output = await Groot.run(["tasks", "--json"])
@@ -102,38 +105,45 @@ final class TaskModel: ObservableObject {
     }
 }
 
-struct TaskList: View {
+struct TaskRows: View {
     @ObservedObject var model: TaskModel
+    /// What is over is one click away: most of it is questions that were answered.
+    @State private var showsFinished = false
 
     var body: some View {
-        if let problem = model.problem {
-            ProblemLine(message: problem)
-        } else if let board = model.board {
-            if board.tasks.isEmpty && board.context.isEmpty {
-                Text("No tasks yet. What you ask Groot to do shows up here.")
-                    .font(Typeface.body)
-                    .foregroundStyle(.secondary)
-            } else {
-                FittedScroll {
-                    VStack(alignment: .leading, spacing: 12) {
-                        ForEach(board.tasks) { task in
-                            TaskRow(task: task) { Task { await model.stop(task) } }
-                        }
-                        if !board.context.isEmpty {
-                            Text("Saved for later tasks").font(Typeface.key).foregroundStyle(.secondary)
-                            ForEach(board.context) { note in
-                                Text(note.text)
-                                    .font(Typeface.detail)
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
+        if let board = model.board {
+            let running = board.tasks.filter(\.isOpen)
+            let finished = board.tasks.filter { !$0.isOpen }
+            BoardSheet {
+                if running.isEmpty {
+                    Text("Nothing going on. What you ask Groot to do shows up here.").font(Typeface.detail).foregroundStyle(.secondary)
+                }
+                ForEach(running, content: row)
+                if !finished.isEmpty {
+                    Button { showsFinished.toggle() } label: {
+                        Label("\(finished.count) finished lately", systemImage: showsFinished ? "chevron.down" : "chevron.right")
+                            .font(Typeface.detail)
+                            .foregroundStyle(.secondary)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    if showsFinished { ForEach(finished, content: row) }
+                }
+                if !board.context.isEmpty {
+                    Text("Saved for later tasks").font(Typeface.key).foregroundStyle(.secondary)
+                    ForEach(board.context) { note in
+                        Text(note.text)
+                            .font(Typeface.detail)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
-        } else {
-            ProgressView().controlSize(.small)
         }
+    }
+
+    private func row(_ task: GrootTask) -> some View {
+        TaskRow(task: task) { Task { await model.stop(task) } }
     }
 }
 
@@ -154,6 +164,9 @@ private struct TaskRow: View {
                     .font(Typeface.body)
                     .foregroundStyle(task.isOpen ? Color.primary : Color.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                Text("\(Text(task.standing).foregroundStyle(tint)) · \(task.updated)")
+                    .font(Typeface.detail)
+                    .foregroundStyle(.secondary)
                 ForEach(task.plan, id: \.part) { PartRow(part: $0) }
                 ForEach(task.notes.indices, id: \.self) { index in
                     let note = task.notes[index]
@@ -164,10 +177,6 @@ private struct TaskRow: View {
                 }
             }
             Spacer(minLength: 12)
-            VStack(alignment: .trailing, spacing: 3) {
-                Text(task.standing).font(Typeface.detail).foregroundStyle(tint)
-                Text(task.updated).font(Typeface.detail).foregroundStyle(.secondary)
-            }
             if task.isInBackground {
                 Button("Stop", action: stop).buttonStyle(.secondary)
             }

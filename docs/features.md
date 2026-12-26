@@ -85,9 +85,9 @@ The helper runs `groot` commands from this repo.
 | **Steps on your Mac** | When you ask Groot to do something on your Mac, the helper does each step (open an app or a web address, click, drag within one window, type, press a key, scroll, move a window to another display; a labelled button or field is clicked by its name through Accessibility, not just a guessed pixel) and, once the screen has stopped changing, sends back a screenshot of the display that app is on. It brings the app it works in to the front for each step, on any display or desktop, and can look at or move windows to any display. A click-through green arrow marks where Groot acts without moving your mouse. Esc stops the task while Groot is answering. It refuses terminals, password managers, System Settings and password fields, hides those apps from its screenshots, and asks you (out loud and in the panel: **Do it** / **Stop**, answered by a click or in your own words: "yes", "no", or what to change; Return never says yes) before clicking a Send/Buy/Pay/Delete-style button (or dragging from or onto one) or pressing Return in a messaging or mail app. It asks once, and not at all when you have just told it to send what is on the screen ("submit it"). Needs Accessibility and Screen Recording. |
 | **Fill the focused field** | When an answer comes with text to fill, the helper types it into the field you had focused when you pressed the hotkey: at the cursor, replacing any selection. It never presses Enter, Tab or any key, so you see it before anything is sent, and ⌘Z undoes it. |
 | **Fill safety** | Refused in terminals (Terminal, iTerm2, Ghostty, Warp, kitty, Alacritty, WezTerm) and password fields. Line breaks are kept only in multi-line fields, and never in code editors with built-in terminals (VS Code, Cursor, Zed, Xcode, JetBrains). If the field lost focus, the text is copied instead. Apps that refuse typed text get it through their own Edit > Paste item, and your clipboard is put back. |
-| **Changes in the Last Day** | A menu item: what Groot changed in the last 24 hours in the panel, newest first under a heading for each day, with the changes you confirmed marked. |
-| **To-do list (⌥⇧T)** | Your open to-dos in the panel, with the count in its title and overdue ones in red, each with a circle to tick it off. A ticked to-do stays struck through for a few seconds with **Undo** before it is marked done. ⌥⇧T or Esc closes it. |
-| **Tasks** | A menu item: what Groot is doing, what goes on in the background (with **Stop**), what is queued and the latest finished, each with your corrections, its progress notes and, for a long one, its plan and what each part turned up, then what it saved for later tasks. The same as `groot tasks`. |
+| **Changes in the Last Day** | A menu item: opens the board's **Activity** at what Groot changed in the last 24 hours, newest first under a heading for each day, with the changes you confirmed marked. |
+| **To-do list (⌥⇧T)** | Your open to-dos in the panel, with the count in its title and overdue ones in red, each with a circle to tick it off. A ticked to-do stays struck through for a few seconds with **Undo** before it is marked done. ⌥⇧T or Esc closes it. The same list is in the board's **Today**. |
+| **Tasks** | A menu item: opens the board's **Today**, with what Groot is doing, what goes on in the background (with **Stop**), what is queued and, folded away, the latest finished, each with your corrections, its progress notes and, for a long one, its plan and what each part turned up, then what it saved for later tasks. The same as `groot tasks`. |
 | **ChatGPT sign-in** | **Settings → Model**, once ChatGPT is the provider: whether you are signed in, with **Sign in with ChatGPT** and **Sign Out**. The same as `groot chatgpt-login` and `chatgpt-logout`. |
 | **Permissions** | While Accessibility (fill, window text) or Screen Recording (screenshot) is missing, the menu offers **Allow Accessibility…** or **Allow Screen Recording…**. Without them everything else still works. |
 | **Stable signing** | `clients/macos/make-cert.sh` creates a "Groot Local" signing certificate once, in your login keychain; builds signed with it keep their permissions. Without it the build is signed ad hoc and macOS asks again after each build. |
@@ -141,9 +141,9 @@ the brief and files before it starts. You are notified when it ends; find the
 report in its space. A run that was cut off can be picked up again.
 To-dos and reminders can link to notebook items by id.
 
-Settings → **Workspace** lists every workspace and what is in it. Add your own
-files there, such as a resume: Groot reads them when a task needs them and can
-attach them on your Mac ([more](workspace.md#your-own-files)).
+The board's **Notebook** lists every workspace and what is in it, drawn and
+searchable. Make one there and add your own files, such as a resume: Groot reads
+them when a task needs them and can attach them on your Mac ([more](workspace.md#your-own-files)).
 
 | Feature | Description |
 | --- | --- |
@@ -154,8 +154,8 @@ attach them on your Mac ([more](workspace.md#your-own-files)).
 | **Missed while asleep** | A repeat missed while the Mac slept fires once on wake, then carries on at its next time. |
 | **To-dos from what you say** | "I'll send Ariel the deck Friday" goes on your to-do list, with a due time only if you gave one. Only from your own words: in a conversation that read mail, calendar or your screen, one you didn't ask for is shown to you first. |
 | **To-do nudges** | One nudge ("To-do: …", spoken on the Mac like reminders) when a to-do is due. Overdue ones stay at the top of the list. |
-| **Managing to-dos** | "What's on my list?", "I sent the deck" (done), "drop the deck one" (removed), or the ⌥⇧T panel, or `groot todos` and `groot todo-done <id>`. Done to-dos are deleted after `GROOT_RETENTION_DAYS`. |
-| **List and cancel** | "What reminders do I have?" and "Cancel that reminder" work the same way. |
+| **Managing to-dos** | "What's on my list?", "I sent the deck" (done), "drop the deck one" (removed), or the ⌥⇧T panel or the board's **Today**, or `groot todos` and `groot todo-done <id>`. Done to-dos are deleted after `GROOT_RETENTION_DAYS`. |
+| **List and cancel** | "What reminders do I have?" and "Cancel that reminder" work the same way. Or see them in the board's **Today**, each with when it comes and repeats, and cancel one with a click (with a few seconds to undo). From a terminal: `groot reminders` and `groot reminders cancel <id>`. |
 | **Limits** | Up to 200 characters, links removed. Not in the past, at most a year ahead, accurate to the minute. |
 | **Banner** | When due, a macOS notification titled "Reminder" (with the `macos` channel). |
 | **Chime and voice** | It also plays a chime and says "Reminder: …" aloud in your chosen voice. Turn speaking off with `GROOT_REMINDERS_ALOUD=false`. Only reminders are spoken, never mail. |
@@ -194,9 +194,9 @@ attach them on your Mac ([more](workspace.md#your-own-files)).
 | **Learns as you talk** | Lasting facts you mention (your people, projects, routines, how you like things done) are saved under "Learned", with the day and that they were picked up from what you said, without you asking. It happens afterwards, on the timer: requests are set aside in code, and the rest are read together in one short model call, so it never slows an answer. A changed fact replaces the old one, and all learned facts together stay under 2,500 characters. Turn it off with `GROOT_LEARN_FROM_TALK=false`. Needs `GROOT_SCHEDULER_ENABLED=true`; without it, Groot saves facts while answering instead. |
 | **Remembers on request** | "Remember that Ariel is my manager" is saved at once ("Noted: …"), also when the conversation has seen your screen or mail. |
 | **Update, merge, forget and list** | "Merge the two about coffee" or "Ariel is now my director, update that" rewrites the facts in one step. "Forget that Ariel is my manager" removes the closest learned fact; "what do you remember about me?" lists them. All of it works at any point in a conversation. What you wrote yourself in `profile.md` is never changed. |
-| **Settings → Memory** | Lists what Groot has learned, adds a fact in your own words and forgets one (with a few seconds to undo), or opens `profile.md`. The same from a terminal: `groot memory`, `groot memory add "…"`, `groot memory forget <id>`. Forgetting here removes exactly that fact, never a similar one. |
-| **Settings → Privacy** | Everything Groot keeps about you in one place: facts, to-dos, reminders, the tools Groot made, workspaces, past conversations, the timeline, finished tasks, problems found in Groot and mail records, with how many, the oldest, how long they stay and in which file. Delete all past conversations or the whole timeline, after a card that says what goes. The same from a terminal: `groot privacy`. |
-| **Why Groot knows something** | Each learned fact says since when, and whether you asked for it ("asked") or it was picked up from what you said ("learned"): in `profile.md`, in Settings → Memory and in `groot memory`. "Why do you think that?" gets the same answer, with your own words while the journal still has them. Facts saved by an older version show only the day. |
+| **About you** | The first page of the board's **Notebook**: lists what Groot has learned, adds a fact in your own words and forgets one (with a few seconds to undo), or opens `profile.md`. The same from a terminal: `groot memory`, `groot memory add "…"`, `groot memory forget <id>`. Forgetting here removes exactly that fact, never a similar one. |
+| **Settings → Privacy** | Everything Groot keeps about you in one place: facts, to-dos, reminders, the tools Groot made, workspaces, past conversations, the timeline, finished tasks, problems found in Groot and mail records, with how many, the oldest, how long they stay and in which file. Delete all past conversations or the whole timeline, after a card that says what goes; **Show on the Board** opens the ones you can look through there. The same from a terminal: `groot privacy`. |
+| **Why Groot knows something** | Each learned fact says since when, and whether you asked for it ("asked") or it was picked up from what you said ("learned"): in `profile.md`, in **About you** on the board and in `groot memory`. "Why do you think that?" gets the same answer, with your own words while the journal still has them. Facts saved by an older version show only the day. |
 | **Only from you** | It only remembers facts you state yourself, up to 300 characters, links removed, never the same fact twice, at most 200 learned facts. |
 | **Others' text needs your yes** | Once a conversation has read mail, calendar or your screen, Groot checks each change to memory against what you said. If you asked for it, it is done. If you didn't, or it would save something you never said, you see the exact change first and nothing is saved until you click Run. Learning reads only your own words, never Groot's answers, and never keeps passwords, codes or card numbers. |
 
@@ -212,7 +212,7 @@ attach them on your Mac ([more](workspace.md#your-own-files)).
 | **Where to confirm** | The helper's panel (**Run** / **Reject**, from the menu or the answer), or `groot actions`, `groot confirm <id>` (`--yes` skips the prompt), `groot reject <id>`. |
 | **Expiry** | Unconfirmed proposals expire after `GROOT_ACTION_TTL_MINUTES` (30). |
 | **Re-checked when you confirm** | It refuses if the tool has gone, its permission level has changed, or the proposal expired. Two confirmations at once can't both run. |
-| **History** | `groot history` (or **Changes in the Last Day** in the helper's menu) lists everything Groot changed, oldest first: reminders set or cancelled, to-dos added, ticked off or removed, facts remembered, picked up or forgotten, fields typed into, and the holds, events and email you confirmed. A write you confirmed that failed is listed too, marked as failed. `--days N` looks back up to `GROOT_RETENTION_DAYS`; the menu shows the last 24 hours. |
+| **History** | `groot history` (or **Changes in the Last Day** in the helper's menu) lists everything Groot changed, oldest first: reminders set or cancelled, to-dos added, ticked off or removed, facts remembered, picked up or forgotten, fields typed into, and the holds, events and email you confirmed. A write you confirmed that failed is listed too, marked as failed. `--days N` looks back up to `GROOT_RETENTION_DAYS`; the menu opens the last 24 hours on the board, where you can choose 7 or 30 days. |
 | **Steps aren't history** | Clicks and keys during a task change nothing Groot keeps, so `groot history` doesn't list them; the usage log counts them by tool name. |
 | **History keeps no text** | For writes that ran without asking, Groot logs only the kind of change, when, and the id of what changed. The text is looked up live, so a reminder you cancelled, a to-do you finished or a fact you made Groot forget shows as "(no longer listed)": forgetting really forgets. Fills show only "Typed into a field". Confirmed writes show what ran, from the proposal you confirmed. Entries are deleted after `GROOT_RETENTION_DAYS`. |
 | **Permission levels** | `read`, `private_write` (Groot's own local data: reminders, to-dos, memory), `local_input` (text the helper types into your focused field, never submitted) and `local_control` (steps on your Mac during a task you asked for, guarded by the helper) run straight away. `reversible_write` and `irreversible_write` need confirmation, and so does `physical` (devices). After reading other people's text, a change to memory or to-dos you didn't ask for needs it too, and every proposal made then says so. |
@@ -241,7 +241,7 @@ attach them on your Mac ([more](workspace.md#your-own-files)).
 | **Asks before anything new** | A tool that needs a website or a folder waits for your yes on a card that names each one and shows the script. **Run** saves it, runs it and shows the result. One that only works with what Groot already has is saved without a card, unless Groot has just read mail, a page or your screen. Changing the script of a tool with access asks again. |
 | **Reads only** | A made tool can read the exact websites (https, no sign-in, no key) and the text files in the folders you approved, and use Groot's own tools under their usual rules. It has no other way out: it runs in the sandbox of [code mode](code-mode.md). Anything it wants to send or change outside Groot still asks every time. |
 | **On a timer** | "Every weekday at 8 tell me ..." is a briefing of your own. "Tell me when ..." looks again every 15 minutes or more and writes only when there is something, never in quiet hours and at most 6 times a day. Needs `GROOT_SCHEDULER_ENABLED` and a notification channel. A tool that changes anything can't have a timer. |
-| **Settings → Made by Groot** | Every tool with what it does, what it may reach, its runs, timers and script. Turn one off, take a website or folder away, go back to the script before, cancel a timer, or delete one (with a few seconds to undo). The same from a terminal: `groot tools`. |
+| **Tools on the board** | Every tool with what it does, what it may reach, its runs, timers and script. Turn one off, take a website or folder away, go back to the script before, cancel a timer, or delete one (with a few seconds to undo). The same from a terminal: `groot tools`. |
 
 Everything about it: [made-tools.md](made-tools.md).
 
@@ -253,7 +253,7 @@ Everything about it: [made-tools.md](made-tools.md).
 | **The board (⌥⇧W)** | A sheet of glass at the side of the Mac's screen. It comes in when Groot draws (**Open When Groot Draws** in its menu turns that off), never takes the keyboard, opens where you left it and steps aside while Groot works on your Mac. |
 | **Live cards** | A card can name a tool that reads, or one Groot made, instead of holding text. Groot's code fetches it, again every minute while you look (every five for a server you added or a made tool) and as soon as Groot changes something there. The model never reads or writes the data, so a long list costs no more than a short one. |
 | **Keep or clear** | Pin a card to keep it. Take one off, or all you don't keep, with a few seconds to undo. |
-| **Notebook, Tools, Outputs** | Always there beside the cards: your workspaces drawn and searchable, the tools Groot made with their scripts, and what every tool returned in the last week. Looking at them asks no model. |
+| **Today, Notebook, Tools, Activity** | Always there beside the cards. **Today**: to-dos, reminders and tasks. **Notebook**: what Groot knows about you, and your workspaces. **Tools**: the ones Groot made. **Activity**: what every tool returned in the last week, what Groot changed and the tokens it used. Tick off, add, cancel and delete right there. No model is asked. |
 | **Nothing runs on it** | Cards are plain data the helper draws: no web page, no script, no picture from the internet, and a link shows its whole address before it opens. |
 
 Everything about it: [board.md](board.md).
@@ -333,7 +333,7 @@ only that one. See [delivery and retries](always-on.md#1-choose-notification-cha
 
 | Command | What it does |
 | --- | --- |
-| `tokens` | Token usage by day, activity and model (`--days N`, `--json`). Also in Settings → Token Usage. |
+| `tokens` | Token usage by day, activity and model (`--days N`, `--json`), on the machine the service runs on. Also in the board's **Activity**. |
 | `settings` | Lists settings and engine choices. Use `--json`, `set NAME VALUE` or `unset NAME`. |
 | `mcp` | MCP servers, Groot's own and yours: `list`, `add NAME -- CMD…` or `--url URL` (with `--env`/`--header KEY`, asked without echo), `--oauth` for one that signs in through the browser, `login NAME` / `logout NAME` to sign in to it or forget that, `tools NAME` to start it and list its tools, `level NAME TOOL read`, `brief NAME TOOL TITLE KEY=VALUE…` and `unbrief NAME TITLE` for the morning briefing, `on`/`off`, `remove`, `presets`. |
 | `voice` | Runs voice on this machine. |
@@ -355,6 +355,7 @@ only that one. See [delivery and retries](always-on.md#1-choose-notification-cha
 | `todos` | Lists your open to-dos (`--json` for the helper). |
 | `tasks` | Queued, running and recent tasks with their corrections and progress notes, and saved context (`--json`). `tasks stop <id>` stops one that goes on in the background. |
 | `todo-done <id>` | Marks a to-do done. |
+| `reminders` | Lists the reminders still to come (`--json` for the helper). `reminders cancel <id>` cancels one, with all its repeats. |
 | `memory` | What Groot has learned about you: list, `add "…"` or `forget <id>`. |
 | `timeline` | Questions, replies and what went wrong, redacted (`--steps`, `--search`, `--hours`). `--outputs` lists only what each tool returned. |
 | `tools` | The tools Groot made: list (`--json`), `show`, `on`, `off`, `back`, `delete`, `restore` a tool by id or name, `remove-access <tool> <site or folder>`, `cancel-timer <id>`. |
@@ -387,12 +388,14 @@ Local only, and every route except `/health` needs the bearer token from
 | `GET /actions` | Pending proposals. |
 | `POST /actions/{action_id}/confirm` | Run one exactly as shown. |
 | `POST /actions/{action_id}/reject` | Drop one. |
-| `GET /history` | What Groot changed in the last `days` days (default 7, up to `GROOT_RETENTION_DAYS`). |
+| `GET /history` | What Groot changed in the last `days` days (default 7), as far back as `GROOT_RETENTION_DAYS` keeps them. |
 | `GET /tasks` | Queued, running and recent tasks, with notes and saved context. |
 | `POST /tasks/{task_id}/stop` | Stops a task that goes on in the background. |
 | `GET /finished` | The next answer for this device from work in the background, waiting up to `wait` seconds for one. |
 | `GET /todos` | Open to-dos. |
 | `POST /todos/{todo_id}/done` | Mark one done. |
+| `GET /reminders` | Reminders still to come. |
+| `DELETE /reminders/{reminder_id}` | Cancel one, with all its repeats. |
 | `GET /memory` | What Groot has learned about you. |
 | `POST /memory` | Save a fact you typed (`fact`). |
 | `DELETE /memory/{fact_id}` | Forget one. |
@@ -604,11 +607,12 @@ and briefings are the same everywhere. What differs is what the client itself ca
 | Stop an answer | Esc | `voice-ctl stop` | `voice-ctl stop` | No |
 | Talk over an answer | Yes, also over music | Yes, better with headphones | n/a | No |
 | Review and confirm writes | Panel | Terminal | `actions`, `confirm`, `reject` | Yes |
-| To-dos | ⌥⇧T | Terminal | `todos`, `todo-done` | `GET /todos` |
-| Tasks | Menu | Terminal | `tasks` | `GET /tasks` |
-| Changes Groot made | Menu | Terminal | `history` | `GET /history` |
-| Memory | Settings → Memory | Terminal | `memory` | `GET /memory` |
-| Made tools | Settings → Made by Groot | Terminal | `tools` | `GET /tools` |
+| To-dos | ⌥⇧T, the board's Today | Terminal | `todos`, `todo-done` | `GET /todos` |
+| Reminders | The board's Today | Terminal | `reminders` | `GET /reminders` |
+| Tasks | The board's Today | Terminal | `tasks` | `GET /tasks` |
+| Changes Groot made | The board's Activity | Terminal | `history` | `GET /history` |
+| Memory | The board's Notebook | Terminal | `memory` | `GET /memory` |
+| Made tools | The board's Tools | Terminal | `tools` | `GET /tools` |
 | Groot's whiteboard | ⌥⇧W | Terminal | `board` | `GET /board` |
 | Read the notebook | The board's Notebook | Terminal | `workspace show` | `GET /workspaces/{ref}` |
 | Settings and MCP servers | Settings… | Terminal | `settings`, `mcp` | On the host |

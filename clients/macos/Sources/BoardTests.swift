@@ -1,5 +1,6 @@
 // The board's own checks, run with --self-test: that every kind of block the service
-// sends is understood, what counts as news, and where things are put.
+// sends is understood, what counts as news, where things are put, and what the tabs
+// beside the drawings say and lead to.
 import SwiftUI
 
 enum BoardTests {
@@ -28,6 +29,17 @@ enum BoardTests {
         func bars(_ labels: [String], style: String = "bar") -> BoardBlock.ChartData {
             .init(style: style, labels: labels, series: [.init(name: "", values: labels.map { _ in 1 })], before: "", after: "")
         }
+        let model = BoardModel(todos: TodoModel())
+        let reminders = ReminderModel()
+        let stretch = Reminder(id: "r1", text: "Stretch", at: "Mon 05 Jan 2026 11:00", repeats: "every weekday at 11:00", until: "2026-01-30")
+        let today = Calendar.current.startOfDay(for: .now)
+        let stamp = ISO8601DateFormatter()
+        func change(_ what: String, _ date: Date) -> HistoryEntry {
+            HistoryEntry(at: stamp.string(from: date), what: what, detail: "", confirmed: false, failed: nil)
+        }
+        let listed = DateFormatter()
+        listed.locale = Locale(identifier: "en_US_POSIX")
+        listed.dateFormat = "EEE dd MMM yyyy '18:00'"
         // Report, Reproduce, Fix, then Test beside Help, then Release.
         let places = [(0, 0), (1, 0), (2, 0), (3, 0), (3, 1), (4, 0)]
         let arrows = [(0, 1), (3, 2), (0, 5), (4, 1)]
@@ -46,6 +58,17 @@ enum BoardTests {
         let moved = Board.place(NSRect(x: 3000, y: 60, width: 700, height: 500), in: screen)
         let detours = FlowDetour.all(in: flow)
         let links = BoardBlocksView.inline("[a](https://a.example) [b](file:///etc) [c](x-apple:run)").runs.compactMap(\.link)
+        reminders.takeOff("r1") {}
+        let struck = reminders.leaving
+        reminders.undo("r1")
+        model.question = BoardQuestion(title: "", text: "", yes: "") {}
+        model.turn(to: .aboutYou)
+        let you = (model.section, model.notebook.showsYou, model.question == nil)
+        model.turn(to: .notebook)
+        let spaces = (model.section, model.notebook.showsYou)
+        model.turn(to: .changes)
+        let days = HistoryDay.all(in: [change("First", today.addingTimeInterval(-3600)), change("Second", today.addingTimeInterval(1)), change("Third", today.addingTimeInterval(2))])
+            .map { $0.entries.map(\.what) }
 
         // Assert
         let checks = [
@@ -67,6 +90,14 @@ enum BoardTests {
             ("two on one side keep apart", detours[1] == FlowDetour(isRight: false, lane: 0) && detours[2]?.lane == (detours[2]?.isRight == false ? 1 : 0)),
             ("only an https link can be clicked", links.map(\.absoluteString) == ["https://a.example"]),
             ("a made tool's output is known by its name", output?.madeTool == "exchange_rate"),
+            ("what you take off is struck through until Undo", struck == ["r1"] && reminders.leaving.isEmpty),
+            ("a reminder says how it repeats and until when", stretch.rhythm?.hasPrefix("Every weekday at 11:00, until ") == true),
+            ("a time today is said so", ListedMoment.words(listed.string(from: .now)) == "Today, 18:00"),
+            ("a time it can't read stays as it came", ListedMoment.words("soon") == "soon"),
+            ("Privacy leads to what Groot knows about you", you == (.notebook, true, true)),
+            ("and to the workspaces", spaces == (.notebook, false)),
+            ("the menu leads to what changed", model.section == .activity && model.activity.kind == .changes),
+            ("changes are read by day, the newest first", days == [["Third", "Second"], ["First"]]),
         ]
         for (name, ok) in checks { print("\(ok ? "ok  " : "FAIL") board: \(name)") }
         return checks.allSatisfy { $0.1 }

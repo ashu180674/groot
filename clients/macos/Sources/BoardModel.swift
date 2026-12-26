@@ -192,30 +192,58 @@ final class BoardLink {
     }
 }
 
-/// What the board shows beside the cards: things to look through at any time.
+/// The board's tabs: what Groot draws, and what there is to look through at any time.
 enum BoardSection: String, CaseIterable, Identifiable {
-    case board, notebook, tools, outputs
+    case board, today, notebook, tools, activity
 
     var id: String { rawValue }
     var title: String { rawValue.prefix(1).uppercased() + rawValue.dropFirst() }
+
+    /// In place of its name on a narrow board.
+    var symbol: String {
+        switch self {
+        case .board: "scribble.variable"
+        case .today: "checklist"
+        case .notebook: "book.closed"
+        case .tools: "wrench.and.screwdriver"
+        case .activity: "clock.arrow.circlepath"
+        }
+    }
+}
+
+/// A place on the board that something else in the helper leads to.
+enum BoardPlace { case today, notebook, aboutYou, tools, changes }
+
+/// Something to say yes to before it happens: opening an address, deleting for good.
+struct BoardQuestion {
+    let title, text, yes: String
+    /// Nothing brings it back.
+    var isFinal = false
+    let act: () -> Void
 }
 
 @MainActor
 final class BoardModel: ObservableObject {
     @Published private(set) var cards: [BoardCard] = []
     @Published private(set) var loaded = false
-    @Published var section = BoardSection.board
+    @Published var section = BoardSection.board {
+        didSet {
+            guard section != oldValue else { return }
+            question = nil
+            look()
+        }
+    }
     /// What Groot drew last, ringed for a moment.
     @Published private(set) var fresh: String?
     /// What you took off a moment ago, still shown with Undo.
     @Published private(set) var removed: [BoardCard] = []
     @Published private(set) var problem = ""
-    /// A link that was clicked: opened only once its whole address has been seen.
-    @Published var link: URL?
+    @Published var question: BoardQuestion?
 
+    let today: TodayModel
     let notebook = NotebookModel()
     let tools = MadeToolsModel()
-    let outputs = OutputsModel()
+    let activity = ActivityModel()
 
     /// Groot drew something, or took the last card off.
     var drew: () -> Void = {}
@@ -229,6 +257,9 @@ final class BoardModel: ObservableObject {
     private static let undoSeconds = 6.0
     private static let freshSeconds = 2.5
     private static let refreshSeconds = 60.0
+    private var isVisible = false
+
+    init(todos: TodoModel) { today = TodayModel(todos: todos) }
 
     func receive(_ contents: BoardContents) {
         let news = Self.news(in: contents.cards, since: known).filter { !putBack.contains($0) }
@@ -257,14 +288,51 @@ final class BoardModel: ObservableObject {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .spring(duration: 0.4, bounce: 0.15)
     }
 
-    /// While the board is on screen its live cards are read again now and then.
-    func look(_ isVisible: Bool) {
+    func turn(to place: BoardPlace) {
+        switch place {
+        case .today: section = .today
+        case .notebook, .aboutYou:
+            notebook.back()
+            notebook.showsYou = place == .aboutYou
+            section = .notebook
+        case .tools: section = .tools
+        case .changes:
+            activity.kind = .changes
+            section = .activity
+        }
+    }
+
+    func appear(_ isVisible: Bool) {
+        self.isVisible = isVisible
+        if !isVisible { question = nil }
+        look()
+    }
+
+    /// Groot has just finished something, which may have changed what a list shows.
+    /// The cards hear of that by themselves.
+    func catchUp() {
+        if section != .board { look() }
+    }
+
+    /// Reads what is on screen, and again now and then where it changes by itself.
+    private func look() {
         looking?.cancel()
         looking = !isVisible ? nil : Task { [weak self] in
             while !Task.isCancelled {
-                if self?.cards.contains(where: \.isLive) == true { _ = await Groot.run(["board", "refresh"]) }
+                await self?.read()
+                guard let section = self?.section, [.board, .today].contains(section) else { return }
                 try? await Task.sleep(for: .seconds(Self.refreshSeconds))
             }
+        }
+    }
+
+    private func read() async {
+        switch section {
+        case .board: if cards.contains(where: \.isLive) { _ = await Groot.run(["board", "refresh"]) }
+        case .today: await today.reload()
+        case .notebook: await notebook.reload()
+        case .tools: await tools.reload()
+        case .activity: await activity.reload()
         }
     }
 

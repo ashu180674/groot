@@ -125,7 +125,7 @@ class History:
         # Confirmed writes are already stored in full: show what ran, title first.
         args = action.arguments
         if action.tool.startswith("toolbox__save_tool"):
-            # Not its script: Settings, Made by Groot has that.
+            # Not its script: Tools on the board has that.
             args = {k: args[k] for k in ("name", "purpose", "sites", "folders") if k in args}
         first = [k for k in _ARGUMENT_ORDER if k in args]
         keys = first + sorted(k for k in args if k not in _ARGUMENT_ORDER)

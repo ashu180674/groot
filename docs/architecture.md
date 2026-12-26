@@ -40,7 +40,7 @@ those.
 | `storage/` | SQLite schema and repositories: request log with stage timings, pending actions, the write log, alerts, briefings, what heads-ups told, the journal of what was asked and answered (its own `journal.db`), the conversation trace (its own `trace.db`, written on a background thread), findings and improvements (their own `improve.db`), and a read-only scan of all of it for failures and slowdowns (`telemetry.py`) | domain, llm |
 | `memory/` | Reading `profile.md`, what you wrote apart from what was learned | config |
 | `agent/` | The loop, what may go on in the background (`background.py`), prompts, instant commands, code mode (`code.py`, `code_run.py`, `signatures.py`), the tools Groot makes for itself (`made.py`) and who writes them (`writer.py`), long tasks (`plan.py`), what follows a private write (`follow.py`), mail triage | domain, llm, tools, storage |
-| `core/` | Events, `handle(event)`, answers of work in the background until a client has told them (`finished.py`), the whiteboard and its live cards (`board.py`), jobs, the scheduler, action confirmation, evals, the `groot perf` report, what is due (`deadlines.py`), what quiet hours hold back (`quiet.py`), what is kept about you and deleting it (`privacy.py`), the workspaces and adding files to them (`workspaces.py`), what a new conversation is told of earlier ones (`recap.py`), the conversation timeline's wording (`timeline.py`) | agent and everything below it |
+| `core/` | Events, `handle(event)`, answers of work in the background until a client has told them (`finished.py`), the whiteboard and its live cards (`board.py`), jobs, the scheduler, action confirmation, evals, the `groot perf` report, what is due (`deadlines.py`), what quiet hours hold back (`quiet.py`), what is kept about you and deleting it (`privacy.py`), the workspaces and adding files to them (`workspaces.py`), listing and cancelling reminders (`reminders.py`), what a new conversation is told of earlier ones (`recap.py`), the conversation timeline's wording (`timeline.py`) | agent and everything below it |
 | `integrations/` | Vendor clients: Google OAuth, Calendar MCP, Gmail MCP, the sign-in for Drive, Docs and Sheets (`google/files.py`) | config, domain, errors, tools.connect, tools.registry |
 | `servers/` | First-party MCP servers (`rules`, `memory`, `recall`, `reminders`, `todos`, `tasks`, `workspace`, `improve`, `whiteboard`, `computer`, `desk`), each runnable as `python -m` | domain, integrations, llm.agent_cli, memory, storage.journal, storage.improvements, tools.registry |
 | `voice/` | Shared microphone, wake detection, endpointing, transcription, speech engines, steering a running task, client commands | client, config, domain, errors |
@@ -104,8 +104,10 @@ reminder, and a job that is still running isn't started twice.
 4. `ToolHub.on_change` tells the board of every change that succeeded, whoever made it. Live
    cards that ask the same server are read again at once; the others when somebody looks.
 
-The Notebook, Tools and Outputs beside the cards are ordinary reads of the workspace, the toolbox
-and the trace, drawn from the same blocks. See [board.md](board.md).
+The Today, Notebook, Tools and Activity beside the cards are the user's own reads and clicks, each
+through the `groot` command and route a terminal uses. `core/reminders.py` is the one for
+reminders. A notebook document and a tool's output are drawn from the same blocks as a card. See
+[board.md](board.md).
 
 ## Screen and fill, end to end
 

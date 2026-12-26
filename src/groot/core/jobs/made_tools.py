@@ -131,7 +131,7 @@ class MadeToolsJob:
         await self._notifier.send(
             timer["title"],
             "This stopped: the tool behind it failed three times in a row. Ask Groot to fix "
-            "it, or see Settings → Made by Groot.",
+            "it, or see Tools on the board.",
         )
         return True
 

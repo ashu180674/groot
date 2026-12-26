@@ -1,5 +1,6 @@
 // The board's look: a sheet of glass with a faint dot grid, and on it either the
-// cards Groot drew or one of the things to look through (BoardLibrary.swift).
+// cards Groot drew or one of the things to look through (BoardToday, BoardNotebook,
+// MadeTools and BoardActivity).
 import SwiftUI
 
 struct BoardView: View {
@@ -19,7 +20,9 @@ struct BoardView: View {
         .clipShape(RoundedRectangle(cornerRadius: Metrics.panelRadius, style: .continuous))
         // Whoever wrote a card, a click shows where it leads first.
         .environment(\.openURL, OpenURLAction { url in
-            model.link = url
+            model.question = BoardQuestion(
+                title: "Open this address in your browser?", text: url.absoluteString, yes: "Open"
+            ) { NSWorkspace.shared.open(url) }
             return .handled
         })
     }
@@ -27,23 +30,12 @@ struct BoardView: View {
     private var header: some View {
         HStack(spacing: 10) {
             BoardSeedling(model: seedling)
-            HStack(spacing: 2) {
-                ForEach(BoardSection.allCases) { section in
-                    let isShown = model.section == section
-                    Button { model.section = section } label: {
-                        Text(section.title)
-                            .font(Typeface.button)
-                            .foregroundStyle(isShown ? Color.primary : Color.secondary)
-                            .padding(.horizontal, 10)
-                            .frame(height: TextSize.scaled(26))
-                            .background(Capsule().fill(isShown ? Palette.wash : .clear))
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(isShown ? .isSelected : [])
-                }
+            // As wide as there is room for, so the buttons keep to the edge.
+            ViewThatFits(in: .horizontal) {
+                tabs(named: BoardSection.allCases)
+                tabs(named: [model.section])
             }
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
             Menu {
                 Toggle("Open When Groot Draws", isOn: $opensItself)
                 Button("Clear What You Don't Keep") { model.clear() }.disabled(!model.cards.contains { !$0.kept })
@@ -68,12 +60,38 @@ struct BoardView: View {
         .gesture(WindowDragGesture())
     }
 
+    /// The tabs, those in `named` by name and the others by symbol.
+    private func tabs(named: [BoardSection]) -> some View {
+        HStack(spacing: 2) {
+            ForEach(BoardSection.allCases) { section in
+                let isShown = model.section == section
+                Button { model.section = section } label: {
+                    Group {
+                        if named.contains(section) { Text(section.title) } else { Image(systemName: section.symbol) }
+                    }
+                    .font(Typeface.button)
+                    .foregroundStyle(isShown ? Color.primary : Color.secondary)
+                    .fixedSize()
+                    .padding(.horizontal, 9)
+                    .frame(height: TextSize.scaled(26))
+                    .background(Capsule().fill(isShown ? Palette.wash : .clear))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help(section.title)
+                .accessibilityLabel(section.title)
+                .accessibilityAddTraits(isShown ? .isSelected : [])
+            }
+        }
+    }
+
     @ViewBuilder private var content: some View {
         switch model.section {
         case .board: cards
-        case .notebook: NotebookView(model: model.notebook)
-        case .tools: ToolsView(model: model.tools, outputs: model.outputs)
-        case .outputs: OutputsView(model: model.outputs)
+        case .today: TodayView(model: model.today)
+        case .notebook: NotebookView(model: model.notebook) { model.question = $0 }
+        case .tools: ToolsView(model: model.tools, outputs: model.activity.outputs)
+        case .activity: ActivityView(model: model.activity)
         }
     }
 
@@ -105,29 +123,29 @@ struct BoardView: View {
         }
     }
 
-    /// One thing at a time at the foot of the board: a link to open, or what just happened.
+    /// One thing at a time at the foot of the board: a question, or what just happened.
     @ViewBuilder private var notice: some View {
-        if let link = model.link {
+        if let question = model.question {
             Notice {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Open this address in your browser?").font(Typeface.button)
-                    Text(link.absoluteString)
-                        .font(Typeface.code)
+                    Text(question.title).font(Typeface.button)
+                    Text(question.text)
+                        .font(question.isFinal ? Typeface.detail : Typeface.code)
                         .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
                     HStack {
                         Spacer()
-                        Button("Cancel") { model.link = nil }.buttonStyle(.secondary)
-                        Button("Open") {
-                            NSWorkspace.shared.open(link)
-                            model.link = nil
+                        Button("Cancel") { model.question = nil }.buttonStyle(.secondary)
+                        Button(question.yes) {
+                            question.act()
+                            model.question = nil
                         }
-                        .buttonStyle(.primary)
+                        .buttonStyle(GrootButtonStyle(kind: question.isFinal ? .destructive : .primary))
                     }
                 }
+                .fixedSize(horizontal: false, vertical: true)
             }
         } else if !model.problem.isEmpty {
-            Notice { Label(model.problem, systemImage: "exclamationmark.circle").font(Typeface.detail).foregroundStyle(Palette.problem) }
+            Notice { LibraryProblem(model.problem) }
         } else if !model.removed.isEmpty {
             Notice {
                 HStack {
@@ -135,30 +153,10 @@ struct BoardView: View {
                         .font(Typeface.detail)
                         .lineLimit(1)
                     Spacer()
-                    Button("Undo") { model.undoRemove() }
-                        .buttonStyle(.plain)
-                        .font(Typeface.button)
-                        .foregroundStyle(Palette.accent)
+                    UndoButton { model.undoRemove() }
                 }
             }
         }
-    }
-}
-
-private struct Notice<Content: View>: View {
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        content
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: Metrics.cardRadius, style: .continuous)
-                    .fill(Palette.sheet)
-                    .shadow(color: .black.opacity(0.2), radius: 10, y: 3)
-            )
-            .transition(.opacity)
     }
 }
 

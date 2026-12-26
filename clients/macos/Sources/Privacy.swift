@@ -64,9 +64,13 @@ struct PrivacyPane: View {
     static let about = "What Groot keeps about you, for how long, and deleting it."
 
     @ObservedObject var model: PrivacyModel
-    /// Opens another page: facts and workspaces are deleted one by one on their own.
-    let open: (String) -> Void
+    /// Opens the board where one kind is looked through and taken away one by one.
+    let openBoard: (BoardPlace) -> Void
     @State private var deleting: Kept?
+
+    private static let places: [String: BoardPlace] = [
+        "memory": .aboutYou, "todos": .today, "reminders": .today, "made_tools": .tools, "workspace": .notebook,
+    ]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -122,10 +126,10 @@ struct PrivacyPane: View {
                 fact("Where", (entry.where as NSString).abbreviatingWithTildeInPath)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if entry.id == "memory" {
-                Button("Open Memory") { open(MemoryPane.title) }.buttonStyle(.secondary)
-            } else if entry.id == "workspace" {
-                Button("Open Workspace") { open(WorkspacePane.title) }.buttonStyle(.secondary)
+            if let place = Self.places[entry.id] {
+                Button("Show on the Board") { openBoard(place) }
+                    .buttonStyle(.secondary)
+                    .accessibilityLabel("Show \(entry.title) on the board")
             } else if !entry.deleting.isEmpty {
                 Button("Delete…") { deleting = entry }
                     .buttonStyle(.secondary)

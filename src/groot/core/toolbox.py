@@ -1,4 +1,4 @@
-"""The tools Groot made, as you see and change them: Settings → Made by Groot and
+"""The tools Groot made, as you see and change them: Tools on the board and
 `groot tools`. Also what happens once you approve one: it runs for the first time.
 
 These are the user's own clicks. Turning a tool on, bringing one back, going back

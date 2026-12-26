@@ -57,7 +57,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     override init() {
         buddy = Buddy(model: seedling)
         panel = Panel(model: PanelModel(seedling: seedling))
-        board = Board(seedling: seedling)
+        board = Board(seedling: seedling, todos: panel.model.todos)
         control = Controller(panel: panel)
         super.init()
     }
@@ -637,27 +637,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func toggleBoard() { board.toggle() }
 
     /// What Groot is doing, has queued and did last, with your corrections.
-    @objc private func showTasks() {
-        panel.show(.tasks)
-        Task { await panel.model.tasks.refresh() }
-    }
+    @objc private func showTasks() { board.show(at: .today) }
 
     /// What Groot changed in the last day: reminders, to-dos, memory, fills and holds.
-    @objc private func showHistory() {
-        panel.show(.history(nil))
-        Task {
-            let output = await Groot.run(["history", "--days", "1", "--json"])
-            guard case .history = panel.model.mode else { return }
-            guard output.status == 0, let data = output.stdout.data(using: .utf8),
-                let entries = try? JSONDecoder().decode([HistoryEntry].self, from: data)
-            else {
-                let why = "Groot couldn't load what it changed. \(output.error)"
-                panel.show(.result(title: "Changes in the last day", text: why, failed: true))
-                return
-            }
-            panel.model.mode = .history(entries)
-        }
-    }
+    @objc private func showHistory() { board.show(at: .changes) }
 
     /// The next question starts fresh instead of following up on the last answer.
     @objc private func newConversation() {
@@ -693,10 +676,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func showSettings() {
         if settingsWindow == nil {
-            settingsWindow = SettingsWindow { [weak self] scope, name in
-                await self?.configure(service: scope != "client" || name == "service_url",
-                                      client: scope != "service")
-            }
+            settingsWindow = SettingsWindow(
+                apply: { [weak self] scope, name in
+                    await self?.configure(service: scope != "client" || name == "service_url",
+                                          client: scope != "service")
+                },
+                openBoard: { [weak self] place in self?.board.show(at: place) })
         }
         settingsWindow?.show()
     }

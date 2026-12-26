@@ -20,9 +20,10 @@ quicker to look at.
 - “Keep my to-dos on the board.” “Clear the board.” “Bring that back.”
 
 **⌥⇧W** shows the board or puts it away; so do Esc in it, its close button and **Board** in the
-menu. It never takes the keyboard from the app you are in. Drag it by its top edge and resize it:
-it opens where you left it. It steps aside while Groot works on your Mac. To have it wait until
-you call it, turn off **Open When Groot Draws** in its **…** menu.
+menu. **Tasks** and **Changes in the Last Day** in the menu open it at that place. It never takes
+the keyboard from the app you are in. Drag it by its top edge and resize it: it opens where you
+left it. It steps aside while Groot works on your Mac. To have it wait until you call it, turn off
+**Open When Groot Draws** in its **…** menu.
 
 On each card: **pin** keeps it until you take it off, **×** takes it off (with Undo for a few
 seconds), and a live card can be read again at once. A link on a card shows its whole address
@@ -30,17 +31,22 @@ before anything opens.
 
 ### Always there
 
-Beside the cards are three places to look through yourself, without asking Groot:
+Beside the cards are four places to look through yourself, without asking Groot. Settings is for
+what you set; these are for what you look at, and what you can do about it is right there:
 
-| Tab | What is in it |
-| --- | --- |
-| **Notebook** | Your [workspaces](workspace.md): every document, report and list, drawn rather than read out, and a search through all of it. |
-| **Tools** | The [tools Groot made](made-tools.md): what each does and may reach, its script, its timers, and what it returned lately. |
-| **Outputs** | What every tool gave Groot in the last week: which question it was for, what it was asked with and what came back, as a table where it is one. |
+| Tab | What is in it | What you can do there |
+| --- | --- | --- |
+| **Today** | Your to-dos, the reminders still to come, and what Groot is working on | Tick one off, cancel one, stop one |
+| **Notebook** | **About you**: what Groot has learned. Then your [workspaces](workspace.md): every document, report and list, drawn rather than read out, and a search through all of it | Add or forget a fact. Make a workspace, drop files on it, delete one for good |
+| **Tools** | The [tools Groot made](made-tools.md): what each does and may reach, its script, its timers, and what it returned lately | Turn one on or off, take a website or folder away, cancel a timer, go back to the script before, delete one |
+| **Activity** | **Outputs**: what every tool gave Groot in the last week, for which question, asked with what. **Changes**: what Groot changed. **Tokens**: [what it used](performance.md#token-usage), by day, activity and model | Look further back |
 
-They only show. Changing and deleting stay in Settings. Outputs come from the conversation
-timeline, so with `GROOT_TRACE_ENABLED=false` there are none, secrets are taken out of them, and
-a long one is only as much as the timeline kept.
+Ticking off, cancelling and forgetting wait a few seconds with **Undo**. Deleting for good asks
+first. None of it asks a model, and Groot can do none of it by drawing a card.
+
+Outputs come from the conversation timeline, so with `GROOT_TRACE_ENABLED=false` there are none,
+secrets are taken out of them, and a long one is only as much as the timeline kept. Tokens are
+counted on the machine the service runs on, and shown only there.
 
 ## What can be on a card
 
@@ -99,6 +105,9 @@ groot workspace find words   # search everything in it
 groot timeline --outputs     # what each tool returned
 ```
 
+The other tabs are `groot todos`, `groot reminders`, `groot tasks`, `groot memory`, `groot tools`,
+`groot history` and `groot tokens`.
+
 On Linux and from a phone there is no board window. When no screen shows the board, Groot is told
 so and also gives the answer in words.
 
@@ -123,7 +132,9 @@ so and also gives the answer in words.
   the board after the revision it has and waits; nobody polls.
 - **`agent/follow.py`** is how the loop hears what came of a drawing without knowing about the
   board: anything can follow a private write, and what it read counts as read.
-- **The helper** draws the blocks and holds no logic.
+- **The helper** draws the blocks and holds no logic. Its other tabs are the same `groot` commands
+  you have in a terminal, read again when you open one, every minute while you look at Today, and
+  when Groot has finished an answer.
 
 Reading other people's text for a card taints the conversation as if the model had read it, since
 the names of its columns can be theirs. `whiteboard__look` is marked untrusted for the same

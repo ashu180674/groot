@@ -19,7 +19,7 @@ from groot.core.events import UserMessage
 from groot.core.handler import EventHandler
 from groot.domain.screen import UNCHANGED
 from groot.domain.timing import MODEL, Timings
-from groot.errors import LLMError
+from groot.errors import ConfigError, LLMError
 from groot.llm.base import ModelTurn, TextSink, Usage
 from groot.servers.computer.server import build_server as computer
 from groot.servers.memory.server import build_server as memory
@@ -144,6 +144,16 @@ def test_empty_dashboard_has_a_zero_for_each_day(
     assert len(result["daily"]) == 7
     assert result["questions"] == 0
     assert result["models"] == []
+
+
+def test_counts_of_a_service_elsewhere_are_not_shown_as_none(settings: Settings) -> None:
+    # Arrange
+    remote = settings.model_copy(update={"service_url": "https://groot-box.example.ts.net"})
+    args = cli._parser().parse_args(["tokens"])
+
+    # Act & Assert
+    with pytest.raises(ConfigError, match="another machine"):
+        cli.cmd_tokens(remote, args)
 
 
 @pytest.mark.parametrize(

@@ -83,8 +83,10 @@ at that moment or a made tool, on a timer's terms. The model is told what kind o
 shows, never the data. What follows a private write in the loop goes through `Follow`
 (`agent/follow.py`) and a change on a server through `ToolHub.on_change`: neither knows what the
 board does with it. Keeping, removing and restoring one card are the user's clicks, so internal.
-The helper only draws. Every word in the tools' definitions is paid for in each new conversation:
-measure before adding one.
+Beside the cards are places for what the user looks at (to-dos, memory, workspaces, made tools,
+activity); Settings is for what they set, and nothing is in both. What they click there goes
+through the `groot` command a terminal has, and no card can click it. Every word in the tools'
+definitions is paid for in each new conversation: measure before adding one.
 
 ### The Rules Layer Is The Only Route To Personal Data
 
