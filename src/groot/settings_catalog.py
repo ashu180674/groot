@@ -168,8 +168,8 @@ def _choice_labels() -> dict[str, dict[str, str]]:
             "vosk": "Vosk (Always-on light)",
         },
         "voice_mic": {
-            "apple": "Apple (Echo-cancelling)",
-            "portaudio": "PortAudio",
+            "apple": "Apple (Hears you over music and video)",
+            "portaudio": "PortAudio (Raw, records the speakers too)",
         },
         "voice_kokoro_model": {
             "fp32": "fp32 (Best quality, 326 MB)",

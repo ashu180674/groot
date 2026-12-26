@@ -131,6 +131,9 @@ def test_a_stop_is_passed_on_sooner_once_its_words_are_known() -> None:
         def read(self, timeout: float) -> bytes:
             return audio.pop(0)
 
+        def hears_playback(self) -> bool:
+            return False
+
     class Recognizer:
         def open(self) -> Stream:
             return Stream()

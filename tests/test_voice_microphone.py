@@ -9,6 +9,7 @@ from groot.voice.audio import FRAME_BYTES
 from groot.voice.mic import apple
 from groot.voice.mic.apple import AppleMicrophone
 from groot.voice.mic.portaudio import PortAudioMicrophone
+from groot.voice.playback import Playback
 from groot.voice.registry import build_microphone
 
 FRAME = bytes([1, 0]) * (FRAME_BYTES // 2)
@@ -64,6 +65,26 @@ def test_the_apple_microphone_opens_again_after_closing(settings: Settings, help
 
     # Assert
     assert frames == [FRAME, FRAME]
+
+
+@pytest.mark.parametrize(("playing", "heard"), [(False, FRAME), (True, bytes(FRAME_BYTES))])
+def test_the_apple_microphone_silences_what_is_left_of_playback(
+    settings: Settings,
+    helper: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    playing: bool,
+    heard: bytes,
+) -> None:
+    # Arrange
+    monkeypatch.setattr(Playback, "playing", lambda self: playing)
+    source = AppleMicrophone(settings).open()
+
+    # Act
+    # The first quiet frame is held until the next one tells what it is.
+    frame = source.read(5) or source.read(5)
+
+    # Assert
+    assert frame == heard
 
 
 def test_a_helper_that_cannot_record_says_why(settings: Settings, helper: Path) -> None:

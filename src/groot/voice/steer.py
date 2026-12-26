@@ -10,6 +10,8 @@ in the background, or ending if it is on the Mac. The rest of a sentence the use
 paused in ("... and assign it to me", said within a few seconds) is put back
 together with the question and asked whole the same way. Everything else (filler,
 someone else talking, a video) is background and is dropped on the device.
+While the microphone also records what another app plays, any of it could be that
+app's words: only a stop or something said after the wake phrase counts.
 
 The microphone is shared: when the helper needs it to hear the answer to a
 confirmation card, or to say something, this listener lets go of it until
@@ -87,6 +89,8 @@ class SteerListener:
             return
         self._at += FRAME_SECONDS
         level = loudness(frame)
+        if self._microphone.hears_playback():
+            self._endpointer.played(self._at)
         # The buddy keeps showing it hears you while Groot works.
         self._emit({"event": "level", "level": level})
         self._endpointer.sounded(self._at, level)
@@ -95,12 +99,15 @@ class SteerListener:
         self._endpointer.adjust(pause_scale(stream.so_far()))
         if self._endpointer.finished(self._at):
             said = stream.finish()
+            over_playback = self._endpointer.over_playback
             self._stream = self._transcriber.open()
             self._endpointer = Endpointer(self._pause)
-            self.heard(said)
+            self.heard(said, over_playback=over_playback)
 
-    def heard(self, said: str) -> None:
+    def heard(self, said: str, *, over_playback: bool = False) -> None:
         """One thing said while the task runs: a steer, or background."""
+        if over_playback and not contains(said, self._wake) and classify(said) is not Intent.STOP:
+            return
         woken = contains(said, self._wake)
         text = after_wake(said, self._wake) if woken else said
         intent = classify(text)

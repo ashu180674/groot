@@ -513,7 +513,7 @@ All in `.env` (see `.env.example`).
 | `GROOT_VOICE_CHIMES` | `system` on Mac, `tones` elsewhere | Listening sounds, or `off`. |
 | `GROOT_VOICE_INPUT_DEVICE` | empty | Microphone (`groot voice-devices`). |
 | `GROOT_VOICE_OUTPUT_DEVICE` | empty | Speaker, by name or number. |
-| `GROOT_VOICE_MIC` | `apple` on Mac, `portaudio` elsewhere | `apple` takes out what the Mac plays; `portaudio` records as is. |
+| `GROOT_VOICE_MIC` | `apple` on Mac, `portaudio` elsewhere | `apple` takes out what the Mac plays, so Groot hears you over it; `portaudio` records it too. |
 
 ## 20. Extending Groot
 

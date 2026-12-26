@@ -48,6 +48,8 @@ def log_emitter() -> Emit:
             line = f"voice: {event['state']}"
         elif kind == "error":
             line = "voice error"
+        elif kind == "ignored":
+            line = "voice: ignored words heard over what this Mac plays (no wake phrase)"
         elif kind == "setup":
             percent = event.get("percent")
             step = "ready" if event.get("ready") else None if percent is None else percent // 10

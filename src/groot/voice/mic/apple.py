@@ -2,7 +2,7 @@
 binary (`Groot.app/Contents/MacOS/Groot --mic [device]`). What the Mac itself
 plays, music from any app and Groot's own voice, is taken out before anything
 listens, so it is neither heard as speech nor drowns out the person speaking.
-The voice never leaves the Mac.
+The faint rest of it is silenced (`playback.py`). The voice never leaves the Mac.
 
 Setting voice processing up takes a third of a second and starting it a
 sixth, so one helper process stays ready while the runtime runs: opening the
@@ -16,11 +16,13 @@ import queue
 import subprocess
 import sys
 import threading
+from collections import deque
 
 from groot.config import Settings
 from groot.errors import VoiceError
 from groot.voice.audio import FRAME_BYTES, FrameSource, device
 from groot.voice.base import Microphone
+from groot.voice.playback import Playback, PlaybackGate
 from groot.voice.stt.apple import HELPER
 
 # How long a helper that has ended gets to say why.
@@ -70,6 +72,8 @@ class _Helper(FrameSource):
         except OSError as exc:
             raise VoiceError(f"cannot start the Mac microphone: {exc.strerror}") from exc
         self._frames: queue.Queue[bytes] = queue.Queue()
+        self._gate = PlaybackGate(Playback())
+        self._ready: deque[bytes] = deque()
         self._error = ""
         self._readers = [
             threading.Thread(target=self._read_frames, daemon=True),
@@ -96,11 +100,16 @@ class _Helper(FrameSource):
         # Drop anything from before the last close.
         while not self._frames.empty():
             self._frames.get_nowait()
+        self._ready.clear()
+        self._gate.reset()
         self._send("start")
 
     def read(self, timeout: float) -> bytes | None:
+        if self._ready:
+            return self._ready.popleft()
         try:
-            return self._frames.get(timeout=timeout)
+            self._ready.extend(self._gate.through(self._frames.get(timeout=timeout)))
+            return self._ready.popleft() if self._ready else None
         except queue.Empty:
             if self.running():
                 return None

@@ -78,6 +78,11 @@ class Microphone(AudioInput):
         """Checks it can run here once, before the first `open`; raises
         VoiceError saying what is missing."""
 
+    def hears_playback(self) -> bool:
+        """Whether what other apps play here is in what it records right now, so
+        the words in it may not be the user's."""
+        return False
+
 
 class Synthesizer(ABC):
     """Text to speech, played on this machine's speakers."""

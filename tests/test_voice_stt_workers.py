@@ -7,6 +7,7 @@ import pytest
 from groot.config import Settings
 from groot.voice.audio import FRAME_BYTES
 from groot.voice.stt.mlx import MLXWhisperTranscriber
+from groot.voice.worker import mlx_gpu
 
 
 def test_mlx_worker_receives_locale_wake_hints_and_only_speech(
@@ -69,3 +70,24 @@ def test_silence_never_reaches_the_mlx_worker(
     # Assert
     assert heard == ""
     assert engine._process is None
+
+
+@pytest.mark.parametrize(
+    ("chip", "macos", "named"),
+    [
+        ("Apple M5", "26.0", True),
+        ("Apple M5 Pro", "26.1.1", True),
+        ("Apple M5", "26.2", False),
+        ("Apple M5", "27.0", False),
+        ("Apple M4", "26.0", False),
+        ("", "", False),  # Not a Mac.
+    ],
+)
+def test_only_an_m5_on_an_older_macos_uses_the_m4_gpu_code(
+    chip: str, macos: str, named: bool
+) -> None:
+    # Act
+    env = mlx_gpu(chip, macos)
+
+    # Assert
+    assert env == ({"MLX_METAL_GPU_ARCH": "applegpu_g16g"} if named else {})

@@ -3,8 +3,10 @@
 import atexit
 import json
 import os
+import platform
 import queue
 import subprocess
+import sys
 import threading
 from abc import ABC, abstractmethod
 from collections import deque
@@ -16,6 +18,32 @@ from groot.errors import VoiceError
 
 STOP_WAIT_SECONDS = 1.0
 READY_WAIT_SECONDS = 180.0
+
+
+# MLX's GPU code for the M5 needs this macOS; the GPU before it runs on any.
+M5_GPU_MACOS = (26, 2)
+M4_GPU = "applegpu_g16g"
+
+
+def mlx_gpu(chip: str, macos: str) -> dict[str, str]:
+    """On an M5 with an older macOS every MLX model loads, then fails with a
+    Metal compile error. Naming the M4's GPU makes MLX use the code for that."""
+    version = tuple(int(part) for part in macos.split(".")[:2] if part.isdigit())
+    if chip.startswith("Apple M5") and version < M5_GPU_MACOS:
+        return {"MLX_METAL_GPU_ARCH": M4_GPU}
+    return {}
+
+
+def _chip() -> str:
+    if sys.platform != "darwin":
+        return ""
+    named = subprocess.run(
+        ["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return named.stdout.strip()
 
 
 class SpeechWorker(ABC):
@@ -56,6 +84,7 @@ class SpeechWorker(ABC):
             "HF_HUB_DISABLE_TELEMETRY": "1",
             "TOKENIZERS_PARALLELISM": "false",
             "PYTORCH_ENABLE_MPS_FALLBACK": "1",
+            **mlx_gpu(_chip(), platform.mac_ver()[0]),
         }
         return env
 

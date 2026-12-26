@@ -1,22 +1,32 @@
 """The microphone as the system hands it over, through PortAudio, on a Mac and
-on Linux alike. Whatever the speakers play is heard too."""
+on Linux alike. Whatever the speakers play is heard too; on a Mac it can say
+when another app is playing (`playback.py`), so that isn't taken for the user."""
 
 import queue
 from typing import Any
 
+from groot.config import Settings
 from groot.errors import VoiceError
 from groot.voice.audio import FRAME_SAMPLES, SAMPLE_RATE, FrameSource, device, portaudio
 from groot.voice.base import Microphone
+from groot.voice.playback import Playback
 
 
 class PortAudioMicrophone(Microphone):
     name = "portaudio"
+
+    def __init__(self, settings: Settings) -> None:
+        super().__init__(settings)
+        self._playback = Playback()
 
     def prepare(self) -> None:
         portaudio()
 
     def open(self) -> FrameSource:
         return _MicStream(device(self.settings.voice_input_device))
+
+    def hears_playback(self) -> bool:
+        return self._playback.playing()
 
 
 class _MicStream(FrameSource):

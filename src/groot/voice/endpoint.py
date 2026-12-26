@@ -24,6 +24,8 @@ from groot.domain.intent import SHORTEST_PAUSE
 LONGEST_SECONDS = 30.0
 # Sound that brings no new words for this long beyond the pause ends the turn.
 WORDLESS_SECONDS = 2.0
+# How long after a word is said a recognizer may report it.
+WORDS_LATE_SECONDS = 1.0
 # A frame is voice when it is this many times louder than the quietest frame
 # so far, and at least this loud (`audio.loudness`), so a silent room's hiss isn't.
 VOICE_OVER_QUIET = 3.0
@@ -46,6 +48,7 @@ class Endpointer:
     _words: float = 0.0
     _voice: float = 0.0
     _quiet: float = math.inf
+    _played: float = -math.inf
 
     def heard(self, at: float) -> None:
         """Words came in the frame at `at`."""
@@ -59,6 +62,16 @@ class Endpointer:
         self._quiet = min(self._quiet, level)
         if voiced(level, self._quiet) and self._first is not None:
             self._voice = at
+
+    def played(self, at: float) -> None:
+        """The frame at `at` also holds what another app was playing."""
+        self._played = at
+
+    @property
+    def over_playback(self) -> bool:
+        """Whether another app was playing while the words were said, so they may
+        be its words. Sound that ended before they began doesn't count."""
+        return self._first is not None and self._played >= self._first - WORDS_LATE_SECONDS
 
     def adjust(self, scale: float) -> None:
         """Waits `scale` times the pause from now on: less once the words so far

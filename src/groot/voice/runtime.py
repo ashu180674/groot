@@ -25,6 +25,9 @@ drives it.
 - Long work goes on in the background, so Groot is free for the next question.
   How it ended is shown at once and said when nobody is talking: never over the
   user or an answer.
+- Apple's microphone takes out what the Mac plays. With one that records it
+  too (`Microphone.hears_playback`), what is heard over a video or music is
+  taken as said to Groot only after the wake phrase, so a video is never asked.
 """
 
 import contextlib
@@ -246,6 +249,8 @@ class VoiceRuntime:
         self._needs_reset = False
         # What hearing the latest question took, in ms, sent with it for `groot perf`.
         self._timings: dict[str, int] = {}
+        # Another app was playing into the microphone during what was last heard.
+        self._over_playback = False
         self._turn = 0
         self._accepted = threading.Event()
         self._can_fill = False
@@ -682,8 +687,13 @@ class VoiceRuntime:
                         asked = spoken = self._take_news()
                         named = False
                         over = self._speak_over(source, spoken)
+            called = said is not None and contains(said, self._wake_phrases)
             if said and over and spoken is not None:
                 said = after_interrupt(said, spoken.text, self._stop_phrases, self._sleep_phrases)
+            if said and self._over_playback and not called:
+                # As likely the video's words as the user's: wait for the name.
+                self._emit({"event": "ignored"})
+                return
 
     # Listening
 
@@ -722,6 +732,7 @@ class VoiceRuntime:
         try:
             for frame in preroll:
                 at += FRAME_SECONDS
+                self._note_playback(endpointer, at)
                 endpointer.sounded(at, loudness(frame))
                 if live is None and stream.feed(frame):
                     endpointer.heard(at)
@@ -744,10 +755,12 @@ class VoiceRuntime:
                 level = loudness(fresh)
                 self._emit({"event": "level", "level": level})
                 endpointer.sounded(at, level)
+                self._note_playback(endpointer, at)
                 if stream.feed(fresh):
                     endpointer.heard(at)
                 endpointer.adjust(pause_scale(stream.so_far()))
                 if endpointer.finished(at):
+                    self._over_playback = endpointer.over_playback
                     return self._transcribed(stream, pause=endpointer.pause_used)
                 if not endpointer.started and at >= self._settings.voice_awake_seconds:
                     stream.cancel()
@@ -755,6 +768,10 @@ class VoiceRuntime:
         except BaseException:
             stream.cancel()
             raise
+
+    def _note_playback(self, endpointer: Endpointer, at: float) -> None:
+        if self._engines.microphone.hears_playback():
+            endpointer.played(at)
 
     def _transcribed(self, stream: TranscriptStream, *, pause: float) -> str:
         """The final text, timing the pause that ended it and the transcriber."""
