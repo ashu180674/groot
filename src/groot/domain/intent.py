@@ -349,6 +349,11 @@ def _commands(said: str) -> bool:
     return bool(words) and (words[0] in COMMAND_VERBS or said.startswith(_ASKING))
 
 
+# "Let's go for lunch", "I need a coffee": people say these to each other all the
+# time. "I want you to" is said to someone who does things for you.
+_WISHING = re.compile(r"^(?:let's|lets|i want|i need|i'd like)\b(?! you to\b)")
+
+
 def addressed(text: str) -> bool:
     """Whether a request said while a task runs sounds meant for Groot (a new
     command) rather than talk around the user ("he said he'd call", "what do
@@ -356,7 +361,7 @@ def addressed(text: str) -> bool:
     command replaces the task: short, and put as a request."""
     said = normal(text)
     words = said.split()
-    if not words or len(words) > SWITCH_WORDS:
+    if not words or len(words) > SWITCH_WORDS or _WISHING.match(said):
         return False
     return _commands(said)
 
@@ -559,7 +564,9 @@ _OWN_RECORDS = frozenset(
     {"remember", "forget", "remind", "reminder", "reminders", "todo", "todos", "profile"}
 )
 # Its whiteboard, and never the board of some app: "open my Jira board".
-_OWN_BOARD = re.compile(r"\b(?:whiteboard|(?:on|off|from|to|clear) (?:the|your) board)\b")
+_OWN_BOARD = re.compile(
+    r"\b(?:whiteboard|(?:on|off|from|to|clear|open|close|show|hide) (?:me )?(?:the|your) board)\b"
+)
 
 
 # A request that names a site and starts by going there begins on another screen

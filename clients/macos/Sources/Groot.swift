@@ -134,13 +134,15 @@ struct Reply: Decodable {
     let speak: Bool
     let background: BackgroundTask?
     let outcome: String?
+    /// An emoji for talk that wasn't meant for Groot, now and then; then there is no answer.
+    let reaction: String?
 
     /// The work goes on without the user: how it ended comes later, through
     /// the voice runtime (`finished`).
     var goesOn: Bool { outcome == "background" }
 
     enum CodingKeys: String, CodingKey {
-        case answer, proposals, speak, background, outcome
+        case answer, proposals, speak, background, outcome, reaction
         case clientActions = "client_actions"
     }
 
@@ -152,6 +154,7 @@ struct Reply: Decodable {
         speak = try values.decodeIfPresent(Bool.self, forKey: .speak) ?? true
         background = try values.decodeIfPresent(BackgroundTask.self, forKey: .background)
         outcome = try values.decodeIfPresent(String.self, forKey: .outcome)
+        reaction = try values.decodeIfPresent(String.self, forKey: .reaction).flatMap { $0.isEmpty ? nil : $0 }
     }
 
     var fill: String? { clientActions.first { $0.kind == "fill" }?.text }

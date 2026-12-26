@@ -103,10 +103,16 @@ listening sounds (`voice_chimes`) and reminders (`reminders_aloud`).
    headphones, the recognizer can miss a short stop word said under it: say
    it clearly, or use Esc.
    Once Groot is awake, what you say needs no name, so it can also hear you
-   talking to someone else, a call or a video. It judges that in the same turn
-   that would answer you: if the words weren't meant for it, it says nothing,
-   does nothing and waits for its name again. Start with “Groot” when you want
-   to be sure. The first thing you say after its name always counts as meant for it.
+   talking to someone else, a call or a video. Without its name it answers only a
+   command, a question it can look up, or what plainly goes on with what you two
+   were doing; talk with friends, remarks and words that make no sense are left
+   alone. It judges that in the same turn that would answer you: if the words
+   weren't meant for it, it says nothing, does nothing, doesn't look at your
+   screen and goes on listening, so you can turn back to it without its name. After 30
+   seconds of talk that wasn't meant for it, it waits for its name again. When something it overhears is really
+   funny it may show one emoji by the buddy, at most once in five minutes. When it can't tell,
+   it stays out: say “Groot” to be sure. The first thing you say after its name
+   always counts as meant for it.
 4. Say **“that’s all”**, **“thanks Groot”** or **“stop listening”**, or stay quiet for 20 seconds.
    Groot waits for the wake phrase again, keeping the conversation.
 5. Press **⌥⇧/** again or choose **Disarm Groot** to close the microphone.

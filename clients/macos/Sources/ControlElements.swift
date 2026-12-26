@@ -296,10 +296,11 @@ enum Elements {
 
 /// Apps whose web pages Accessibility can read because Groot switched it on.
 /// The setting costs an app speed, so each is left as Groot found it once
-/// neither the question in front nor the task in the background needs it.
+/// neither the question in front nor the task in the background needs it, and
+/// a browser once Groot quits (`BrowsersAhead`).
 @MainActor
 enum PageAccess {
-    enum User { case front, background }
+    enum User { case front, background, ahead }
 
     /// How an app is asked: Electron's own setting, or the one Chrome and the
     /// browsers built on it answer to.

@@ -10,8 +10,9 @@ drives it.
 - **Talk:** `talk` asks one question without a key to hold: a pause ends it.
 - **Armed:** `arm` listens for the wake phrase and drops everything else on the
   device. The wake phrase wakes it: it asks each thing said once you pause,
-  and stays awake for follow-ups until `voice_awake_seconds` pass in silence
-  or a sleep phrase is said; then it waits for the wake phrase again. Every
+  and stays awake for follow-ups until `voice_awake_seconds` pass in silence,
+  nothing has been meant for it for `ASIDE_SECONDS` or a sleep phrase is said;
+  then it waits for the wake phrase again. Every
   question while armed is one conversation; `disarm` closes the microphone.
 - The microphone is closed while Groot works out an answer, and while it
   speaks one to a held question, except in a conversation with a client that
@@ -70,6 +71,9 @@ WAKE_RETRY_DELAYS = (0.25, 1.0, 2.0)
 JOIN_SECONDS = 5.0
 # Between two tries to hear of finished work while the service is away.
 RETRY_SECONDS = 3.0
+# How long an awake Groot goes on listening to talk that isn't meant for it. A pause of
+# `voice_awake_seconds` ends it sooner.
+ASIDE_SECONDS = 30.0
 # How much of a question is said again before its answer.
 ABOUT_LIMIT = 60
 
@@ -240,8 +244,10 @@ class VoiceRuntime:
         self._yield_mic = threading.Event()
         # What the helper's card on screen asks, to tell an answer from other talk.
         self._card = ""
-        # What was heard was meant for someone else: wait for the name again.
+        # What was heard was meant for someone else: say nothing, and keep listening.
         self._overheard = False
+        # Seconds listened since the last thing that was meant for Groot.
+        self._aside = 0.0
         # The session ended from a steer ("that's all"): sleep after the answer.
         self._ended = False
         # A new command said while a task ran: asked as soon as that task stops.
@@ -669,7 +675,9 @@ class VoiceRuntime:
                 )
                 asked = spoken
                 named = False
-                if self._overheard and self._switch_to is None:
+                if not (overhearing and self._overheard):
+                    self._aside = 0.0
+                elif self._aside >= ASIDE_SECONDS and self._switch_to is None:
                     return
             self._check()
             if self._switch_to is not None:
@@ -764,6 +772,7 @@ class VoiceRuntime:
                     endpointer.heard(at)
                 endpointer.adjust(pause_scale(stream.so_far()))
                 if endpointer.finished(at):
+                    self._aside += at
                     return self._transcribed(stream, pause=endpointer.pause_used)
                 if not endpointer.started and at >= self._settings.voice_awake_seconds:
                     stream.cancel()
@@ -960,10 +969,10 @@ class VoiceRuntime:
                 "in_session": True,
             }
 
-        def steer(text: str, intent: Intent) -> None:
+        def steer(text: str, intent: Intent, named: bool) -> None:
             if intent is Intent.END:
                 self._ended = True
-            said = event(text)
+            said = event(text) | {"overhearing": not named}
 
             def send() -> None:
                 self._service.ask(said)

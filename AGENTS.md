@@ -182,7 +182,8 @@ as the user's own words (`HelperReply.said`), never as a tool's result. The one 
 they asked for "in the background" (`servers/background`, `ControlBackground.swift`):
 it may only read a window's text and press a control by its name, never type, scroll or
 move the pointer, and bring a window forward only for the moment a browser or Electron
-app needs to show its page, while the user isn't typing. The helper takes its steps only
+app needs to show its page, while the user isn't typing, and never from another desktop. The one
+Apple event it sends adds a tab to a browser (`BrowsersBehind.swift`). The helper takes its steps only
 while it follows that task, asks about more kinds of button, each time (no earlier yes
 covers one), and stops when the user stops it (menu or "stop the background task"; Esc
 belongs to the question in front). Such a run is offered `background` instead of

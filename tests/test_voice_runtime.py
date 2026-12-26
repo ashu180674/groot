@@ -335,9 +335,37 @@ def test_only_words_said_without_the_name_may_be_for_someone_else(device: Device
     ]
 
 
-def test_after_talk_meant_for_someone_else_groot_waits_for_its_name(device: Device) -> None:
+OVERHEARD = {"answer": "", "outcome": "overheard", "speak": False}
+
+
+def test_after_talk_meant_for_someone_else_groot_keeps_listening(device: Device) -> None:
     # Arrange
-    device.reply = {"answer": "", "outcome": "overheard", "speak": False}
+    device.reply = OVERHEARD
+    device.mic.say("Hey Groot, hello")
+    device.mic.say("kal milte hain bhai")
+    device.mic.say("open the board")
+    device.mic.say("Thanks Groot.")
+
+    # Act
+    device.command("arm")
+    device.wait("armed")
+    device.wait("armed")
+
+    # Assert
+    assert [r["text"] for r in device.requests] == [
+        "hello",
+        "kal milte hain bhai",
+        "open the board",
+    ]
+    assert device.speaker.speech == []
+
+
+def test_when_only_others_talk_for_long_groot_waits_for_its_name(
+    device: Device, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    monkeypatch.setattr(runtime, "ASIDE_SECONDS", 0.1)
+    device.reply = OVERHEARD
     device.mic.say("Hey Groot, hello")
     device.mic.say("kal milte hain bhai")
     device.mic.say("haan theek hai")
@@ -348,9 +376,27 @@ def test_after_talk_meant_for_someone_else_groot_waits_for_its_name(device: Devi
     device.wait("armed")
 
     # Assert
-    assert [r["text"] for r in device.requests] == ["hello"]
-    assert device.speaker.speech == []
+    assert [r["text"] for r in device.requests] == ["hello", "kal milte hain bhai"]
     assert device.resets == 1  # the conversation goes on once it is called again
+
+
+def test_talk_with_groot_starts_the_time_for_others_again(
+    device: Device, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    monkeypatch.setattr(runtime, "ASIDE_SECONDS", 0.1)
+    device.mic.say("Hey Groot, hello")
+    device.mic.after_answer("And Friday?")
+    device.mic.after_answer("And Saturday?")
+    device.mic.after_answer("Thanks Groot.")
+
+    # Act
+    device.command("arm")
+    device.wait("armed")
+    device.wait("armed")
+
+    # Assert
+    assert [r["text"] for r in device.requests] == ["hello", "And Friday?", "And Saturday?"]
 
 
 @pytest.mark.parametrize("wake", ["Hey Groot", "Groot"])

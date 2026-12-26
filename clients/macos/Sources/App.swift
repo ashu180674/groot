@@ -48,6 +48,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let board: Board
     private let control: Controller
     private lazy var background = BackgroundController(panel: panel) { [weak self] in self?.isQuiet ?? false }
+    private let browsersAhead = BrowsersAhead()
     /// Tasks in the background, oldest first: the one worked on, then those waiting for it.
     private var behind: [BackgroundRun] = []
     private var controlServer: ControlServer?
@@ -80,7 +81,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             onPress: { [weak self] key in MainActor.assumeIsolated { self?.pressed(key) } },
             onRelease: { [weak self] key in MainActor.assumeIsolated { self?.released(key) } })
         control.voice = voice
-        control.board = board
         control.start()
         buddy.visibilityChanged = { [weak self] place in self?.control.buddyMoved(to: place) }
         voice.receive = { [weak self] event in self?.voiceEvent(event) }
@@ -101,6 +101,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if !self.typedBusy { self.setStatus(.idle) }
         }
         AVCaptureDevice.requestAccess(for: .audio) { _ in }
+        browsersAhead.start()
         HelperLog.info("helper launched from \(Bundle.main.bundlePath)")
         Task { await configure(service: true, client: true) }
     }
@@ -145,6 +146,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         control.end()
         control.inSession = false
+        browsersAhead.stop()
         voice.stop()
         board.stop()
         services.forEach { $0.stop() }
@@ -320,6 +322,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard voiceAnswering, let reply = event.reply else { return }
             control.end()
             voiceGoesOn = reply.goesOn
+            // Only beside the buddy: never worth a panel.
+            if let reaction = reply.reaction { buddy.say(reaction) }
             if let text = reply.fill, let target = focus {
                 Task {
                     let result = await fill(text, into: target)
@@ -496,6 +500,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if line.started == true {
             run.state = .working
             background.begin(run.id)
+            browsersAhead.taskStarted()
         }
         if let paused = line.paused { run.state = paused ? .paused : .working }
         if let step = line.step { run.step = step }
@@ -913,6 +918,7 @@ enum Main {
             let menus = MainActor.assumeIsolated { MenuNames.selfTest() }
             let outline = WindowOutline.selfTest()
             let covering = Covering.selfTest()
+            let tab = BrowserTab.selfTest()
             let annotate = AnnotationTests.run()
             let review = ReviewCountdown.selfTest()
             let made = MadeTool.selfTest()
@@ -920,7 +926,11 @@ enum Main {
             let buddy = MainActor.assumeIsolated { BuddyTests.run() }
             let logs = LogParserTests.run()
             let board = MainActor.assumeIsolated { BoardTests.run() }
-            exit(fill && control && confirm && consent && input && held && names && apps && menus && outline && covering && annotate && review && made && geometry && logs && buddy && board ? 0 : 1)
+            Task { @MainActor in
+                let moves = await WindowMove.selfTest()
+                exit(moves && fill && control && confirm && consent && input && held && names && apps && menus && outline && covering && tab && annotate && review && made && geometry && logs && buddy && board ? 0 : 1)
+            }
+            dispatchMain()
         }
         if arguments.count >= 3, arguments[1] == "--listen" {
             Task {

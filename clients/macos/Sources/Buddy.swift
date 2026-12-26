@@ -56,7 +56,7 @@ private struct BuddyView: View {
             // An explicit width: inside a fixed-size stack, a maximum alone
             // would lay the text out on one line and cut it off.
             Text(text)
-                .font(.system(size: Buddy.fontSize))
+                .font(.system(size: Buddy.fontSize(of: text)))
                 .foregroundStyle(.primary)
                 .lineLimit(Buddy.lines())
                 .frame(width: Buddy.textWidth(text), alignment: .leading)
@@ -82,6 +82,9 @@ final class Buddy {
         (300 * VoiceOutput.textScale(on: spoken)).rounded()
     }
 
+    /// An emoji by itself is a picture, not a word to read.
+    static func fontSize(of text: String) -> CGFloat { fontSize * (text.count == 1 ? 2 : 1) }
+
     static func fontSize(spoken: Bool = VoiceOutput.isOn) -> CGFloat {
         13 * TextSize.saved.scale * VoiceOutput.textScale(on: spoken)
     }
@@ -92,7 +95,7 @@ final class Buddy {
     /// As wide as the text on one line, up to the bubble's width: a short
     /// "Stopped." gets a small bubble, a long answer wraps.
     static func textWidth(_ text: String) -> CGFloat {
-        let font = NSFont.systemFont(ofSize: fontSize)
+        let font = NSFont.systemFont(ofSize: fontSize(of: text))
         let longest = text.split(separator: "\n").map {
             NSAttributedString(string: String($0), attributes: [.font: font]).size().width
         }.max() ?? 0
@@ -257,6 +260,7 @@ enum BuddyTests {
             ("a response is written larger when it isn't said", Buddy.fontSize(spoken: false) > Buddy.fontSize(spoken: true)),
             ("and more of it shows", Buddy.lines(spoken: false) > Buddy.lines(spoken: true)),
             ("and for longer", Panel.readingTime(long, spoken: false) > Panel.readingTime(long, spoken: true)),
+            ("an emoji by itself is shown larger", Buddy.fontSize(of: "😄") > Buddy.fontSize(of: "Hi")),
             ("a long message keeps to the bubble's width", wrapped.width <= Seedling.size + Buddy.bubbleWidth + 60),
         ]
         for (name, ok) in checks { print("\(ok ? "ok  " : "FAIL") buddy: \(name)") }

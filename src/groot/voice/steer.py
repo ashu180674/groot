@@ -52,7 +52,7 @@ class SteerListener:
         yield_mic: threading.Event,
         pause: float,
         wake: list[list[str]],
-        steer: Callable[[str, Intent], None],
+        steer: Callable[[str, Intent, bool], None],
         emit: Callable[[dict[str, Any]], None],
         switch: Callable[[str, bool], None] | None = None,
         asked: str = "",
@@ -121,8 +121,8 @@ class SteerListener:
             return
         if (word := background_word(text)) is not None:
             # Meant for the task in the background: this one goes on.
-            self._emit({"event": "steer", "text": text, "intent": word.value})
-            self._steer(text, word)
+            self._tell(text, word.value, woken)
+            self._steer(text, word, woken)
             return
         if (
             self._switch is not None
@@ -147,7 +147,7 @@ class SteerListener:
             return
         self.last = intent
         self._tell(text, intent.value, woken)
-        self._steer(text, intent)
+        self._steer(text, intent, woken)
 
     def _tell(self, text: str, intent: str, named: bool) -> None:
         """Lets the helper know at once: a yes it holds may no longer stand."""

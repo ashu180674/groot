@@ -16,11 +16,15 @@
 // Browsers and Electron apps have two habits of their own. While no part of
 // a window is on screen, they hold back what changed on its page until the page
 // is next acted on, so it is asked to scroll to where it is before it is read.
-// And they show a page to Accessibility only once it has been on screen, so such
-// a window is shown for a moment, when the user's hands are off the keyboard.
+// And they show a page to Accessibility only once it has been on screen, so a
+// browser is asked ahead, while the user has it in front (BrowsersBehind.swift).
+// Where that came too late, a window on this desktop is shown for a moment, when
+// the user's hands are off the keyboard. One on another desktop never is, which
+// would slide the user's away: the task waits a while for them to pass by.
 //
-// Some apps come forward by themselves when they open a page. The app the user
-// was in is then put back in front, unless they went there themselves.
+// A page is opened as a new tab, which leaves the browser where it is. Apps that
+// can't do that come forward by themselves. The app the user was in is then put
+// back in front, unless they went there themselves.
 
 import AppKit
 import ApplicationServices
@@ -52,6 +56,9 @@ final class BackgroundController {
     private static let stillFor = 0.8
     /// How long a page may take to appear once it is asked for.
     private static let pageWithin = Duration.seconds(3)
+    /// How long the task waits for the user to have a window on another desktop
+    /// in front, so that its page can be read.
+    private static let visitWithin = Duration.seconds(60)
 
     init(panel: Panel, canAsk: @escaping () -> Bool) {
         self.panel = panel
@@ -275,7 +282,7 @@ final class BackgroundController {
         guard NSWorkspace.shared.frontmostApplication?.bundleURL?.standardizedFileURL != browser.standardizedFileURL
         else { throw HelperError("The user is working in \(named). Opening a page there would take their place.") }
         keepPlace(from: Bundle(url: browser)?.bundleIdentifier, for: .seconds(10))
-        let app = try await NSWorkspace.shared.open([url], withApplicationAt: browser, configuration: Self.behind)
+        let app = try await open(url, in: browser)
         windows[app.processIdentifier] = nil
         let end = ContinuousClock.now + .seconds(10)
         while ContinuousClock.now < end {
@@ -287,6 +294,26 @@ final class BackgroundController {
             try await pause(.milliseconds(200))
         }
         return ["note": "Opened the address in \(named), but it has no window yet."]
+    }
+
+    /// Opens `url` in a new tab where the browser is, or as any app would, unless
+    /// that would slide the user's desktop away.
+    private func open(_ url: URL, in browser: URL) async throws -> NSRunningApplication {
+        let running = NSWorkspace.shared.runningApplications.first {
+            $0.bundleURL?.standardizedFileURL == browser.standardizedFileURL
+        }
+        if let running, let window = try? await window(of: running, title: nil) {
+            if await BrowserTab.open(url, in: running) { return running }
+            guard Self.isShowing(window.frame, of: running) else {
+                throw HelperError(
+                    "Opening a page would bring \(window.name) forward from another desktop, so Groot didn't. "
+                        + (BrowserTab.isOffered(by: running)
+                            ? "It can add a tab quietly once the user allows it: System Settings → Privacy & Security → "
+                                + "Automation → Groot → \(window.name). Tell them so."
+                            : "That needs the user to have \(window.name) on this desktop, or in front."))
+            }
+        }
+        return try await NSWorkspace.shared.open([url], withApplicationAt: browser, configuration: Self.behind)
     }
 
     private static var behind: NSWorkspace.OpenConfiguration {
@@ -366,6 +393,11 @@ final class BackgroundController {
             && (names as? [String] ?? []).contains(kAXPressAction)
     }
 
+    /// Whether an app's window at `frame` is on the desktop the user sees, covered or not.
+    private static func isShowing(_ frame: CGRect?, of app: NSRunningApplication) -> Bool {
+        ControlWindow.visible().contains { $0.layer == 0 && $0.pid == app.processIdentifier && $0.frame == frame }
+    }
+
     /// Whether no part of an app's window at `frame` is on screen: it is
     /// covered, minimized or on another desktop.
     private static func isHidden(_ frame: CGRect?, of app: NSRunningApplication) -> Bool {
@@ -404,8 +436,12 @@ final class BackgroundController {
         }
         pages[pid] = outline.pages
         // The first page, or one a link opened, while nobody could see it.
-        if hidden, !outline.hasPage, first || !known.isEmpty, try await stillHands() {
-            outline = try await glimpse(window)
+        if hidden, !outline.hasPage, first || !known.isEmpty {
+            if !Self.isShowing(window.frame, of: window.app) {
+                outline = try await page(of: window, within: Self.visitWithin, every: .seconds(1))
+            } else if try await stillHands() {
+                outline = try await glimpse(window)
+            }
             pages[pid] = outline.pages
         }
         return outline
@@ -450,7 +486,9 @@ final class BackgroundController {
     }
 
     /// Reads `window` until its page is there and can be pressed.
-    private func page(of window: Window, within patience: Duration) async throws -> WindowOutline {
+    private func page(
+        of window: Window, within patience: Duration, every step: Duration = .milliseconds(150)
+    ) async throws -> WindowOutline {
         let element = window.element
         let end = ContinuousClock.now + patience
         var last = -1
@@ -464,7 +502,7 @@ final class BackgroundController {
             }
             if ready && outline.items.count == last || ContinuousClock.now >= end { return outline }
             last = outline.items.count
-            try await pause(.milliseconds(150))
+            try await pause(step)
         }
     }
 
@@ -498,7 +536,8 @@ final class BackgroundController {
             head += "\nIts other windows: " + titles.joined(separator: ", ")
         }
         if Self.way(to: window.app) != nil, !outline.hasPage {
-            head += "\n(Its page can't be read until the window has been in front once during this task.)"
+            head += "\n(Its page can't be read until the user has had this window in front. Stop and tell them that: "
+                + "once they have looked at it, “continue the task” goes on.)"
         }
         return ["note": note, "window": head + "\n" + (text ?? Self.text(outline, of: window))]
     }

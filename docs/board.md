@@ -18,12 +18,14 @@ quicker to look at.
 - “Put my week on the board.” “Chart that.” “Draw how that works.”
 - “Add the hotel to the trip card.” “Make it a line chart.”: the card is redrawn where it is.
 - “Keep my to-dos on the board.” “Clear the board.” “Bring that back.”
+- “Open the board.” “Close the board.”: it opens empty too.
 
 **⌥⇧W** shows the board or puts it away; so do Esc in it, its close button and **Board** in the
 menu. **Tasks** and **Changes in the Last Day** in the menu open it at that place. It never takes
 the keyboard from the app you are in. Drag it by its top edge and resize it: it opens where you
-left it. It steps aside while Groot works on your Mac. To have it wait until you call it, turn off
-**Open When Groot Draws** in its **…** menu.
+left it. Once open it stays, empty or not, while Groot thinks, draws and works on your Mac: only you
+put it away, or ask Groot to. Groot's clicks go straight to the app under it. To have it wait
+until you call it, turn off **Open When Groot Draws** in its **…** menu.
 
 On each card: **pin** keeps it until you take it off, **×** takes it off (with Undo for a few
 seconds), and a live card can be read again at once. A link on a card shows its whole address
@@ -89,7 +91,7 @@ Drawing has to be cheap, or the answer comes late.
   the same thing as JSON.
 - For a live card the model writes only the tool's name and arguments, however long the result
   is. It is told what kind of thing came ("5 rows (Title, When, Location)"), never the rows.
-- The three tools and their guidance add about 780 tokens to the instructions (counting four
+- The four tools and their guidance add about 950 tokens to the instructions (counting four
   characters to a token), under 5% of them all, and are read from the prompt cache after the
   first question.
 - Refreshing uses no model at all.
@@ -123,7 +125,7 @@ so and also gives the answer in words.
 ```
 
 - **`servers/whiteboard/`** keeps the cards and checks that they can be drawn. The model has
-  `show`, `look` and `clear`. Drawing is a `private_write`: only you see it, and one call undoes
+  `show`, `look`, `clear` and `window`, which opens or closes the board where it is shown. Drawing is a `private_write`: only you see it, and one call undoes
   it, so it runs without asking.
 - **`domain/board/`** turns the short text (`markup.py`) or any tool's result (`data.py`) into
   typed blocks (`blocks.py`). A block that can't be drawn is refused with the line and how to

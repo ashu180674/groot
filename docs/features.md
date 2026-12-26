@@ -42,7 +42,7 @@ Contents:
 | **Voice questions** | Hold ⌥/ in the macOS helper, speak, let go. The answer is spoken back. |
 | **Typed questions** | ⌥⇧Space opens the Groot panel; the answer appears under your question, and you can type a follow-up. Or run `groot ask "..."` in a terminal. |
 | **One question on Linux** | `groot voice-ctl talk`, on a keyboard shortcut or a button: Groot listens at once and a pause ends the question. See [Linux](linux.md#talk-to-it). |
-| **Conversation mode** | Arm with ⌥⇧/ and say “Groot” or “Hey Groot”. Follow-ups need no wake phrase until 20 seconds of silence or a sleep phrase. Press again to disarm. See [Voice](voice.md#conversation-mode). |
+| **Conversation mode** | Arm with ⌥⇧/ and say “Groot” or “Hey Groot”. Follow-ups need no wake phrase until 20 seconds of silence, 30 seconds of talk that isn't meant for Groot, or a sleep phrase. Press again to disarm. See [Voice](voice.md#conversation-mode). |
 | **Talking over music** | On a Mac, whatever the Mac plays (music, videos, Groot's own voice) is taken out of what the microphone hears, so Groot hears you over it and never takes lyrics for a question. Sound from other devices in the room is still heard. See [Voice](voice.md#music-and-other-sound). |
 | **Questions about your screen** | Hold ⌥⇧S instead of ⌥/, or tick "Include the … window" in the panel: the front window's text and a screenshot go with the question. Only when you ask. |
 | **Filling a field** | "Fill this with my free slots on Thursday" types the answer into the field you had focused. Never submitted. |
@@ -253,7 +253,7 @@ Everything about it: [made-tools.md](made-tools.md).
 | Feature | What it does |
 | --- | --- |
 | **Shows instead of telling** | When seeing beats hearing, Groot draws on its board and says only the point of it: tables, big numbers, bar, line, area and pie charts, timelines, flows, sketches, lists and text. Ask ("chart that", "put my week on the board") or leave it to Groot. A follow-up redraws the same card. |
-| **The board (⌥⇧W)** | A sheet of glass at the side of the Mac's screen. It comes in when Groot draws (**Open When Groot Draws** in its menu turns that off), never takes the keyboard, opens where you left it and steps aside while Groot works on your Mac. |
+| **The board (⌥⇧W)** | A sheet of glass at the side of the Mac's screen. It comes in when Groot draws (**Open When Groot Draws** in its menu turns that off), never takes the keyboard, opens where you left it and stays, empty or not, while Groot thinks, draws and works on your Mac, until you put it away. Or say "open the board" and "close the board". |
 | **Live cards** | A card can name a tool that reads, or one Groot made, instead of holding text. Groot's code fetches it, again every minute while you look (every five for a server you added or a made tool) and as soon as Groot changes something there. The model never reads or writes the data, so a long list costs no more than a short one. |
 | **Keep or clear** | Pin a card to keep it. Take one off, or all you don't keep, with a few seconds to undo. |
 | **Today, Notebook, Tools, Activity** | Always there beside the cards. **Today**: to-dos, reminders and tasks. **Notebook**: what Groot knows about you, and your workspaces. **Tools**: the ones Groot made. **Activity**: what every tool returned in the last week, what Groot changed and the tokens it used. Tick off, add, cancel and delete right there. No model is asked. |

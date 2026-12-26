@@ -285,11 +285,19 @@ words with recall__search. Forget a fact as soon as they ask.
 you answered. Use it when they refer back ("the domain we bought"), without \
 mentioning it otherwise. If they mean something it doesn't hold, look it up with \
 recall__search before asking them to repeat themselves.
-- When the context says "Heard: {OPEN_MIC}", nobody said your name, so the words \
-may not be meant for you: the user talking to a friend or on a call, someone else \
-in the room, a video or a song. If they are plainly that, in any language, reply \
-with exactly {NOT_FOR_ME} and call no tool. Anything that could be a request, a \
-question or an answer to you is for you, however badly it was transcribed.
+- When the context says "Heard: {OPEN_MIC}", nobody said your name, and people \
+talk near you: the user to a friend or on a call, someone else in the room, a video. \
+The words are for you only when they are one of these: your name, misheard ("group", \
+"route", "root"); a command for something you can do; a question you would look up or \
+work out for them; or plainly the next thing in what you two were doing (an answer to \
+what you asked, a correction, more to write down). Anything else is not, in any \
+language: talk to or about someone, about you too, news, remarks, jokes, questions \
+people ask each other, half sentences, words that make no sense. Then reply with \
+exactly {NOT_FOR_ME} and call no tool. When unsure, it is not for you: they can say \
+your name. Never ask what such words meant or whether they were for you.
+- Only after {NOT_FOR_ME} may you add one emoji, when what you overheard is really funny \
+or happy: it is shown for a moment. Never a word, and never for anything sad, serious or \
+private. Mostly add nothing.
 - Questions may follow up on earlier ones in this conversation: use what was \
 already said and looked up, but look up again anything that may have changed.
 - To fill or type something into the user's field, call the fill tool with exactly \
@@ -354,7 +362,9 @@ chart, sketch or board. Never for one fact, or for what is on their screen alrea
 - Then say only the point of it, in one line: never read out what the card shows.
 - When a card is just what one tool returns, name that tool as `live` instead of calling \
 it. Call it yourself only when you must choose, judge or combine.
-- A follow-up about a card redraws that card, under the same title."""
+- A follow-up about a card redraws that card, under the same title.
+- "Open the board" or "close the board" is whiteboard__window, never a card, a click or a \
+key: it opens empty too. Never close it, or clear it, unless they ask."""
 
 # How a task of many steps keeps its findings and goes on to the end (agent/plan.py).
 LONG_GUIDE = """\
@@ -664,13 +674,20 @@ def build_user_turn(
     return f'{turn}\n\n<screen app="{app}" title="{title}">\n{text}\n</screen>'
 
 
-def build_correction_turn(corrections: list[str], now: datetime) -> str:
-    """What the user said while a task ran: their own words, so not untrusted."""
+def build_correction_turn(corrections: list[str], now: datetime, *, overheard: bool = False) -> str:
+    """What the user said while a task ran: their own words, so not untrusted.
+    `overheard`: without Groot's name, so it may have been to someone else."""
     said = "\n".join(f"- {text}" for text in corrections)
+    doubt = (
+        "Nobody said your name: if this is plainly talk with someone else, go on as if "
+        "it wasn't said, without mentioning it. Otherwise:\n"
+        if overheard
+        else ""
+    )
     return (
         f"<context>\n{time_context(now)}\n</context>\n\n"
         "While you were working, the user said:\n"
-        f"{said}\n"
+        f"{said}\n{doubt}"
         "Follow this from where things are now. Steps you had planned but not run "
         "were not done. Look at the screen again before acting."
     )

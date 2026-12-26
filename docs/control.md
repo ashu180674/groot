@@ -175,17 +175,25 @@ on another desktop):
 | Window | In the background |
 | --- | --- |
 | Mac apps (AppKit, SwiftUI, embedded web views) | Works. On another desktop only the app's main window is found |
-| Electron apps (VS Code) | Works, once shown |
-| Chromium browsers (tested in Edge) | Works, once shown, and maybe once more when a link opens a new page |
+| Electron apps (VS Code) | Works, once seen |
+| Chromium browsers (tested in Edge) | Works, once seen, and maybe once more when a link opens a new page |
 
-- **Shown once.** Electron apps and browsers give a page to Accessibility only
-  once it has been on screen after Groot asked for it. When a page hasn't, Groot
-  shows the window for a moment without asking, then brings your app back. It
-  waits until you haven't typed, clicked or scrolled for a second. While some of
-  the window is visible, this never happens.
-- **Opening a page.** A browser brings itself forward when it opens a page.
-  Groot puts your app back at once, but you may see a flicker, or a desktop
-  switch. While you are working in that browser, Groot doesn't open pages in it.
+- **Seen once.** Electron apps and browsers give a page to Accessibility only
+  once it has been on screen after Groot asked for it. From your first task in
+  the background on, Groot asks a browser whenever you have it in front, and leaves
+  it so until Groot quits, so its pages can be read later without showing it. This
+  can make the browser a little slower.
+- **When a page can't be read yet.** On another desktop, or behind a full-screen
+  app, Groot never switches to it: it waits a minute for you to look at that window,
+  then tells you what is left. Look at it once and say "continue the task". On the
+  desktop you are on, Groot shows the window for a moment, once you haven't typed,
+  clicked or scrolled for a second, then brings your app back.
+- **Opening a page.** Browsers made from Chrome (Chrome, Edge, Brave) get a new tab
+  and stay where they are. macOS asks you once whether Groot may control the browser;
+  change it in System Settings → Privacy & Security → Automation. Without that, and
+  in other browsers, the browser comes forward for a moment when it is on your
+  desktop, and Groot opens nothing when it is on another. While you are working in
+  that browser, Groot doesn't open pages in it.
 
 **Staying safe.** Nobody is watching, so Groot asks about more buttons than in
 front: also Accept, Approve, Merge, Share, Install, Join and the like. The card
@@ -214,9 +222,11 @@ model can:
 
 - **Look at another display** (`screenshot` with `display`), then click, drag
   or scroll there. Screenshots follow the task's app again once a step picks one.
-- **Move the task's window to another display** (`move_window`), by number or
-  to the next one. The window is centred there and shrunk to fit. A full-screen
-  window can't be moved until it leaves full screen (⌃⌘F).
+- **Move a window to another display** (`move_window`). Give an `app` and
+  optionally part of its window `title` to bring a background window forward.
+  Omit both for the task window. Choose a display number or `next` relative to
+  the window's own display. Groot leaves full screen if needed, centres the
+  window and shrinks it to fit, then restores full screen on the new display.
 
 So "move Chrome to my other monitor" or "on my second screen, click Reply" work
 as tasks. If a display is unplugged or changes resolution after a screenshot,

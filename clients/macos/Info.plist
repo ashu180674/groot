@@ -20,6 +20,8 @@
 	<string>26.0</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>For a task you asked for in the background, Groot adds a tab to your browser without bringing it in front of you.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Groot listens while you hold the talk key, arm wake-word listening, or answer a step confirmation. Speech stays on this Mac.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
