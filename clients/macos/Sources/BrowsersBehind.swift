@@ -9,8 +9,11 @@
 // reader and change how they look.
 //
 // An address handed to a browser brings it forward, from another desktop if need
-// be. A tab added with an Apple event doesn't, which macOS lets the user allow
-// for each browser, once.
+// be, and so does one given to it by an Apple event, or its New Tab button. What
+// is entered in its address bar doesn't. So the address is put there through
+// Accessibility, and ⌥Return, which opens it in a new tab, is sent to the browser
+// alone. It is the one key Groot sends to an app behind, and only while the
+// address bar is where the browser's keys go and holds that address.
 
 import AppKit
 import ApplicationServices
@@ -54,59 +57,79 @@ final class BrowsersAhead {
     }
 }
 
-/// A new tab in a browser's front window, wherever that is.
+/// A new tab in a browser's window, wherever that is. Not for the main thread:
+/// it waits for the browser to answer.
 enum BrowserTab {
-    /// Whether the browser takes scripts, as those made from Chrome do.
-    @MainActor static func isOffered(by app: NSRunningApplication) -> Bool {
-        let info = app.bundleURL.flatMap(Bundle.init(url:))?.infoDictionary
-        return Elements.isChromium(app.processIdentifier) && info?["OSAScriptingDefinition"] != nil
-    }
+    private static let returnKey: CGKeyCode = 36
+    /// How long the address bar may take to have the keys, and the address.
+    private static let answerWithin = 1.0
 
-    /// Opens `url` there. False when the browser can't, or the user hasn't allowed it.
-    @MainActor static func open(_ url: URL, in app: NSRunningApplication) async -> Bool {
-        guard isOffered(by: app), let bundleID = app.bundleIdentifier, await isAllowed(bundleID),
-            let script = NSAppleScript(source: source(url, bundleID))
-        else { return false }
-        var problem: NSDictionary?
-        script.executeAndReturnError(&problem)
-        // The error's number only: its text may hold the address.
-        if let problem { HelperLog.warning("a browser took no tab (\(problem[NSAppleScript.errorNumber] ?? "?"))") }
-        return problem == nil
-    }
-
-    /// Asks the user the first time, in macOS' own words. Waits for the answer,
-    /// so never on the main thread.
-    private static func isAllowed(_ bundleID: String) async -> Bool {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let target = NSAppleEventDescriptor(bundleIdentifier: bundleID)
-                let status = AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, true)
-                continuation.resume(returning: status == noErr)
-            }
+    /// Opens `url` from the address bar of `window`. False when it has none, as in
+    /// a browser not made from Chrome, or didn't take the address: nothing opened.
+    static func open(_ url: URL, in window: AXUIElement, of pid: pid_t) -> Bool {
+        guard let bar = addressBar(in: window) else { return false }
+        let before = AX.string(bar, kAXValueAttribute) ?? ""
+        let address = url.absoluteString
+        AXUIElementSetAttributeValue(bar, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        guard waited({ hasKeys(bar, of: pid) }) else { return false }
+        // A space at the end keeps the browser from completing it to another address.
+        AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString, "\(address) " as CFString)
+        guard waited({ holds(AX.string(bar, kAXValueAttribute), address) }), hasKeys(bar, of: pid),
+            // The user may just have come to this browser: the bar is theirs then.
+            NSWorkspace.shared.frontmostApplication?.processIdentifier != pid
+        else {
+            AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString, before as CFString)
+            return false
         }
+        for isDown in [true, false] {
+            let key = CGEvent(keyboardEventSource: nil, virtualKey: returnKey, keyDown: isDown)
+            key?.flags = .maskAlternate
+            key?.postToPid(pid)
+        }
+        // The new tab has the bar next, with the address as the browser shows it.
+        // Sent is sent: opening it once more another way could give two tabs.
+        _ = waited { !holds(AX.string(bar, kAXValueAttribute), address) || !hasKeys(bar, of: pid) }
+        return true
     }
 
-    private static func source(_ url: URL, _ bundleID: String) -> String {
-        """
-        tell application id \(quoted(bundleID))
-            with timeout of 3 seconds
-                make new tab at end of tabs of window 1 with properties {URL:\(quoted(url.absoluteString))}
-            end timeout
-        end tell
-        """
+    /// The text field in the window's toolbar, never one on a page.
+    private static func addressBar(in window: AXUIElement) -> AXUIElement? {
+        first(in: window, depth: 14) { AX.string($0, kAXRoleAttribute) == kAXToolbarRole }
+            .flatMap { first(in: $0, depth: 4) { AX.string($0, kAXRoleAttribute) == kAXTextFieldRole } }
     }
 
-    /// As an AppleScript text: nothing in an address can end it and be run.
-    private static func quoted(_ text: String) -> String {
-        "\"" + text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+    private static func first(in element: AXUIElement, depth: Int, where wanted: (AXUIElement) -> Bool) -> AXUIElement? {
+        if wanted(element) { return element }
+        guard depth > 0, AX.string(element, kAXRoleAttribute) != "AXWebArea" else { return nil }
+        for child in AX.children(element) {
+            if let found = first(in: child, depth: depth - 1, where: wanted) { return found }
+        }
+        return nil
+    }
+
+    private static func hasKeys(_ bar: AXUIElement, of pid: pid_t) -> Bool {
+        AX.element(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute).map { CFEqual($0, bar) } ?? false
+    }
+
+    private static func holds(_ value: String?, _ address: String) -> Bool {
+        value?.trimmingCharacters(in: .whitespaces) == address
+    }
+
+    private static func waited(_ isSo: () -> Bool) -> Bool {
+        let end = Date(timeIntervalSinceNow: answerWithin)
+        while !isSo() {
+            guard Date() < end else { return false }
+            usleep(50_000)
+        }
+        return true
     }
 
     /// Part of `Groot --self-test`.
     static func selfTest() -> Bool {
         let checks = [
-            ("an address as text", quoted("https://example.com/?q=a") == #""https://example.com/?q=a""#),
-            ("one that tries to end it", quoted(#"a" & (do shell script "x") & "\"#)
-                == #""a\" & (do shell script \"x\") & \"\\""#),
+            ("the address as it was put", holds("https://example.com/a ", "https://example.com/a")),
+            ("one the browser completed", !holds("https://example.com/abc", "https://example.com/a")),
+            ("an empty bar", !holds(nil, "https://example.com/a")),
         ]
         for (name, ok) in checks { print("\(ok ? "ok  " : "FAIL") tab: \(name)") }
         return checks.allSatisfy { $0.1 }

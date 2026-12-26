@@ -669,9 +669,46 @@ _TELLS = re.compile(
 )
 
 
+# Spoken requests come with talk around them: "Do one thing. In the background,
+# open Chrome". After a pause, the words open a request as they do at the start.
+_BEHIND_AFTER_PAUSE = re.compile(rf"[,.;:!?]\s*(?:and\s+|then\s+)?{_BEHIND}[\s,:]+(?=\S)", re.I)
+# A sentence that only says where: "Make sure it's in the background."
+_ONLY_WHERE = (
+    r"(?:(?:please|just|and|but|again)[\s,]+)*(?:(?:make|be)\s+sure|ensure|keep|do|run|leave)"
+    r"\s+(?:that\s+)?(?:it|this|that|everything)(?:'s|\s+(?:is|stays|runs|happens))?"
+    rf"(?:\s+all)?\s+{_BEHIND}(?:[\s,]+(?:please|only))?"
+)
+_ONLY_WHERE_SAID = re.compile(rf"(?:^|(?<=[.!?]))\s*{_ONLY_WHERE}[.!?]*(?=\s|$)", re.I)
+_SENTENCES = re.compile(r"(?<=[.!?])\s+")
+
+
+def _after_pause(text: str) -> str | None:
+    """The request that "in the background" opens later in what was said, or None."""
+    for found in _BEHIND_AFTER_PAUSE.finditer(text):
+        rest = text[found.end() :]
+        if _commands(_WAKE.sub("", normal(rest))):
+            return rest
+    return None
+
+
+def _in_a_sentence(text: str) -> bool:
+    """Whether one of several sentences asks for the background."""
+    sentences = _SENTENCES.split(text.strip())
+    if len(sentences) < 2:
+        return False
+    if _ONLY_WHERE_SAID.search(text):
+        return True
+    own = _HAS_BACKGROUND.intersection(normal(text).split())
+    said = [_WAKE.sub("", normal(sentence)) for sentence in sentences]
+    return not own and any(_BEHIND_LAST.search(one) and _commands(one) for one in said)
+
+
 def wants_background(text: str) -> bool:
     """Whether the user asked for this to be done in the background, in so many
     words. Never guessed: a task that stays behind other windows can do less."""
+    text = text.replace("\u2019", "'")
+    if _after_pause(text) is not None or _in_a_sentence(text):
+        return True
     said = _WAKE.sub("", normal(text))
     if _BEHIND_FIRST.match(said):
         return True
@@ -696,7 +733,8 @@ _BEHIND_SAID = re.compile(
 
 def without_background(text: str) -> str:
     """What is to be done, without saying where: a background task's title."""
-    asked = _BEHIND_SAID.sub("", text.strip())
+    text = _ONLY_WHERE_SAID.sub("", text.replace("\u2019", "'")).strip()
+    asked = _BEHIND_SAID.sub("", _after_pause(text) or text)
     return asked[:1].upper() + asked[1:]
 
 

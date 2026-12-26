@@ -84,8 +84,9 @@ def build_server(helper: Helper) -> MCPServer:
 
     @server.tool()
     async def open_url(url: Url, app: AppName | None = None) -> str:
-        """Open a web address in the user's browser, or in `app`, behind the other
-        windows. Refused while the user is working in that browser."""
+        """Open a web address in a new tab of the user's browser, or of `app`, behind the
+        other windows: the only way to a new tab, so don't look for a blank one first.
+        Refused while the user is working in that browser."""
         return await step("open_url", url=checked_url(url), app=app)
 
     @server.tool()

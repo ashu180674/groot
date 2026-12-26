@@ -1,7 +1,7 @@
 // Doing a task in windows behind the others, while the user works in front.
 //
 // For a task the user asked for "in the background". Nothing here moves the
-// pointer or types, or brings a window forward for more than the moment told of
+// pointer or types (but for the key that opens an address, BrowsersBehind.swift), or brings a window forward for more than the moment told of
 // below: a window is read as text (ControlOutline.swift) and a control in it is
 // pressed by its name, both through Accessibility, which reaches a covered
 // window too. What needs the front (typing, keys, scrolling, a click at a
@@ -179,6 +179,13 @@ final class BackgroundController {
             control = now
         }
         try checkActive()
+        if !control.inPage, control.names.contains(where: { $0.lowercased() == "new tab" }),
+            Elements.isChromium(window.app.processIdentifier)
+        {
+            throw HelperError(
+                "“\(control.name)” would bring \(window.name) in front of the user. Open the page itself, by its address: "
+                    + "it gets a tab of its own behind the other windows.")
+        }
         guard let element = control.element, try await canPress(element, in: window) else {
             throw HelperError("“\(control.name)” can't be pressed from behind. That needs the window in front.")
         }
@@ -303,14 +310,14 @@ final class BackgroundController {
             $0.bundleURL?.standardizedFileURL == browser.standardizedFileURL
         }
         if let running, let window = try? await window(of: running, title: nil) {
-            if await BrowserTab.open(url, in: running) { return running }
+            let pid = running.processIdentifier
+            if Elements.isChromium(pid), await offMain({ BrowserTab.open(url, in: window.element, of: pid) }) {
+                return running
+            }
             guard Self.isShowing(window.frame, of: running) else {
                 throw HelperError(
                     "Opening a page would bring \(window.name) forward from another desktop, so Groot didn't. "
-                        + (BrowserTab.isOffered(by: running)
-                            ? "It can add a tab quietly once the user allows it: System Settings → Privacy & Security → "
-                                + "Automation → Groot → \(window.name). Tell them so."
-                            : "That needs the user to have \(window.name) on this desktop, or in front."))
+                        + "That needs the user to have \(window.name) on this desktop, or in front.")
             }
         }
         return try await NSWorkspace.shared.open([url], withApplicationAt: browser, configuration: Self.behind)

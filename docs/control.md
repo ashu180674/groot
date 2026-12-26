@@ -189,11 +189,14 @@ on another desktop):
   desktop you are on, Groot shows the window for a moment, once you haven't typed,
   clicked or scrolled for a second, then brings your app back.
 - **Opening a page.** Browsers made from Chrome (Chrome, Edge, Brave) get a new tab
-  and stay where they are. macOS asks you once whether Groot may control the browser;
-  change it in System Settings → Privacy & Security → Automation. Without that, and
-  in other browsers, the browser comes forward for a moment when it is on your
-  desktop, and Groot opens nothing when it is on another. While you are working in
+  and stay where they are: Groot puts the address in the address bar and sends Return
+  to that browser alone. Other browsers come forward for a moment when they are on your
+  desktop, and Groot opens nothing when they are on another. While you are working in
   that browser, Groot doesn't open pages in it.
+- **Links that open a new tab by themselves.** Chrome comes forward for those. Groot
+  then puts your app back in front, but you will see the switch.
+- **How to ask.** "In the background" can come first, last, or after other words ("Do one
+  thing. In the background, open…"). A task asked for without it is done in front.
 
 **Staying safe.** Nobody is watching, so Groot asks about more buttons than in
 front: also Accept, Approve, Merge, Share, Install, Join and the like. The card
