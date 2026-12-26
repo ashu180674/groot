@@ -325,7 +325,7 @@ struct ScriptView: View {
     var body: some View {
         ScrollView([.horizontal, .vertical]) {
             Text(script)
-                .font(.system(size: 11, design: .monospaced))
+                .font(Typeface.code)
                 .textSelection(.enabled)
                 .fixedSize()
                 .padding(10)

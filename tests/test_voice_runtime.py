@@ -1367,7 +1367,6 @@ async def test_socket_is_private_and_cannot_inject_helper_commands(device: Devic
 @pytest.mark.anyio
 async def test_a_keyboard_shortcut_can_ask_over_the_socket(device: Device) -> None:
     # Arrange
-    device.mic.say("what's on tomorrow")
     with TemporaryDirectory(dir="/tmp") as folder:
         path = Path(folder) / "voice.sock"
         server = asyncio.create_task(serve(device.runtime, path, stdio=False))
@@ -1376,6 +1375,8 @@ async def test_a_keyboard_shortcut_can_ask_over_the_socket(device: Device) -> No
         # Act
         try:
             reply = await asyncio.to_thread(send, path, {"command": "talk"})
+            # Only now: said before, it may be heard out before the socket has answered.
+            device.mic.say("what's on tomorrow")
             await asyncio.to_thread(device.wait, "reply")
         finally:
             server.cancel()

@@ -14,6 +14,7 @@ import signal
 import sys
 import textwrap
 from collections.abc import Callable
+from dataclasses import asdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, get_args
@@ -23,15 +24,15 @@ from pydantic import ValidationError
 
 from groot import client
 from groot.api.auth import create_token
-from groot.config import LOOPBACK_HOSTS, REPO_ROOT, Settings
+from groot.config import LOOPBACK_HOSTS, NOTIFY_CHANNELS, REPO_ROOT, Settings
 from groot.core.events import JobName
-from groot.errors import ConfigError, GrootError
+from groot.errors import ConfigError, GrootError, NotifyError
 from groot.memory.profile import PROFILE_TEMPLATE
 
 if TYPE_CHECKING:
     # Imported lazily at run time: it loads the MCP SDK, which most commands never need.
     from groot.tools.manage import Draft
-    from groot.tools.registry import BriefingEntry
+    from groot.tools.registry import BriefingEntry, Registry
     from groot.voice.models import Progress
 
 RULEBOOK_EXAMPLE = REPO_ROOT / "config" / "rulebook.example.toml"
@@ -164,16 +165,31 @@ def cmd_rules_check(settings: Settings, _: argparse.Namespace) -> None:
         print(f"  {rule.name:<16}{rule.action.value:<9}{matches}")
 
 
-def cmd_notify_test(settings: Settings, _: argparse.Namespace) -> None:
-    from groot.notify.registry import build_notifier
+def cmd_notify_test(settings: Settings, args: argparse.Namespace) -> None:
+    from groot.notify.registry import try_channels
 
-    notifier = build_notifier(settings, require_all=True)
-    if not notifier.enabled:
+    selected = [] if settings.notify_channel == "none" else settings.notify_channel.split(",")
+    names = [args.channel] if args.channel else selected
+    if not names:
         raise ConfigError("Select one or more notification channels in Settings first")
-    asyncio.run(
-        notifier.send("Groot test", "Briefings and alerts will arrive here. Nothing to do.")
-    )
-    print(f"Sent a test message through {notifier.name}.")
+    outcomes = asyncio.run(try_channels(settings, names))
+    if args.json:
+        print(json.dumps([asdict(outcome) for outcome in outcomes]))
+        return
+    for outcome in outcomes:
+        print(f"{outcome.channel}: {outcome.message}")
+    failed = [outcome.channel for outcome in outcomes if not outcome.ok]
+    if failed:
+        raise NotifyError(f"the test failed on {', '.join(failed)}")
+
+
+def cmd_quiet_hours(settings: Settings, _: argparse.Namespace) -> None:
+    from groot.core.quiet import preview
+
+    found = preview(settings)
+    print(found.summary)
+    for notice in found.notices:
+        print(f"  {notice.name:<24}{notice.detail}")
 
 
 # Client commands: they talk to the running service
@@ -374,6 +390,9 @@ def cmd_tasks(settings: Settings, args: argparse.Namespace) -> None:
         print(f"[{task['id']}] {task['status']:<11} {task['title']}  ({task['updated']}{where})")
         if task.get("steps"):
             print(f"    {task['steps']} steps, the latest: {task['latest_step']}")
+        for part in task["plan"]:
+            found = f": {part['found']}" if part["found"] else ""
+            print(f"    {part['part']}. [{part['status']}] {part['text']}{found}")
         for note in task["notes"]:
             print(f"    {note['kind']}: {note['text']}")
     for context in board["context"]:
@@ -418,6 +437,102 @@ def cmd_memory(settings: Settings, args: argparse.Namespace) -> None:
         print("Groot hasn't learned anything about you yet.")
     for fact in facts:
         print(f"[{fact['id']}] {fact['fact']}{_known_since(fact)}")
+
+
+def cmd_privacy(settings: Settings, args: argparse.Namespace) -> None:
+    """What Groot keeps about you; `delete` empties one of them for good."""
+    listing: list[dict[str, Any]] = client.request(settings, "GET", "/privacy")
+    if args.action == "delete":
+        kept = next(entry for entry in listing if entry["id"] == args.kind)
+        if not kept["deleting"]:
+            print(f"{kept['title']}: nothing to delete.")
+            return
+        print(f"{kept['title']} ({kept['count']}). {kept['deleting']} This can't be undone.")
+        if not args.yes and input("Delete? [y/N] ").strip().lower() not in {"y", "yes"}:
+            print("Not deleted.")
+            return
+        client.request(settings, "DELETE", f"/privacy/{args.kind}")
+        print(f"Deleted: {kept['title'].lower()}.")
+        return
+    if args.json:
+        print(json.dumps(listing))
+        return
+    for kept in listing:
+        count = "" if kept["count"] is None else f" ({kept['count']})"
+        print(f"{kept['title']}{count}: {kept['kept_for']}")
+        print(f"    {kept['what']}\n    {kept['where']}")
+
+
+def cmd_workspace(settings: Settings, args: argparse.Namespace) -> None:
+    """The workspaces and what is in them; add your own files, or delete for good."""
+    if args.action == "new":
+        client.request(settings, "POST", "/workspaces", {"title": args.title})
+        print(f"Made {args.title}.")
+        return
+    spaces: list[dict[str, Any]] = client.request(settings, "GET", "/workspaces")
+    if args.action == "add":
+        _add_files(settings, _workspace_named(spaces, args.space), args.files)
+        return
+    if args.action == "delete":
+        _delete_from_workspace(settings, spaces, args)
+        return
+    if args.json:
+        print(json.dumps(spaces))
+        return
+    if not spaces:
+        print("No workspaces yet: `groot workspace new <title>` makes one.")
+    for space in spaces:
+        print(f"[{space['id']}] {space['title']}")
+        for document in space["documents"]:
+            unread = (
+                " (kept, not readable)" if "file" in document and not document["readable"] else ""
+            )
+            print(f"    [{document['id']}] {document['title']}, {document['type']}{unread}")
+
+
+def _workspace_named(spaces: list[dict[str, Any]], wanted: str) -> dict[str, Any]:
+    for space in spaces:
+        if wanted == space["id"] or wanted.casefold() == space["title"].casefold():
+            return space
+    raise GrootError(f"no workspace {wanted!r}; `groot workspace` lists them")
+
+
+def _add_files(settings: Settings, space: dict[str, Any], files: list[Path]) -> None:
+    from groot.core.workspaces import FILE_BYTES
+
+    for file in files:
+        try:
+            if file.stat().st_size > FILE_BYTES:
+                raise GrootError(f"{file.name}: over {FILE_BYTES // 1_000_000} MB")
+            data = file.read_bytes()
+        except OSError as exc:
+            raise GrootError(f"cannot read {file.name}: {exc.strerror}") from None
+        path = f"/workspaces/{space['id']}/files?name={quote(file.name, safe='')}"
+        try:
+            added = client.request(settings, "POST", path, content=data)
+        except GrootError as exc:
+            raise GrootError(f"{file.name}: {exc}") from None
+        done = "Replaced" if added["replaced"] else "Added"
+        unread = (
+            f" Kept, but Groot can't read its text: {added['unread']}." if added["unread"] else ""
+        )
+        print(f"{done} {file.name}.{unread}")
+
+
+def _delete_from_workspace(
+    settings: Settings, spaces: list[dict[str, Any]], args: argparse.Namespace
+) -> None:
+    title = next(
+        (e["title"] for s in spaces for e in (s, *s["documents"]) if e["id"] == args.ref), None
+    )
+    if title is None:
+        raise GrootError(f"nothing in a workspace has the id {args.ref!r}")
+    print(f"{title}, with everything in it. This can't be undone.")
+    if not args.yes and input("Delete? [y/N] ").strip().lower() not in {"y", "yes"}:
+        print("Not deleted.")
+        return
+    client.request(settings, "DELETE", f"/workspaces/{args.ref}")
+    print(f"Deleted {title}.")
 
 
 def _known_since(fact: dict[str, str]) -> str:
@@ -637,19 +752,29 @@ def cmd_settings(settings: Settings, args: argparse.Namespace) -> None:
             choices = f"  [{' | '.join(entry['choices'])}]" if entry["choices"] else ""
         print(f"  {entry['name']} = {value}{choices}")
         print(f"      {entry['help']}")
+        hints = [entry["range"], *(f"e.g. {example}" for example in entry["examples"])]
+        if any(hints):
+            print(f"      {' · '.join(hint for hint in hints if hint)}")
     print(f"\nChange one with `groot settings set NAME VALUE` (written to {path}).")
 
 
 def cmd_mcp(settings: Settings, args: argparse.Namespace) -> None:
     """Your MCP servers: the same registry Settings → MCP Servers edits."""
+    from groot.integrations.google.files import GoogleFiles, uses_files
     from groot.tools import manage
     from groot.tools.registry import load_registry, save_registry
 
+    google = GoogleFiles.from_settings(settings)
     registry = load_registry(settings.servers_file, settings.added_servers_path)
     action = args.action or "list"
     if action == "list":
         signed_in = settings.google_token_path.exists()
-        servers = manage.listing(registry, google_signed_in=signed_in)
+        servers = manage.listing(
+            registry,
+            google_signed_in=signed_in,
+            auth_dir=settings.mcp_auth_dir,
+            google_files=google.signed_in,
+        )
         if getattr(args, "json", False):
             print(json.dumps(servers))
             return
@@ -659,7 +784,8 @@ def cmd_mcp(settings: Settings, args: argparse.Namespace) -> None:
             if server["behind"]:
                 notes.append(f"used only by {server['behind']}")
             if server["signed_in"] is not None:
-                notes.append("signed in" if server["signed_in"] else "run `groot google-login`")
+                login = f"mcp login {server['name']}" if server["added"] else "google-login"
+                notes.append("signed in" if server["signed_in"] else f"run `groot {login}`")
             print(f"{server['name']}  ({', '.join(notes)})  {server['target']}")
             secrets = server["env"] + server["headers"]
             if secrets:
@@ -677,7 +803,9 @@ def cmd_mcp(settings: Settings, args: argparse.Namespace) -> None:
         spec = registry.find(args.name)
         if spec is None:
             raise ConfigError(f"no server named {args.name!r}")
-        report = asyncio.run(manage.inspect(spec))
+        report = asyncio.run(
+            manage.inspect(spec, auth_dir=settings.mcp_auth_dir, google=google.signer)
+        )
         if args.json:
             print(json.dumps(report))
             return
@@ -687,12 +815,20 @@ def cmd_mcp(settings: Settings, args: argparse.Namespace) -> None:
             hint = "  (says read-only)" if tool["says_read_only"] else ""
             print(f"{tool['name']}: {tool['level']}{hint}\n    {tool['description']}")
         return
+    if action in ("login", "logout"):
+        _mcp_sign_in(settings, registry, args.name, signing_in=action == "login")
+        return
     if action == "save":
-        registry = manage.save(registry, _draft(sys.stdin.read()))
+        registry = _mcp_save(settings, registry, _draft(sys.stdin.read()))
     elif action == "add":
-        registry = manage.save(registry, _draft_from_args(args))
+        registry = _mcp_save(settings, registry, _draft_from_args(args))
+    elif action == "connect":
+        registry = manage.connect(registry, args.name)
     elif action == "remove":
         registry = registry.without(args.name)
+        manage.forget_sign_in(settings.mcp_auth_dir, args.name)
+        if not any(uses_files(spec) for spec in registry.added):
+            google.sign_out()
     elif action in ("on", "off"):
         registry = registry.turned(args.name, on=action == "on")
     elif action == "level":
@@ -703,6 +839,52 @@ def cmd_mcp(settings: Settings, args: argparse.Namespace) -> None:
         registry = manage.unbrief(registry, args.name, args.title)
     save_registry(registry, settings.added_servers_path)
     print(f"Saved to {settings.added_servers_path}. Restart Groot for it to take effect.")
+
+
+def _mcp_save(settings: Settings, registry: "Registry", draft: "Draft") -> "Registry":
+    """Adds or edits your server. Its sign-in was for the address it had."""
+    from groot.tools import manage
+
+    old, saved = registry.find(draft.name), manage.save(registry, draft)
+    new = saved.find(draft.name)
+    if old and new and (old.url, old.auth) != (new.url, new.auth):
+        manage.forget_sign_in(settings.mcp_auth_dir, draft.name)
+    return saved
+
+
+def _mcp_sign_in(settings: Settings, registry: "Registry", name: str, *, signing_in: bool) -> None:
+    """Signs in to your server through the browser, or forgets that sign-in."""
+    from groot.integrations.google.files import uses_files
+    from groot.tools import oauth
+
+    spec = registry.find(name)
+    if spec is None:
+        raise ConfigError(f"no server named {name!r}")
+    if uses_files(spec):
+        _google_files_sign_in(settings, registry, signing_in=signing_in)
+        return
+    if spec.auth != "oauth":
+        raise ConfigError(f"{name!r} doesn't sign in through the browser")
+    if not signing_in:
+        forgot = oauth.sign_out(settings.mcp_auth_dir, name)
+        print(f"Signed out of {name}." if forgot else f"{name} wasn't signed in.")
+        return
+    tools = asyncio.run(oauth.sign_in(spec, settings.mcp_auth_dir))
+    print(f"Signed in to {name}: it offers {tools} tool{'s' if tools != 1 else ''}.")
+
+
+def _google_files_sign_in(settings: Settings, registry: "Registry", *, signing_in: bool) -> None:
+    """One Google sign-in for all of Drive, Docs and Sheets that you added."""
+    from groot.integrations.google.files import GoogleFiles, uses_files
+
+    google = GoogleFiles.from_settings(settings)
+    names = [spec.name for spec in registry.added if uses_files(spec)]
+    if signing_in:
+        google.sign_in(spec for spec in registry.added if uses_files(spec))
+        print(f"Signed in to Google for {', '.join(names)}.")
+        return
+    forgot = google.sign_out()
+    print(f"Signed out of Google for {', '.join(names)}." if forgot else "You weren't signed in.")
 
 
 def _draft(text: str) -> "Draft":
@@ -758,6 +940,7 @@ def _draft_from_args(args: argparse.Namespace) -> "Draft":
         url=args.url,
         env=secrets(args.env),
         headers=secrets(args.header),
+        auth="oauth" if args.oauth else None,
     )
 
 
@@ -952,7 +1135,10 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("chatgpt-login", help="use your ChatGPT plan for the model, no API key")
     sub.add_parser("chatgpt-logout", help="revoke the ChatGPT sign-in and delete its tokens")
     sub.add_parser("rules-check", help="validate your mail rulebook and list its rules")
-    sub.add_parser("notify-test", help="send a test message to every selected channel")
+    notify_test = sub.add_parser("notify-test", help="send a test message to each selected channel")
+    notify_test.add_argument("channel", nargs="?", choices=NOTIFY_CHANNELS, help="only this one")
+    notify_test.add_argument("--json", action="store_true", help="each result, for the helper")
+    sub.add_parser("quiet-hours", help="what still arrives during your quiet hours")
 
     ask = sub.add_parser("ask", help="ask a question")
     ask.add_argument("question")
@@ -1050,6 +1236,26 @@ def _parser() -> argparse.ArgumentParser:
             one.add_argument("access", help="the website or folder, as listed")
     cancel = tools_sub.add_parser("cancel-timer", help="cancel one of their timers")
     cancel.add_argument("timer_id")
+    privacy = sub.add_parser("privacy", help="what Groot keeps about you, and deleting it")
+    privacy.add_argument("--json", action="store_true", help="for the helper")
+    privacy_sub = privacy.add_subparsers(dest="action")
+    privacy_delete = privacy_sub.add_parser("delete", help="delete all of one kind, for good")
+    privacy_delete.add_argument("kind", choices=["journal", "trace"])
+    privacy_delete.add_argument("--yes", action="store_true", help="don't ask")
+    workspace = sub.add_parser("workspace", help="your workspaces, and adding files to them")
+    workspace.add_argument("--json", action="store_true", help="for the helper")
+    workspace_sub = workspace.add_subparsers(dest="action")
+    workspace_new = workspace_sub.add_parser("new", help="make a workspace")
+    workspace_new.add_argument("title")
+    workspace_add = workspace_sub.add_parser("add", help="keep a copy of files in a workspace")
+    workspace_add.add_argument("space", help="its title or id")
+    workspace_add.add_argument("files", nargs="+", type=Path)
+    workspace_delete = workspace_sub.add_parser(
+        "delete", help="delete a document, or a whole workspace, for good"
+    )
+    workspace_delete.add_argument("ref", help="its id")
+    workspace_delete.add_argument("--yes", action="store_true", help="don't ask")
+
     run_job = sub.add_parser("run-job", help="run a scheduled job now")
     run_job.add_argument("job", choices=JOBS)
 
@@ -1087,6 +1293,9 @@ def _parser() -> argparse.ArgumentParser:
     mcp_add.add_argument("name")
     mcp_add.add_argument("--url", help="a web address server instead of a command")
     mcp_add.add_argument(
+        "--oauth", action="store_true", help="the web address server signs in through the browser"
+    )
+    mcp_add.add_argument(
         "--env", action="append", default=[], metavar="KEY[=VALUE]", help="asked if no value"
     )
     mcp_add.add_argument(
@@ -1094,6 +1303,13 @@ def _parser() -> argparse.ArgumentParser:
     )
     mcp_add.add_argument("command_line", nargs="*", help="-- COMMAND ARGS... (after --)")
     mcp_sub.add_parser("save", help="add or edit from JSON on stdin (the helper)")
+    mcp_sub.add_parser(
+        "connect", help="add a ready-made server that needs no tokens, such as google_drive"
+    ).add_argument("name")
+    mcp_sub.add_parser("login", help="sign in to your server through the browser").add_argument(
+        "name"
+    )
+    mcp_sub.add_parser("logout", help="forget the sign-in to your server").add_argument("name")
     for name, text in (
         ("remove", "remove your server"),
         ("on", "turn a server on"),
@@ -1147,6 +1363,7 @@ COMMANDS: dict[str, Callable[[Settings, argparse.Namespace], None]] = {
     "chatgpt-logout": cmd_chatgpt_logout,
     "rules-check": cmd_rules_check,
     "notify-test": cmd_notify_test,
+    "quiet-hours": cmd_quiet_hours,
     "ask": cmd_ask,
     "new-conversation": cmd_new_conversation,
     "history": cmd_history,
@@ -1160,6 +1377,8 @@ COMMANDS: dict[str, Callable[[Settings, argparse.Namespace], None]] = {
     "background": cmd_background,
     "todo-done": cmd_todo_done,
     "memory": cmd_memory,
+    "privacy": cmd_privacy,
+    "workspace": cmd_workspace,
     "tools": cmd_tools,
     "run-job": cmd_run_job,
     "voice": cmd_voice,

@@ -35,12 +35,12 @@ those.
 | `config.py`, `errors.py` | Settings and the error hierarchy | nothing |
 | `domain/` | Shared concepts: `CalendarEvent`, `MailMessage`, verdicts, permission levels and the policy, text hygiene, request timings | config, errors |
 | `llm/` | The neutral model interface, the Anthropic, ChatGPT-plan, OpenAI and OpenAI-compatible (OCP) adapters, the ChatGPT sign-in, Claude Code and Codex run from their command lines (`agent_cli.py`), the registry | config, errors, domain |
-| `tools/` | The server registry (Groot's own `config/servers.toml` and yours in `~/.groot/servers.toml`), managing it (`manage.py`, for `groot mcp` and Settings), the one MCP connection (`connect.py`), the hub, and the sandbox for code the model writes (`sandbox.py`) | config, domain, llm |
+| `tools/` | The server registry (Groot's own `config/servers.toml` and yours in `~/.groot/servers.toml`), managing it (`manage.py`, for `groot mcp` and Settings), the one MCP connection (`connect.py`), what keeps a server you added from taking the others down (`link.py`), browser sign-in to servers you add (`oauth.py`), the hub, and the sandbox for code the model writes (`sandbox.py`) | config, domain, llm |
 | `storage/` | SQLite schema and repositories: request log with stage timings, pending actions, the write log, alerts, briefings, what heads-ups told, the journal of what was asked and answered (its own `journal.db`), the conversation trace (its own `trace.db`, written on a background thread) | domain, llm |
 | `memory/` | Reading `profile.md`, what you wrote apart from what was learned | config |
-| `agent/` | The loop, what may go on in the background (`background.py`), prompts, instant commands, code mode (`code.py`, `code_run.py`, `signatures.py`), the tools Groot makes for itself (`made.py`) and who writes them (`writer.py`), mail triage | domain, llm, tools, storage |
-| `core/` | Events, `handle(event)`, answers of work in the background until a client has told them (`finished.py`), jobs, the scheduler, action confirmation, evals, the `groot perf` report, what is due (`deadlines.py`), what a new conversation is told of earlier ones (`recap.py`), the conversation timeline's wording (`timeline.py`) | agent and everything below it |
-| `integrations/` | Vendor clients: Google OAuth, Calendar MCP, Gmail MCP | domain, errors, tools.connect |
+| `agent/` | The loop, what may go on in the background (`background.py`), prompts, instant commands, code mode (`code.py`, `code_run.py`, `signatures.py`), the tools Groot makes for itself (`made.py`) and who writes them (`writer.py`), long tasks (`plan.py`), mail triage | domain, llm, tools, storage |
+| `core/` | Events, `handle(event)`, answers of work in the background until a client has told them (`finished.py`), jobs, the scheduler, action confirmation, evals, the `groot perf` report, what is due (`deadlines.py`), what quiet hours hold back (`quiet.py`), what is kept about you and deleting it (`privacy.py`), the workspaces and adding files to them (`workspaces.py`), what a new conversation is told of earlier ones (`recap.py`), the conversation timeline's wording (`timeline.py`) | agent and everything below it |
+| `integrations/` | Vendor clients: Google OAuth, Calendar MCP, Gmail MCP, the sign-in for Drive, Docs and Sheets (`google/files.py`) | config, domain, errors, tools.connect, tools.registry |
 | `servers/` | First-party MCP servers (`rules`, `memory`, `recall`, `reminders`, `todos`, `tasks`, `workspace`, `computer`, `background`, `desk`), each runnable as `python -m` | domain, integrations, llm.agent_cli, memory, storage.journal, tools.registry |
 | `voice/` | Shared microphone, wake detection, endpointing, transcription, speech engines, steering a running task, client commands | client, config, domain, errors |
 | `client.py` | Authenticated service requests for CLI and voice | api.auth, config, domain, errors |
@@ -114,7 +114,8 @@ reminder, and a job that is still running isn't started twice.
 2. The model calls `computer__open_url`, `computer__click`, `computer__drag` and the rest. They
    are `local_control`: the loop runs them without asking, but only when the
    event says `can_control`, and once one has run the run may take up to
-   `GROOT_CONTROL_MAX_STEPS` rounds instead of `GROOT_MAX_TOOL_ROUNDS`.
+   `GROOT_CONTROL_MAX_STEPS` rounds instead of `GROOT_MAX_TOOL_ROUNDS`; a long task
+   the model has planned gets `GROOT_PLANNED_MAX_STEPS` (`agent/plan.py`).
 3. `servers/computer` passes each step to the helper. `ControlRules` refuses
    off-limits apps and password fields, or asks the user (**Do it** / **Stop** in the Groot panel, clicked or said: `Confirm.swift`)
    before a Send/Buy/Delete-style click or a Return in a messaging app. Then the

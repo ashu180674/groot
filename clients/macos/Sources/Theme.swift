@@ -85,16 +85,62 @@ enum Appearance: String, CaseIterable, Identifiable {
     }
 }
 
+/// How large Groot's text is: the helper's own choice, kept on this Mac only.
+/// A view that shows text takes a new size once it is drawn again, so every
+/// window's root is under `followsTextSize()`.
+enum TextSize: String, CaseIterable, Identifiable {
+    case standard, large, larger
+
+    static let key = "textSize"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .standard: "Standard"
+        case .large: "Large"
+        case .larger: "Larger"
+        }
+    }
+
+    var scale: CGFloat {
+        switch self {
+        case .standard: 1
+        case .large: 1.15
+        case .larger: 1.3
+        }
+    }
+
+    static var saved: TextSize {
+        UserDefaults.standard.string(forKey: key).flatMap(TextSize.init(rawValue:)) ?? .standard
+    }
+
+    /// A length that holds text, at the chosen size.
+    static func scaled(_ length: CGFloat) -> CGFloat { (length * saved.scale).rounded() }
+}
+
+private struct TextSizeFollower: ViewModifier {
+    @AppStorage(TextSize.key) private var size = TextSize.standard
+
+    func body(content: Content) -> some View { content.id(size) }
+}
+
 /// Rounded for Groot's own voice (the field, titles, buttons); the plain system
 /// face for what is read at length (answers, arguments).
 enum Typeface {
-    static let field = Font.system(size: 20, weight: .regular, design: .rounded)
-    static let title = Font.system(size: 15, weight: .semibold, design: .rounded)
-    static let lead = Font.system(size: 17, weight: .medium, design: .rounded)
-    static let body = Font.system(size: 14)
-    static let detail = Font.system(size: 12)
-    static let button = Font.system(size: 13, weight: .semibold, design: .rounded)
-    static let key = Font.system(size: 11, weight: .medium, design: .rounded)
+    static var field: Font { sized(20, .regular, .rounded) }
+    static var title: Font { sized(15, .semibold, .rounded) }
+    static var lead: Font { sized(17, .medium, .rounded) }
+    static var body: Font { sized(14) }
+    static var detail: Font { sized(12) }
+    static var button: Font { sized(13, .semibold, .rounded) }
+    static var key: Font { sized(11, .medium, .rounded) }
+    /// Logs, times and scripts.
+    static var code: Font { sized(11, .regular, .monospaced) }
+
+    static func sized(_ size: CGFloat, _ weight: Font.Weight = .regular, _ design: Font.Design = .default) -> Font {
+        .system(size: size * TextSize.saved.scale, weight: weight, design: design)
+    }
 }
 
 enum Metrics {
@@ -145,7 +191,7 @@ struct GrootButtonStyle: ButtonStyle {
             configuration.label
                 .font(Typeface.button)
                 .padding(.horizontal, 16)
-                .frame(height: 30)
+                .frame(height: TextSize.scaled(30))
                 .foregroundStyle(kind == .primary ? Palette.onAccent : Color.primary)
                 .background(Capsule().fill(kind == .primary ? Palette.accent : Palette.wash))
                 .opacity(isEnabled ? (configuration.isPressed ? 0.75 : 1) : 0.4)
@@ -169,7 +215,7 @@ struct KeyHint: View {
             Text(key)
                 .font(Typeface.key)
                 .padding(.horizontal, 5)
-                .frame(minWidth: 18, minHeight: 17)
+                .frame(minWidth: 18, minHeight: TextSize.scaled(17))
                 .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Palette.wash))
             Text(does).font(Typeface.key)
         }
@@ -238,7 +284,7 @@ private struct FieldChrome: ViewModifier {
             .font(Typeface.body)
             .focused($focused)
             .padding(.horizontal, 9)
-            .frame(height: 28)
+            .frame(height: TextSize.scaled(28))
             .background(
                 RoundedRectangle(cornerRadius: Metrics.fieldRadius, style: .continuous)
                     .fill(isEnabled ? Color(nsColor: .controlBackgroundColor) : Palette.wash)
@@ -253,4 +299,7 @@ private struct FieldChrome: ViewModifier {
 extension View {
     /// Groot's text field: `TextField(...).grootField()`.
     func grootField() -> some View { modifier(FieldChrome()) }
+
+    /// Drawn again, at the new size, when the text size changes.
+    func followsTextSize() -> some View { modifier(TextSizeFollower()) }
 }

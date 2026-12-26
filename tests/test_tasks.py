@@ -143,7 +143,7 @@ def test_starting_again_closes_only_tasks_nobody_is_working_on(tmp_path: Path) -
     assert statuses == [Status.INTERRUPTED, Status.ACTIVE, Status.INTERRUPTED]
 
 
-@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("version", [1, 2, 3])
 def test_tasks_kept_before_the_upgrade_are_still_there(tmp_path: Path, version: int) -> None:
     # Arrange
     path = tmp_path / "tasks.db"

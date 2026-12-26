@@ -141,7 +141,17 @@ enum ControlRules {
         "com.hnc.Discord", "com.microsoft.teams2", "org.whispersystems.signal-desktop", "com.facebook.archon",
     ]
 
+    /// Status icons that may be opened and read, but whose panels change the Mac
+    /// itself (Wi-Fi, Bluetooth, Focus).
+    static let lookOnly: Set<String> = ["com.apple.controlcenter", "com.apple.systemuiserver"]
+
+    /// What a status icon opened, clicked in: like any app, but for the Mac's own.
+    static func statusPanel(_ bundleID: String) -> ControlDecision {
+        lookOnly.contains(bundleID) ? .refuse("Groot doesn't change settings in the Mac's status icons.") : app(bundleID)
+    }
+
     private static let finder = "com.apple.finder"
+    private static let mail = "com.apple.mail"
 
     /// Words on a button, beside those of `Commit`, that ask first for a press the
     /// user can't see coming and stop.
@@ -222,11 +232,17 @@ enum ControlRules {
             return .confirm("Press Return in \(app), which may send a message", .send)
         }
         let shortcut = modifiers.union([key])
+        if bundleID == mail, shortcut == ["command", "shift", "d"] {
+            return .confirm("Send the message in \(app)", .send)
+        }
         // Quitting (apps ask about unsaved work themselves) and moving to the
-        // Bin (put back with ⌘Z) are undoable; emptying the Bin is not.
+        // Bin (put back with ⌘Z) are undoable; emptying the Bin, or deleting past it, is not.
         if bundleID == finder {
             if shortcut == ["command", "shift", "delete"] || shortcut == ["command", "option", "shift", "delete"] {
                 return .confirm("Empty the Bin in Finder", .remove)
+            }
+            if shortcut == ["command", "option", "delete"] {
+                return .confirm("Delete the selected files for good in Finder", .remove)
             }
         }
         return .allow
@@ -239,6 +255,11 @@ enum ControlRules {
             ("terminal app", app("com.apple.Terminal"), .refuse("Groot doesn't control terminals.")),
             ("1Password", app("com.1password.1password"), .refuse("Groot doesn't control password managers.")),
             ("Chrome", app("com.google.Chrome"), .allow),
+            ("Control Centre's panel", statusPanel("com.apple.controlcenter"),
+             .refuse("Groot doesn't change settings in the Mac's status icons.")),
+            ("another status icon's panel", statusPanel("com.local.tokenbar"), .allow),
+            ("a password manager's panel", statusPanel("com.1password.1password"),
+             .refuse("Groot doesn't control password managers.")),
             ("Send button", click(Spot(label: "Send", app: "Mail", bundleID: "com.apple.mail")),
              .confirm("Click “Send” in Mail", .send)),
             ("Place order", click(Spot(label: "Place order", app: "Safari", bundleID: "com.apple.Safari")),
@@ -294,6 +315,12 @@ enum ControlRules {
              .confirm("Empty the Bin in Finder", .remove)),
             ("empty the Bin at once", key("delete", modifiers: ["command", "option", "shift"], app: "Finder",
                                           bundleID: "com.apple.finder"), .confirm("Empty the Bin in Finder", .remove)),
+            ("delete for good", key("delete", modifiers: ["command", "option"], app: "Finder", bundleID: "com.apple.finder"),
+             .confirm("Delete the selected files for good in Finder", .remove)),
+            ("send in Mail", key("d", modifiers: ["command", "shift"], app: "Mail", bundleID: "com.apple.mail"),
+             .confirm("Send the message in Mail", .send)),
+            ("the Desktop in Finder", key("d", modifiers: ["command", "shift"], app: "Finder", bundleID: "com.apple.finder"),
+             .allow),
             ("delete a character", key("delete", modifiers: [], app: "Finder", bundleID: "com.apple.finder"), .allow),
             ("command+delete in a text editor", key("delete", modifiers: ["command"], app: "TextEdit",
                                                     bundleID: "com.apple.TextEdit"), .allow),

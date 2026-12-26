@@ -1,7 +1,10 @@
 """Notifier registry: a new channel is a new Notifier plus one branch here."""
 
+import asyncio
+from dataclasses import dataclass
+
 from groot.config import Settings
-from groot.errors import ConfigError
+from groot.errors import ConfigError, NotifyError
 from groot.notify.base import MultiNotifier, Notifier, NullNotifier
 from groot.notify.discord import DiscordNotifier
 from groot.notify.linux import LinuxNotifier
@@ -14,11 +17,38 @@ from groot.notify.telegram import TelegramNotifier
 LIGHT_VOICES = frozenset({"kokoro", "piper", "espeak"})
 
 
-def build_notifier(settings: Settings, *, require_all: bool = False) -> Notifier:
+def build_notifier(settings: Settings) -> Notifier:
     if settings.notify_channel == "none":
         return NullNotifier()
     channels = [_channel(name, settings) for name in settings.notify_channel.split(",")]
-    return channels[0] if len(channels) == 1 else MultiNotifier(channels, require_all=require_all)
+    return channels[0] if len(channels) == 1 else MultiNotifier(channels)
+
+
+@dataclass(frozen=True)
+class Outcome:
+    channel: str
+    ok: bool
+    message: str
+
+
+# macOS accepts a banner whether or not it may show it.
+UNSEEN = {"macos": " If no banner appeared, check Focus and System Settings → Notifications."}
+
+
+async def try_channels(settings: Settings, names: list[str]) -> list[Outcome]:
+    """Sends one test message to each channel, on its own: one that fails, or
+    isn't set up, doesn't hide how the others did."""
+
+    async def attempt(name: str) -> Outcome:
+        try:
+            await _channel(name, settings).send(
+                "Groot test", "Briefings and alerts will arrive here. Nothing to do."
+            )
+        except NotifyError as exc:
+            return Outcome(name, False, str(exc))
+        return Outcome(name, True, f"Test sent.{UNSEEN.get(name, '')}")
+
+    return list(await asyncio.gather(*(attempt(name) for name in names)))
 
 
 def _channel(name: str, settings: Settings) -> Notifier:

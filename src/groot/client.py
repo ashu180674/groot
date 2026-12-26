@@ -21,10 +21,14 @@ from groot.config import Settings
 from groot.domain.screen import ScreenCapture
 from groot.errors import GrootError
 
-# Seconds a client waits for the service: a question, or a task on the Mac.
+# Seconds a client waits for the service: anything but a question, a question, or a
+# task on the Mac.
+REQUEST_TIMEOUT = 180.0
 # Longer than making a tool may take (agent/loop.py, WRITING_SECONDS).
-ASK_TIMEOUT = 420.0
-CONTROL_TIMEOUT = 900.0
+# A planned task (agent/plan.py) may take a long while, more so on the Mac. The user
+# can stop it at any time, and a service that has gone is noticed at once.
+ASK_TIMEOUT = 1800.0
+CONTROL_TIMEOUT = 3600.0
 # Seconds without a word before a task being followed counts as gone: several
 # of the service's heartbeats (core/background.py).
 FOLLOW_TIMEOUT = 60.0
@@ -40,7 +44,8 @@ def request(
     path: str,
     payload: dict[str, object] | None = None,
     *,
-    timeout: float = ASK_TIMEOUT,
+    content: bytes | None = None,
+    timeout: float = REQUEST_TIMEOUT,
 ) -> Any:
     token = read_token(settings.api_token_path)
     try:
@@ -48,6 +53,7 @@ def request(
             method,
             settings.base_url + path,
             json=payload,
+            content=content,
             headers={"Authorization": f"Bearer {token}"},
             timeout=timeout,
         )

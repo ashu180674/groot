@@ -4,24 +4,29 @@ The agent loop sees tools only through this hub, named `<server>__<tool>`.
 Groot's own servers must start, or the service doesn't. A server you added is
 kept apart: it gets only its own environment, a time limit to answer, and if
 it fails to start or offers a tool name model APIs refuse, that server or tool
-is skipped and reported in `problems` instead of stopping Groot.
+is skipped and reported in `problems` instead of stopping Groot. One that fails
+later costs only its own calls (`tools/link.py`).
 """
 
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
+from pathlib import Path
 from types import TracebackType
 from typing import Any, Self
 
+import httpx2
 from mcp import Client, MCPError
 from mcp.types import ImageContent, TextContent
 
 from groot.domain.permissions import PermissionLevel
-from groot.errors import ConfigError, ToolError
+from groot.errors import AuthError, ConfigError, ToolError
 from groot.llm.base import ImageInput, ToolSpec
-from groot.tools.connect import ClientTarget, client_target, open_client
+from groot.tools import oauth
+from groot.tools.connect import ClientTarget, client_target, open_client, reason
+from groot.tools.link import Link
 from groot.tools.registry import ServerSpec
 
 # Tool names the model APIs accept.
@@ -67,21 +72,42 @@ class CallResult:
     said: str = ""
 
 
+# Signs requests to a server with your Google sign-in, or raises AuthError.
+type GoogleSigner = Callable[[ServerSpec], httpx2.Auth]
+
 _RUNS_UNASKED = frozenset({PermissionLevel.READ, PermissionLevel.PRIVATE_WRITE})
 
 
 class ToolHub:
-    def __init__(self, servers: Sequence[tuple[ServerSpec, ClientTarget]]) -> None:
+    def __init__(
+        self,
+        servers: Sequence[tuple[ServerSpec, ClientTarget]],
+        *,
+        auth_dir: Path | None = None,
+        google: GoogleSigner | None = None,
+    ) -> None:
+        """`auth_dir` holds the browser sign-ins of servers you added; `google` signs
+        the requests to the ones that use your Google sign-in."""
         self._servers = servers
+        self._auth_dir = auth_dir
+        self._google = google
         self._clients: dict[str, Client] = {}
+        self._links: dict[str, Link] = {}
         self._tools: dict[str, RegisteredTool] = {}
         self._stack = AsyncExitStack()
         # Server or tool name to why it was skipped: only servers you added.
         self.problems: dict[str, str] = {}
 
     @classmethod
-    def from_specs(cls, specs: Sequence[ServerSpec]) -> Self:
-        return cls([(spec, client_target(spec)) for spec in specs])
+    def from_specs(
+        cls,
+        specs: Sequence[ServerSpec],
+        *,
+        auth_dir: Path | None = None,
+        google: GoogleSigner | None = None,
+    ) -> Self:
+        servers = [(spec, client_target(spec)) for spec in specs]
+        return cls(servers, auth_dir=auth_dir, google=google)
 
     async def __aenter__(self) -> Self:
         try:
@@ -100,19 +126,39 @@ class ToolHub:
         return self
 
     async def _connect_added(self, spec: ServerSpec, target: ClientTarget) -> None:
-        """Connects a server you added on its own stack, so a failure skips only it."""
-        stack = AsyncExitStack()
+        """Connects a server you added on a task of its own, so a failure, now or later,
+        costs only it."""
+        link = Link(
+            spec.name,
+            lambda: open_client(
+                target,
+                headers=spec.headers,
+                auth=self._signer(spec),
+                answer_seconds=ADDED_TIMEOUT,
+            ),
+        )
         try:
-            client = await stack.enter_async_context(
-                open_client(target, headers=spec.headers, answer_seconds=ADDED_TIMEOUT)
-            )
-            await self._register_tools(spec, client)
+            await link.run(lambda client: self._register_tools(spec, client))
         except Exception as exc:
-            await stack.aclose()
-            self.problems[spec.name] = _reason(exc)
+            await link.close()
+            self._tools = {n: t for n, t in self._tools.items() if t.server.name != spec.name}
+            self.problems[spec.name] = reason(exc)
             return
-        self._clients[spec.name] = client
-        self._stack.push_async_callback(stack.aclose)
+        self._links[spec.name] = link
+        self._stack.push_async_callback(link.close)
+
+    def _signer(self, spec: ServerSpec) -> httpx2.Auth | None:
+        """A browser sign-in's tokens for the server, if it uses one. Not signed
+        in: it is skipped before it is contacted."""
+        if spec.auth is None:
+            return None
+        if spec.auth == "google":
+            if self._google is None:
+                raise AuthError(f"no Google sign-in for {spec.name}")
+            return self._google(spec)
+        if self._auth_dir is None or not oauth.signed_in(self._auth_dir, spec):
+            raise AuthError(f"not signed in to {spec.name}: sign in from Settings → MCP Servers")
+        return oauth.provider(spec, self._auth_dir)
 
     async def __aexit__(
         self,
@@ -243,10 +289,12 @@ class ToolHub:
     ) -> CallResult:
         """`whole` is for a result the model won't read itself: as JSON when the
         server gives it so, and never cut short, which would only mislead code."""
-        client = self._clients[tool.server.name]
         try:
-            result = await client.call_tool(tool.tool_name, arguments)
-        except MCPError as exc:
+            if link := self._links.get(tool.server.name):
+                result = await link.run(lambda client: client.call_tool(tool.tool_name, arguments))
+            else:
+                result = await self._clients[tool.server.name].call_tool(tool.tool_name, arguments)
+        except (MCPError, ToolError) as exc:
             raise ToolError(f"{tool.spec.name} failed: {exc}") from exc
         parts: list[str] = []
         image: ImageInput | None = None
@@ -296,11 +344,3 @@ def _line(structured: object, name: str) -> str | None:
     """A line of text a first-party server put in its structured result."""
     line = structured.get(name) if isinstance(structured, dict) else None
     return line if isinstance(line, str) and line else None
-
-
-def _reason(exc: BaseException) -> str:
-    """Why a server you added was skipped, in one line, without tracebacks."""
-    while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
-        exc = exc.exceptions[0]
-    text = str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
-    return text[:200]

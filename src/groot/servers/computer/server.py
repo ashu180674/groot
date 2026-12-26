@@ -64,6 +64,22 @@ KEY_NAMES = (
 _PUNCTUATION = r"\[\],./;'\-=`\\"
 KEY_PATTERN = rf"^({'|'.join(KEY_NAMES)}|f([1-9]|1[0-2])|[a-z0-9{_PUNCTUATION}])$"
 # hold_key also takes a modifier on its own (hold shift while clicking).
+# Shortcuts macOS answers itself. The helper's keys go to one app and never to the
+# system, so these would do nothing, or something else in that app: what to call instead.
+_OPEN_APPS = "To find or open an app, call open_app with its name"
+_FIND_FILES = "To find a file, open_app Finder, press command+f and type its name"
+_WINDOWS = (
+    "To switch apps, windows or desktops, call focus_window (list_windows shows what is open)"
+)
+_CAPTURE = "To see the screen, call screenshot"
+SYSTEM_SHORTCUTS: dict[frozenset[str], str] = {
+    frozenset({"command", "space"}): f"{_OPEN_APPS}. {_FIND_FILES}",
+    frozenset({"command", "option", "space"}): _FIND_FILES,
+    frozenset({"command", "tab"}): _WINDOWS,
+    frozenset({"command", "shift", "tab"}): _WINDOWS,
+    **{frozenset({"control", arrow}): _WINDOWS for arrow in ("up", "down", "left", "right")},
+    **{frozenset({"command", "shift", digit}): _CAPTURE for digit in "345"},
+}
 HOLD_PATTERN = KEY_PATTERN.replace("^(", "^(command|shift|option|control|", 1)
 COLOR_PATTERN = r"^(red|green|blue|yellow|orange|purple|white|black|#[0-9a-fA-F]{6})$"
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
@@ -278,7 +294,8 @@ def build_server(helper: Helper) -> MCPServer:
         nearest (x, y). Leave it out for an unlabelled icon or a spot in a picture.
         `element` without x and y clicks the only control with that label, seen or
         not: it clicks nothing if there are several or none. Menus work the same way:
-        click "File" or "Apple menu" in the menu bar, then the item in it.
+        click "File" or "Apple menu" in the menu bar, then the item in it. So do the
+        status icons at its right: click one by its app's name, without x and y.
 
         A click on a button such as Send, Buy, Pay, Delete, Post or Shut Down first
         asks the user; if they say no, the click does not happen.
@@ -347,16 +364,16 @@ def build_server(helper: Helper) -> MCPServer:
     async def press_key(
         key: Key, modifiers: Modifiers | None = None, done: Done | None = None
     ) -> CallToolResult:
-        """Press one key in the task app, with modifiers held: "return", "tab", "escape", "space",
-        "delete", arrows ("up"...), "home", "end", "page_up", "page_down", "f1"-"f12",
-        or a letter, digit or one of [ ] , . / ; ' - = ` \\ (with "command" for
-        shortcuts like command+l).
+        """Press one key in the task app, never in macOS itself, with modifiers held:
+        "return", "tab", "escape", "space", "delete", arrows ("up"...), "home", "end",
+        "page_up", "page_down", "f1"-"f12", or a letter, digit or one of [ ] , . / ; ' - = ` \\
+        (with "command" for shortcuts like command+l).
 
         Return in a messaging or mail app, which sends, first asks the user, as
-        does quitting an app or deleting files in Finder.
+        does emptying the Bin or deleting files for good in Finder.
         """
         return await step(
-            {"action": "key", "key": key, "modifiers": sorted(set(modifiers or []))}, done
+            key_command(KeyStep(action="press_key", key=key, modifiers=modifiers)), done
         )
 
     @server.tool()
@@ -478,7 +495,9 @@ def build_server(helper: Helper) -> MCPServer:
 
     @server.tool()
     async def open_app(name: AppName, done: Done | None = None) -> CallToolResult:
-        """Open an app by name and bring it to the front, such as "Google Chrome" or "Notes"."""
+        """Find an installed app by its name, or part of it, and bring it to the front, such
+        as "Google Chrome" or "Notes". It searches where Spotlight does. When several fit or
+        none does, it opens nothing and names the likely ones."""
         return await step(app_command(OpenAppStep(action="open_app", name=name)), done)
 
     @server.tool()
@@ -504,7 +523,8 @@ def build_server(helper: Helper) -> MCPServer:
     @server.tool()
     async def list_windows() -> CallToolResult:
         """The windows open on every display and desktop (Spaces), numbered, with
-        their app, title and where they are. No screenshot."""
+        their app, title and where they are, and the menu bar's status icons with
+        the text they show. No screenshot."""
         return await note({"action": "windows"})
 
     @server.tool()
@@ -650,6 +670,16 @@ def type_command(step: TypeStep) -> dict[str, Any]:
     return command
 
 
+def key_command(step: KeyStep) -> dict[str, Any]:
+    held = sorted(set(step.modifiers or []))
+    if instead := SYSTEM_SHORTCUTS.get(frozenset({*held, step.key})):
+        raise ToolError(
+            f"not pressed: {'+'.join([*held, step.key])} belongs to macOS, and keys "
+            f"reach only the app you work in. {instead}"
+        )
+    return {"action": "key", "key": step.key, "modifiers": held}
+
+
 def scroll_command(step: ScrollStep) -> dict[str, Any]:
     if (step.x is None) != (step.y is None):
         raise ToolError("give both x and y, or neither")
@@ -716,11 +746,7 @@ def batch_command(step: BatchStep) -> dict[str, Any]:
         case MoveStep():
             return {"action": "move", "x": step.x, "y": step.y}
         case KeyStep():
-            return {
-                "action": "key",
-                "key": step.key,
-                "modifiers": sorted(set(step.modifiers or [])),
-            }
+            return key_command(step)
         case HoldKeyStep():
             return {"action": "key_down", "key": step.key}
         case ReleaseKeyStep():

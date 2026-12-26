@@ -3,17 +3,18 @@
 A task is one thing the user asked Groot to do: its title, where it stands
 (queued, active, paused, in the background, done, failed, stopped by the user, or interrupted when
 Groot went away or an error cut it off), the corrections the user made while it ran, the
-steps it took and the progress notes the model left. A task that is not finished also keeps
-the whole request, redacted, so it can be picked up again; it goes once the task is done or
-has failed for good. Context notes belong to no task: facts about the work that
-later tasks can reuse. Kept apart from the request log, which never holds what
-was asked, and dropped after the retention period. Migrations are append-only,
-as in storage/database.py.
+steps it took, the progress notes the model left and, for a long one, its plan: the parts,
+and what each turned up. A task that is not finished also keeps the whole request, redacted,
+so it can be picked up again; it goes once the task is done or has failed for good. Context
+notes belong to no task: facts about the work that later tasks can reuse. Kept apart from
+the request log, which never holds what was asked, and dropped after the retention period.
+Migrations are append-only, as in storage/database.py.
 """
 
 import os
 import secrets
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -42,7 +43,18 @@ MIGRATIONS: tuple[str, ...] = (
     """,
     # 2: the server process that opened a task, to tell when nobody is on it any more.
     "ALTER TABLE tasks ADD COLUMN owner INTEGER;",
-    # 3: what an unfinished task needs to be picked up again.
+    # 3: the plan of a long task: its parts, and what each one turned up.
+    """
+    CREATE TABLE parts (
+        task_id     TEXT NOT NULL REFERENCES tasks (id) ON DELETE CASCADE,
+        position    INTEGER NOT NULL,
+        text        TEXT NOT NULL,
+        status      TEXT NOT NULL,
+        found       TEXT NOT NULL,
+        PRIMARY KEY (task_id, position)
+    );
+    """,
+    # 4: what an unfinished task needs to be picked up again.
     """
     ALTER TABLE tasks ADD COLUMN request TEXT;
     ALTER TABLE tasks ADD COLUMN background INTEGER NOT NULL DEFAULT 0;
@@ -82,6 +94,23 @@ class NoteKind(StrEnum):
     CONTEXT = "context"
 
 
+class PartStatus(StrEnum):
+    TODO = "todo"
+    DONE = "done"
+    # Something was in the way: `found` says what.
+    BLOCKED = "blocked"
+
+
+@dataclass(frozen=True)
+class Part:
+    """One part of a long task's plan."""
+
+    number: int
+    text: str
+    status: PartStatus = PartStatus.TODO
+    found: str = ""
+
+
 @dataclass(frozen=True)
 class Note:
     id: str
@@ -102,6 +131,13 @@ class Task:
     request: str | None = None
     background: bool = False
 
+    plan: list[Part] = field(default_factory=list)
+
+    @property
+    def left(self) -> int:
+        """How many parts of the plan are still to do."""
+        return sum(part.status is PartStatus.TODO for part in self.plan)
+
     def texts(self, kind: NoteKind) -> list[str]:
         """Its notes of one kind, oldest first."""
         return [note.text for note in self.notes if note.kind is kind]
@@ -112,6 +148,9 @@ class TaskStore:
         self._owner = os.getpid() if owner is None else owner
         if path is not None:
             path.parent.mkdir(parents=True, exist_ok=True)
+            # Notes and plans hold what a task found: for the user's eyes only.
+            path.touch(mode=0o600)
+            path.chmod(0o600)
         self._conn = sqlite3.connect(path or ":memory:", check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
@@ -201,6 +240,36 @@ class TaskStore:
                 (note.id, task_id, kind.value, text, _utc(now)),
             )
         return note
+
+    def set_plan(self, task_id: str, parts: Sequence[str], now: datetime) -> None:
+        """Replaces the parts still to do; what was finished stays, with what it found."""
+        with self._conn:
+            self._touch(task_id, now)
+            self._conn.execute(
+                "DELETE FROM parts WHERE task_id = ? AND status = ?",
+                (task_id, PartStatus.TODO.value),
+            )
+            (last,) = self._conn.execute(
+                "SELECT COALESCE(MAX(position), 0) FROM parts WHERE task_id = ?", (task_id,)
+            ).fetchone()
+            self._conn.executemany(
+                "INSERT INTO parts (task_id, position, text, status, found) VALUES (?,?,?,?,'')",
+                [
+                    (task_id, position, text, PartStatus.TODO.value)
+                    for position, text in enumerate(parts, start=last + 1)
+                ],
+            )
+
+    def finish_part(
+        self, task_id: str, number: int, status: PartStatus, found: str, now: datetime
+    ) -> bool:
+        with self._conn:
+            self._touch(task_id, now)
+            cursor = self._conn.execute(
+                "UPDATE parts SET status = ?, found = ? WHERE task_id = ? AND position = ?",
+                (status.value, found, task_id, number),
+            )
+        return cursor.rowcount == 1
 
     def remove_context(self, note_id: str) -> bool:
         with self._conn:
@@ -308,9 +377,17 @@ class TaskStore:
                     notes=[_note(n) for n in notes],
                     request=r["request"],
                     background=bool(r["background"]),
+                    plan=self._plan(r["id"]),
                 )
             )
         return tasks
+
+    def _plan(self, task_id: str) -> list[Part]:
+        rows = self._conn.execute(
+            "SELECT position, text, status, found FROM parts WHERE task_id = ? ORDER BY position",
+            (task_id,),
+        )
+        return [Part(r["position"], r["text"], PartStatus(r["status"]), r["found"]) for r in rows]
 
 
 def _note(row: sqlite3.Row) -> Note:

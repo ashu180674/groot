@@ -4,9 +4,9 @@ The handler opens a task when a request arrives, queues it behind a running
 task on the Mac (one pointer, one task at a time), and closes it with its
 outcome. Corrections the user makes while it runs and each step on the Mac are
 recorded with it, so a task that was cut off can be picked up again
-(`unfinished`). All of this goes through the tasks server's internal tools, so the board is the same
-data the model reads with `tasks__list_tasks`. Without the tasks server the
-board does nothing and requests run as before.
+(`unfinished`). All of this goes through the tasks server's internal tools, so the
+board is the same data the model reads with `tasks__list_tasks`, with all a plan
+turned up. Without the tasks server the board does nothing and requests run as before.
 """
 
 from dataclasses import dataclass
@@ -15,7 +15,7 @@ from typing import Any
 from groot.errors import ToolError
 from groot.tools.hub import ToolHub
 
-LIST_TOOL = "tasks__list_tasks"
+BOARD_TOOL = "tasks__task_board"
 TRACK_TOOL = "tasks__track_task"
 UPDATE_TOOL = "tasks__update_task"
 CORRECTION_TOOL = "tasks__add_correction"
@@ -27,7 +27,7 @@ CUT_OFF_TOOL = "tasks__cut_off_tasks"
 
 @dataclass(frozen=True)
 class Unfinished:
-    """A task that was cut off, and how far it got. Its steps and progress notes
+    """A task that was cut off, and how far it got. Its steps, progress notes and plan
     may repeat what was on the screen: other people's text."""
 
     id: str
@@ -40,6 +40,9 @@ class Unfinished:
     corrections: tuple[str, ...] = ()
     progress: tuple[str, ...] = ()
     steps: tuple[str, ...] = ()
+    # The parts of its plan that are closed, with what each turned up, and the others.
+    found: tuple[str, ...] = ()
+    to_do: tuple[str, ...] = ()
 
 
 class TaskBoard:
@@ -82,6 +85,8 @@ class TaskBoard:
             corrections=tuple(task["corrections"]),
             progress=tuple(task["progress"]),
             steps=tuple(task["steps"]),
+            found=tuple(task["found"]),
+            to_do=tuple(task["to_do"]),
         )
 
     async def set(
@@ -117,6 +122,6 @@ class TaskBoard:
         if not self._on:
             return {"tasks": [], "context": []}
         try:
-            return await self._hub.call_user_json(LIST_TOOL, {})
+            return await self._hub.call_internal_json(BOARD_TOOL, {})
         except ToolError:
             return {"tasks": [], "context": []}

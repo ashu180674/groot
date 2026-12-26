@@ -150,7 +150,7 @@ final class Panel: NSObject, NSWindowDelegate {
         surface.blendingMode = .behindWindow
         surface.state = .active
         surface.maskImage = Self.roundedMask(radius: Metrics.panelRadius)
-        let content = NSHostingView(rootView: PanelView(model: model))
+        let content = NSHostingView(rootView: PanelView(model: model).followsTextSize())
         content.sizingOptions = [.minSize, .maxSize]
         content.translatesAutoresizingMaskIntoConstraints = false
         surface.addSubview(content)

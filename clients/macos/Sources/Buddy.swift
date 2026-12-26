@@ -9,6 +9,13 @@
 import AppKit
 import SwiftUI
 
+/// Where the seedling is, in screen points from the top-left of the main display.
+struct BuddyPlace: Equatable {
+    let frame: CGRect
+    /// To the left of the user's cursor, at a screen's right edge, instead of its right.
+    let flipped: Bool
+}
+
 /// The bubble's words; nil when there is nothing to say.
 @MainActor
 final class BuddyMessage: ObservableObject {
@@ -21,6 +28,7 @@ final class BuddyMessage: ObservableObject {
 private struct BuddyView: View {
     @ObservedObject var model: SeedlingModel
     @ObservedObject var message: BuddyMessage
+    @AppStorage(TextSize.key) private var textSize = TextSize.standard
 
     var body: some View {
         HStack(alignment: .top, spacing: 6) {
@@ -34,6 +42,7 @@ private struct BuddyView: View {
         }
         .fixedSize()
         .padding(4)
+        .id(textSize)
     }
 
     private var seedling: some View {
@@ -65,7 +74,7 @@ private struct BuddyView: View {
 @MainActor
 final class Buddy {
     static let bubbleWidth: CGFloat = 300
-    static let fontSize: CGFloat = 13
+    static var fontSize: CGFloat { 13 * TextSize.saved.scale }
 
     /// As wide as the text on one line, up to the bubble's width: a short
     /// "Stopped." gets a small bubble, a long answer wraps.
@@ -83,7 +92,18 @@ final class Buddy {
     private static let offset = CGPoint(x: 24, y: 24)
     private let model: SeedlingModel
     private var monitors: [Any] = []
-    private var visible = false
+    private var visible = false {
+        didSet { if visible != oldValue { visibilityChanged?(visible ? place : nil) } }
+    }
+    /// Told where the seedling is when it appears, and nil when it goes: Groot's
+    /// pointer keeps it company.
+    var visibilityChanged: ((BuddyPlace?) -> Void)?
+    private var place: BuddyPlace {
+        let frame = panel.frame, top = CGDisplayBounds(CGMainDisplayID()).height
+        return BuddyPlace(
+            frame: CGRect(x: frame.minX, y: top - frame.maxY, width: frame.width, height: frame.height),
+            flipped: message.flipped)
+    }
     private lazy var panel: NSPanel = {
         let size = Seedling.size
         let panel = NSPanel(
@@ -154,10 +174,11 @@ final class Buddy {
     }
 
     private func show() {
-        visible = true
+        // In place before anyone is told where it is.
         resize()
         follow()
         panel.orderFrontRegardless()
+        visible = true
         let events: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged]
         // Mouse movement needs no permission; keys are never watched here.
         if let global = NSEvent.addGlobalMonitorForEvents(matching: events, handler: { [weak self] _ in

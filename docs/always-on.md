@@ -56,7 +56,7 @@ credentials before selecting a remote channel. Clear all checkboxes or set
 `GROOT_NOTIFY_CHANNEL=none` to disable delivery. Restart the service after manual
 `.env` edits.
 
-Run `uv run groot notify-test` (or **Send a Test** in the Mac's settings) to send a test to every selected channel.
+Run `uv run groot notify-test` (or **Test All** in the Mac's settings) to send a test to each selected channel and see how each did.
 It reports any failures. For scheduled jobs, one successful delivery counts
 as sent. Groot logs the names of failed channels and does not resend that
 item to them. If all channels fail, due reminders and to-dos remain pending.

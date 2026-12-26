@@ -36,6 +36,7 @@ CURRENT: contextvars.ContextVar[str | None] = contextvars.ContextVar(
 
 MAX_PENDING = 10_000
 BATCH = 500
+CLEAR_SECONDS = 5.0
 # What a step's detail may hold before it is cut: tool results can be long.
 DETAIL_LIMIT = 4000
 
@@ -77,6 +78,8 @@ def open_trace_db(path: Path, *, read_only: bool = False) -> sqlite3.Connection:
         conn = sqlite3.connect(path, check_same_thread=False)
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
+        # What is deleted is overwritten, not only unlinked from its page.
+        conn.execute("PRAGMA secure_delete=ON")
         conn.executescript(_SCHEMA)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout=2000")
@@ -124,6 +127,10 @@ class Trace:
 
     def purge(self, retention: timedelta) -> None:
         """Delete requests and their steps older than `retention`."""
+
+    def clear(self) -> bool:
+        """Delete everything, and wait for it. Whether it was done."""
+        return True
 
     def close(self) -> None:
         """Write what is queued and stop."""
@@ -217,6 +224,11 @@ class TraceLog(Trace):
     def purge(self, retention: timedelta) -> None:
         self._put("purge", time.time() - retention.total_seconds())
 
+    def clear(self) -> bool:
+        done = threading.Event()
+        self._put("clear", done)
+        return done.wait(CLEAR_SECONDS)
+
     def close(self) -> None:
         self._queue.put(None)
         self._thread.join(timeout=5)
@@ -242,6 +254,10 @@ class TraceLog(Trace):
                     for item in batch:
                         if item is not None:
                             _apply(conn, *item)
+                for item in batch:
+                    if item is not None and item[0] == "clear":
+                        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+                        item[1][0].set()
             except (sqlite3.Error, ValueError, TypeError) as exc:
                 # The trace is bookkeeping: a bad entry never stops the writer.
                 log.warning("conversation trace could not write %d entries: %s", len(batch), exc)
@@ -273,8 +289,10 @@ def _apply(conn: sqlite3.Connection, op: str, args: tuple[Any, ...]) -> None:
         case "step":
             request_id, at, kind, name, status, duration_ms, detail = args
             conn.execute(
+                # Not for a request deleted while it ran: nothing would ever delete its steps.
                 "INSERT INTO steps (request_id, at, kind, name, status, duration_ms, detail) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 "
+                "WHERE EXISTS (SELECT 1 FROM requests WHERE id = ?1)",
                 (
                     request_id,
                     at,
@@ -312,6 +330,21 @@ def _apply(conn: sqlite3.Connection, op: str, args: tuple[Any, ...]) -> None:
                 (cutoff,),
             )
             conn.execute("DELETE FROM requests WHERE started_at < ?", (cutoff,))
+        case "clear":
+            conn.execute("DELETE FROM steps")
+            conn.execute("DELETE FROM requests")
+
+
+def trace_extent(path: Path) -> tuple[int, float | None]:
+    """How many requests are kept, and when the oldest was, also with tracing off."""
+    if not path.exists():
+        return 0, None
+    conn = open_trace_db(path, read_only=True)
+    try:
+        row = conn.execute("SELECT COUNT(*), MIN(started_at) FROM requests").fetchone()
+        return row[0], row[1]
+    finally:
+        conn.close()
 
 
 def read_requests(

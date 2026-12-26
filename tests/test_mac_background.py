@@ -26,7 +26,7 @@ from groot.servers.computer.helper import HelperReply, parse_reply
 from groot.servers.computer.server import build_server as build_computer_server
 from groot.servers.memory.server import build_server as build_memory_server
 from groot.servers.tasks.server import build_server as build_tasks_server
-from groot.servers.tasks.store import NoteKind, Status, TaskStore
+from groot.servers.tasks.store import NoteKind, PartStatus, Status, TaskStore
 from groot.storage.actions import ActionStore
 from groot.storage.database import connect
 from groot.storage.request_log import RequestLog
@@ -92,6 +92,7 @@ async def rig(
     steps: list[Step],
     store: TaskStore | None = None,
     helper: FakeHelper | None = None,
+    start_over_tokens: int = 100_000,
 ) -> AsyncIterator[Rig]:
     helper = helper or WindowHelper()
     store = store or TaskStore(None)
@@ -112,6 +113,7 @@ async def rig(
             max_rounds=2,
             control_rounds=3,
             background_rounds=5,
+            start_over_tokens=start_over_tokens,
         )
         handler = EventHandler(settings, loop, RequestLog(conn), {}, TaskBoard(hub))
         yield Rig(provider, helper, handler, store)
@@ -401,6 +403,58 @@ async def test_a_cut_off_task_goes_on_from_what_it_did(settings: Settings) -> No
     (task,) = store.recent(finished=5)
     assert (task.id, task.status, task.request) == (task_id, Status.DONE, None)
     assert task.texts(NoteKind.STEP) == ["Pressed “Q3 <tab>”", "Pressed “Next”"]
+
+
+async def test_a_picked_up_task_goes_on_with_its_plan(settings: Settings) -> None:
+    # Arrange
+    store = TaskStore(None)
+    task_id = cut_off(store, background=False)
+    now = datetime.now(IST)
+    store.set_plan(task_id, ["Q3 tab", "Q4 tab"], now)
+    store.finish_part(task_id, 1, PartStatus.DONE, "12 <rows>", now)
+    steps: list[Step] = [
+        text_turn("That was the Q3 tab."),
+        tool_turn(("tasks__finish_part", {"task_id": task_id, "part": 2, "found": "9 rows"})),
+        text_turn("Q3 has 12 rows, Q4 has 9."),
+    ]
+    async with rig(settings, steps, store) as groot:
+        # Act
+        result = await groot.say("continue the task")
+    told, sent_back = groot.provider.user_texts
+
+    # Assert
+    assert result.answer == "Q3 has 12 rows, Q4 has 9."
+    assert "- 1. Q3 tab (done): 12 &lt;rows&gt;" in told
+    assert "Parts still to do:\n- 2. Q4 tab" in told
+    assert "2. Q4 tab" in sent_back
+    assert groot.task() == ("done", None)
+
+
+async def test_a_long_task_starts_over_behind_the_windows_too(settings: Settings) -> None:
+    # Arrange
+    store = TaskStore(None)
+
+    async def plan() -> ModelTurn:
+        (task,) = store.recent(finished=0)
+        return tool_turn(("tasks__plan_task", {"task_id": task.id, "parts": ["Page 1"]}))
+
+    async def finish() -> ModelTurn:
+        (task,) = store.recent(finished=0)
+        part = {"task_id": task.id, "part": 1, "found": "Next"}
+        return tool_turn(("tasks__finish_part", part))
+
+    steps: list[Step] = [tool_turn(PRESS), plan, finish, text_turn("One page.")]
+    async with rig(settings, steps, store, start_over_tokens=30) as groot:
+        # Act
+        heard = await groot.follow(await groot.say(ASKED))
+        offered = {spec.name.partition("__")[0] for spec in groot.provider.tools}
+
+    # Assert
+    assert heard[-1]["result"]["answer"] == "One page."
+    assert "<progress>" in groot.provider.user_texts[-1]
+    assert groot.provider.sessions == 2
+    assert offered == {"background", "memory", "tasks"}
+    assert "screenshot" not in [command["action"] for command in groot.helper.commands]
 
 
 async def test_what_a_picked_up_task_would_remember_waits_for_a_yes(settings: Settings) -> None:

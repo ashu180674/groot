@@ -9,7 +9,8 @@ struct MCPServerRow: Decodable, Identifiable {
     let added, enabled, required: Bool
     /// The Groot server that alone talks to this one (Google sits behind rules).
     let behind: String?
-    /// Where its token comes from ("google"), and whether that sign-in is done.
+    /// Where its token comes from ("google", or "oauth": its own browser
+    /// sign-in), and whether that sign-in is done.
     let auth: String?
     let signed_in: Bool?
     let kind, target: String
@@ -38,6 +39,7 @@ struct MCPPreset: Decodable, Identifiable {
     let url: String?
     let env, headers: [String]
     let hints: [String: String]
+    let auth: String?
 
     var id: String { name }
 }
@@ -71,6 +73,8 @@ struct MCPDraft {
     var isURL = false
     var commandLine = ""
     var url = ""
+    /// The web address signs in through the browser (OAuth) instead of a token.
+    var signsIn = false
     var secrets: [Secret] = []
     var editing = false
     var docs: String?
@@ -83,6 +87,7 @@ struct MCPDraft {
         isURL = preset.url != nil
         commandLine = ([preset.command ?? ""] + preset.args).joined(separator: " ")
         url = preset.url ?? ""
+        signsIn = preset.auth == "oauth"
         secrets = (preset.env + preset.headers).map { Secret(key: $0, hint: preset.hints[$0] ?? "") }
         docs = preset.docs
         about = preset.about
@@ -93,6 +98,7 @@ struct MCPDraft {
         isURL = server.kind == "url"
         commandLine = ([server.command ?? ""] + server.args).joined(separator: " ")
         url = server.url ?? ""
+        signsIn = server.auth == "oauth"
         secrets = (server.env + server.headers).map { Secret(key: $0, saved: true) }
         editing = true
     }
@@ -113,6 +119,7 @@ struct MCPDraft {
             "url": isURL ? url.trimmingCharacters(in: .whitespaces) : NSNull(),
             "env": isURL ? [:] : secretsJSON,
             "headers": isURL ? secretsJSON : [:],
+            "auth": isURL && signsIn ? "oauth" : NSNull(),
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: body) else { return nil }
         return String(data: data, encoding: .utf8)
@@ -166,10 +173,26 @@ final class MCPModel: ObservableObject {
         }
     }
 
+    /// Adds a ready-made Google server, and those that go with it, then signs in.
+    func connect(_ preset: MCPPreset) {
+        change(["mcp", "connect", preset.name], done: "\(preset.title) added.") { [weak self] in
+            if self?.servers.first(where: { $0.name == preset.name })?.signed_in != true {
+                self?.signIn(to: preset.name)
+            }
+        }
+    }
+
     func save(_ draft: MCPDraft) {
         guard let json = draft.json else { return fail("The server could not be encoded.") }
-        change(["mcp", "save"], input: json, done: "\(draft.name) saved. Test it to choose what runs at once.") {
-            [weak self] in self?.draft = nil
+        let name = draft.name.trimmingCharacters(in: .whitespaces)
+        let signIn = draft.isURL && draft.signsIn
+        let done = signIn ? "\(name) saved." : "\(name) saved. Test it to choose what runs at once."
+        change(["mcp", "save"], input: json, done: done) { [weak self] in
+            self?.draft = nil
+            // Straight to the browser: nothing to do in a terminal.
+            if signIn, self?.servers.first(where: { $0.name == name })?.signed_in != true {
+                self?.signIn(to: name)
+            }
         }
     }
 
@@ -200,17 +223,40 @@ final class MCPModel: ObservableObject {
 
     /// Google's own sign-in, in the browser, as `groot google-login`.
     func signInWithGoogle() {
+        browserSignIn(
+            ["google-login"], account: "Google",
+            waiting: "Finish signing in to the assistant's Google account in your browser…")
+    }
+
+    /// Your server's own sign-in, in the browser, as `groot mcp login NAME`;
+    /// once it is done, the service restarts with it and its tools are listed.
+    func signIn(to name: String) {
+        browserSignIn(
+            ["mcp", "login", name], account: name,
+            waiting: "Finish signing in to \(name) in your browser…"
+        ) { [weak self] in await self?.test(name) }
+    }
+
+    func signOut(of name: String) {
+        reports[name] = nil
+        change(["mcp", "logout", name], done: "Signed out of \(name).")
+    }
+
+    private func browserSignIn(
+        _ args: [String], account: String, waiting: String, then: (() async -> Void)? = nil
+    ) {
         failed = false
-        message = "Finish signing in to the assistant's Google account in your browser…"
+        message = waiting
         Task {
-            let output = await Groot.run(["google-login"], started: { [weak self] in self?.signingIn = $0 })
+            let output = await Groot.run(args, started: { [weak self] in self?.signingIn = $0 })
             let cancelled = signingIn == nil
             signingIn = nil
             if cancelled { return }
-            guard output.status == 0 else { return fail("Google sign-in failed. \(output.error)") }
+            guard output.status == 0 else { return fail("\(account) sign-in failed. \(output.error)") }
             await apply()
             await reload()
-            message = "Signed in to Google."
+            message = "Signed in to \(account)."
+            await then?()
         }
     }
 
@@ -283,7 +329,10 @@ struct MCPAddMenu: View {
     var body: some View {
         Menu {
             ForEach(model.presets) { preset in
-                Button(preset.title) { model.draft = MCPDraft(preset: preset) }
+                // Google's need nothing filled in: straight to the sign-in.
+                Button(preset.title) {
+                    if preset.auth == "google" { model.connect(preset) } else { model.draft = MCPDraft(preset: preset) }
+                }
             }
             Divider()
             Button("Custom…") { model.draft = MCPDraft() }
@@ -332,10 +381,28 @@ private struct MCPServerView: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if server.auth == "google" {
+                if server.auth == "google", server.added {
+                    Text("Google Drive, Docs and Sheets share one sign-in, apart from calendar and mail. Every change to a file asks you first.")
+                        .font(Typeface.detail)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    SignInRow(
+                        account: "Google", signedIn: server.signed_in == true, waiting: model.signingIn != nil,
+                        signIn: { model.signIn(to: server.name) }, cancel: model.cancelSignIn,
+                        signOut: { model.signOut(of: server.name) }
+                    )
+                    .padding(.top, 4)
+                } else if server.auth == "google" {
                     SignInRow(
                         account: "Google", signedIn: server.signed_in == true, waiting: model.signingIn != nil,
                         signIn: model.signInWithGoogle, cancel: model.cancelSignIn
+                    )
+                    .padding(.top, 4)
+                } else if server.auth == "oauth" {
+                    SignInRow(
+                        account: server.name, signedIn: server.signed_in == true, waiting: model.signingIn != nil,
+                        signIn: { model.signIn(to: server.name) }, cancel: model.cancelSignIn,
+                        signOut: { model.signOut(of: server.name) }
                     )
                     .padding(.top, 4)
                 }
@@ -366,7 +433,10 @@ private struct MCPServerView: View {
     private var actions: some View {
         if server.added {
             IconButton(symbol: "trash", help: "Remove \(server.name)") { model.remove(server) }
-            Button("Edit") { model.draft = MCPDraft(server: server) }.buttonStyle(.secondary)
+            // Nothing in a Google one is the user's to fill in.
+            if server.auth != "google" {
+                Button("Edit") { model.draft = MCPDraft(server: server) }.buttonStyle(.secondary)
+            }
         }
         if server.behind == nil {
             Button(model.testing == server.name ? "Testing…" : "Test") {
@@ -594,6 +664,17 @@ private struct MCPEditor: View {
             Field(draft.isURL ? "Address" : "Command") {
                 if draft.isURL {
                     TextField("https://…", text: $draft.url).grootField()
+                    Toggle(isOn: $draft.signsIn) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Signs in through the browser")
+                            Text("For servers that ask you to log in (OAuth) instead of a token. Saving opens your browser to sign in.")
+                                .font(Typeface.detail)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .toggleStyle(.checkbox)
+                    .padding(.top, 4)
                 } else {
                     TextField("npx -y some-mcp-server", text: $draft.commandLine)
                         .font(Typeface.body.monospaced())

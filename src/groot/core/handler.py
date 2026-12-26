@@ -35,6 +35,7 @@ from groot.agent import instant
 from groot.agent.background import Front, Work
 from groot.agent.loop import AgentLoop, AgentRun, Conversation, Outcome
 from groot.agent.made import SAVE_TOOL, SAVE_TOOL_WITH_ACCESS
+from groot.agent.plan import Plan
 from groot.agent.prompt import build_pick_up
 from groot.agent.routing import Scope, covers, scope_for
 from groot.agent.speech import Say
@@ -942,7 +943,7 @@ class EventHandler:
         # A reset or newer question can arrive while the provider is answering.
         # A late reply must never replace the user's current conversation.
         # Nor may one that went on in the background (`_bring_back`).
-        if total.outcome in _GOES_ON and self._latest_question == trace.id and not away:
+        if _goes_on(total) and self._latest_question == trace.id and not away:
             self._conversations.keep(
                 conversation, datetime.now(self._settings.tz), in_session=event.in_session
             )
@@ -995,6 +996,8 @@ class EventHandler:
         can_control = event.can_control and not active.front.left
         if picked is not None:
             _tell_done_before(conversation, picked)
+            if picked.to_do:
+                run.plan = Plan(picked.id, len(picked.to_do), picked.to_do)
         behind = active.behind
 
         def stepped(text: str) -> None:
@@ -1042,7 +1045,7 @@ class EventHandler:
             conversation.recent = [*conversation.recent, exchange][-3:]
             await self._set_task(
                 active.task_id,
-                _TASK_STATUS.get(run.outcome, "failed"),
+                _task_status(run),
                 # What is left needs the front: that is where it goes on.
                 background=False if run.outcome is Outcome.UNFINISHED else None,
             )
@@ -1300,6 +1303,18 @@ _TASK_STATUS = {
 _GOES_ON = (Outcome.OK, Outcome.STOPPED, Outcome.OVERHEARD)
 
 
+def _goes_on(run: AgentRun) -> bool:
+    # A planned task that ran out of steps can be carried on with.
+    return run.outcome in _GOES_ON or (run.outcome is Outcome.MAX_ROUNDS and run.plan is not None)
+
+
+def _task_status(run: AgentRun) -> str:
+    if run.outcome in (Outcome.OK, Outcome.MAX_ROUNDS) and run.plan and run.plan.left:
+        # Parts of its plan are open: it can be carried on with.
+        return "interrupted"
+    return _TASK_STATUS.get(run.outcome, "failed")
+
+
 def _may_be_on_the_mac(question: str) -> bool:
     """Whether a task asked for "in the background" can need steps on the Mac. What is
     about the notebook, research or Groot's own records doesn't: it leaves for the
@@ -1317,9 +1332,11 @@ def _tell_done_before(conversation: Conversation, task: Unfinished) -> None:
         corrections=task.corrections,
         progress=task.progress,
         steps=task.steps,
+        found=task.found,
+        to_do=task.to_do,
     )
     conversation.recap = "\n\n".join(part for part in (conversation.recap, before) if part)
-    if task.steps or task.progress:
+    if task.steps or task.progress or task.found or task.to_do:
         conversation.state.read_untrusted = True
 
 
@@ -1344,5 +1361,6 @@ def _combined(total: AgentRun, run: AgentRun) -> AgentRun:
         must_speak=total.must_speak or run.must_speak,
         speak=total.speak or run.speak,
         streamed=total.streamed and run.streamed,
+        plan=run.plan,
         timings=timings,
     )

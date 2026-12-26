@@ -20,9 +20,11 @@ from groot.core.handler import EventHandler
 from groot.core.history import History
 from groot.core.jobs.base import Job, JobResult
 from groot.core.memories import Memories
+from groot.core.privacy import Privacy
 from groot.core.tasks import TaskBoard
 from groot.core.todos import TodoList
 from groot.core.toolbox import Toolbox
+from groot.core.workspaces import Workspaces
 from groot.domain.made import plan_from
 from groot.domain.permissions import PermissionLevel
 from groot.errors import LLMError
@@ -32,9 +34,12 @@ from groot.servers.memory.server import build_server as build_memory_server
 from groot.servers.todos.server import build_server as build_todos_server
 from groot.servers.todos.store import TodoStore
 from groot.servers.toolbox.store import ToolboxStore
+from groot.servers.workspace.server import build_server as build_workspace_server
+from groot.servers.workspace.store import Notebook
 from groot.storage.actions import ActionStore
 from groot.storage.database import connect
 from groot.storage.request_log import RequestLog
+from groot.storage.trace import NO_TRACE
 from groot.storage.writes import WriteLog
 from groot.tools.hub import ToolHub
 from groot.tools.registry import ServerSpec
@@ -98,15 +103,18 @@ def build_client(settings: Settings, provider: ScriptedProvider) -> TestClient:
             tool_permissions={"set_alarm": PermissionLevel.REVERSIBLE_WRITE},
         )
         todos = build_todos_server(TodoStore(None), tz=IST, retention=timedelta(days=30))
+        notebook = Notebook(s.workspace_path, IST, s.workspace_files)
         servers = [
             (spec, clock_server()),
             (shipped_spec("todos"), todos),
             (shipped_spec("desk"), build_desk_server()),
             (shipped_spec("memory"), build_memory_server(s.profile_path)),
+            (shipped_spec("workspace"), build_workspace_server(notebook)),
             (shipped_spec("toolbox"), toolbox_server(s, ToolboxStore(s.toolbox_path))),
         ]
         async with ToolHub(servers) as hub:
             writes = WriteLog(conn)
+            workspaces = Workspaces(hub, s.workspace_files)
             agent = AgentLoop(provider, hub, store, writes=writes, max_rounds=4)
             finished = Finished()
             jobs: dict[JobName, Job] = {"morning_briefing": EchoJob()}
@@ -119,6 +127,8 @@ def build_client(settings: Settings, provider: ScriptedProvider) -> TestClient:
                 history=History(hub, writes, store),
                 memories=Memories(hub),
                 toolbox=Toolbox(hub, agent.made_changed),
+                privacy=Privacy(s, hub, workspaces, None, NO_TRACE, lambda: None),
+                workspaces=workspaces,
                 finished=finished,
             )
 
@@ -347,6 +357,59 @@ def test_facts_can_be_added_listed_and_forgotten(client: TestClient, settings: S
     assert forgotten.status_code == 204
     assert remaining == []
     assert again.status_code == 404
+
+
+def test_privacy_lists_what_is_kept_and_deletes_only_what_it_may(
+    client: TestClient, settings: Settings
+) -> None:
+    # Act
+    listed = client.get("/privacy", headers=auth(settings))
+    deleted = client.delete("/privacy/journal", headers=auth(settings))
+    refused = client.delete("/privacy/memory", headers=auth(settings))
+    anyone = client.get("/privacy")
+
+    # Assert
+    assert [kept["id"] for kept in listed.json()] == [
+        "memory",
+        "todos",
+        "reminders",
+        "made_tools",
+        "workspace",
+        "journal",
+        "trace",
+        "tasks",
+        "mail",
+    ]
+    assert deleted.status_code == 204
+    assert refused.status_code == 422
+    assert anyone.status_code == 401
+
+
+def test_a_file_is_added_to_a_workspace_listed_and_deleted(
+    client: TestClient, settings: Settings
+) -> None:
+    # Arrange
+    headers = auth(settings)
+    space = client.post("/workspaces", json={"title": "Jobs"}, headers=headers).json()["id"]
+    path = f"/workspaces/{space}/files"
+
+    # Act
+    added = client.post(path, params={"name": "cv.txt"}, content=b"Python", headers=headers)
+    unnamed = client.post(path, params={"name": "../cv.txt"}, content=b"x", headers=headers)
+    (listed,) = client.get("/workspaces", headers=headers).json()
+    deleted = client.delete(f"/workspaces/{added.json()['id']}", headers=headers)
+    (after,) = client.get("/workspaces", headers=headers).json()
+    again = client.delete(f"/workspaces/{added.json()['id']}", headers=headers)
+    anyone = client.post(path, params={"name": "cv.txt"}, content=b"x")
+
+    # Assert
+    (document,) = listed["documents"]
+    assert (document["title"], document["readable"], document["size"]) == ("cv.txt", True, 6)
+    assert unnamed.status_code == 422
+    assert deleted.status_code == 204
+    assert after["documents"] == []
+    assert again.status_code == 409
+    assert anyone.status_code == 401
 
 
 def test_forgetting_by_id_never_removes_a_similar_fact(
