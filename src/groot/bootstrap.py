@@ -143,6 +143,7 @@ async def open_services(settings: Settings) -> AsyncIterator[Services]:
                     writes=writes,
                     max_rounds=settings.max_tool_rounds,
                     control_rounds=settings.control_max_steps,
+                    background_rounds=settings.background_max_steps,
                     trace=trace,
                     learns=settings.learns and settings.scheduler_enabled,
                 )

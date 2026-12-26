@@ -5,7 +5,7 @@ through here, so a question travels the same way whoever asks it.
 """
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +20,9 @@ from groot.errors import GrootError
 # Seconds a client waits for the service: a question, or a task on the Mac.
 ASK_TIMEOUT = 180.0
 CONTROL_TIMEOUT = 900.0
+# Seconds without a word before a task being followed counts as gone: several
+# of the service's heartbeats (core/background.py).
+FOLLOW_TIMEOUT = 60.0
 # Said after an answer that proposes something.
 WAITS_FOR_OK = "Nothing has run yet: it waits for your OK."
 
@@ -87,13 +90,41 @@ def ask_streaming(
     """Posts one question event to /events/stream: `say` gets each sentence of
     a spoken reply as the model writes it; returns the whole result."""
     timeout = CONTROL_TIMEOUT if event.get("can_control") else ASK_TIMEOUT
-    token = read_token(settings.api_token_path)
     result: Any = None
+    for item in _json_lines(settings, "POST", "/events/stream", event, timeout=timeout):
+        if isinstance(item.get("say"), str):
+            say(item["say"])
+        elif "error" in item:
+            raise GrootError(f"service error: {item['error']}")
+        elif "result" in item:
+            result = item["result"]
+    if not isinstance(result, dict) or not isinstance(result.get("answer"), str):
+        raise GrootError("the service returned an invalid answer")
+    return result
+
+
+def follow_background(settings: Settings, run_id: str) -> Iterator[dict[str, Any]]:
+    """What happens to a task in the background, until it ends. The service
+    starts it when it is followed, and cuts it off when this stops."""
+    return _json_lines(settings, "GET", f"/background/{run_id}", timeout=FOLLOW_TIMEOUT)
+
+
+def _json_lines(
+    settings: Settings,
+    method: str,
+    path: str,
+    payload: dict[str, object] | None = None,
+    *,
+    timeout: float,
+) -> Iterator[dict[str, Any]]:
+    """The JSON objects of a streamed reply, one per line; empty lines, which
+    only say that the service is still there, are left out."""
+    token = read_token(settings.api_token_path)
     try:
         with httpx2.stream(
-            "POST",
-            settings.base_url + "/events/stream",
-            json=event,
+            method,
+            settings.base_url + path,
+            json=payload,
             headers={"Authorization": f"Bearer {token}"},
             timeout=timeout,
         ) as response:
@@ -103,24 +134,15 @@ def ask_streaming(
                 if not line.strip():
                     continue
                 try:
-                    item = json.loads(line)
+                    yield json.loads(line)
                 except ValueError:
                     raise GrootError("the service returned invalid JSON") from None
-                if isinstance(item.get("say"), str):
-                    say(item["say"])
-                elif "error" in item:
-                    raise GrootError(f"service error: {item['error']}")
-                elif "result" in item:
-                    result = item["result"]
     except httpx2.ConnectError:
         raise GrootError("the service is not running; start it with `groot serve`") from None
     except httpx2.TimeoutException:
         raise GrootError("the service took too long to answer") from None
     except httpx2.HTTPError:
         raise GrootError("the connection to the service failed") from None
-    if not isinstance(result, dict) or not isinstance(result.get("answer"), str):
-        raise GrootError("the service returned an invalid answer")
-    return result
 
 
 def spoken_reply(body: dict[str, Any]) -> str | None:

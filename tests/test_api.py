@@ -412,3 +412,56 @@ def test_a_streamed_event_needs_the_token(client: TestClient) -> None:
 
     # Assert
     assert response.status_code == 401
+
+
+IN_BACKGROUND = {
+    "type": "user_message",
+    "text": "count the slides in the background",
+    "client": "helper",
+    "can_control": True,
+}
+
+
+def test_a_background_task_is_followed_to_its_result(settings: Settings) -> None:
+    # Arrange
+    with build_client(settings, ScriptedProvider(settings, [text_turn("12 slides.")])) as client:
+        headers = auth(settings)
+        started = client.post("/events", json=IN_BACKGROUND, headers=headers).json()
+
+        # Act
+        reply = client.get(f"/background/{started['background']['id']}", headers=headers)
+
+    # Assert
+    lines = [json.loads(line) for line in reply.text.splitlines() if line]
+    assert lines[0] == {"started": True}
+    assert lines[-1]["result"]["answer"] == "12 slides."
+
+
+def test_a_background_task_stopped_before_its_turn_never_asks_the_model(settings: Settings) -> None:
+    # Arrange
+    with build_client(settings, ScriptedProvider(settings, [])) as client:
+        headers = auth(settings)
+        started = client.post("/events", json=IN_BACKGROUND, headers=headers).json()
+        path = f"/background/{started['background']['id']}"
+
+        # Act
+        stopped = client.post(f"{path}/stop", headers=headers)
+        reply = client.get(path, headers=headers)
+
+    # Assert
+    assert stopped.status_code == 204
+    assert json.loads(reply.text.splitlines()[-1])["result"]["outcome"] == "stopped"
+
+
+@pytest.mark.parametrize(
+    ("method", "path"), [("GET", "/background/x"), ("POST", "/background/x/stop")]
+)
+def test_background_routes_need_the_token_and_a_task(
+    client: TestClient, settings: Settings, method: str, path: str
+) -> None:
+    # Act
+    without_token = client.request(method, path)
+    without_task = client.request(method, path, headers=auth(settings))
+
+    # Assert
+    assert (without_token.status_code, without_task.status_code) == (401, 404)

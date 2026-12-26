@@ -92,8 +92,8 @@ permission = "read"
 # What you asked Groot to do and how far it got. Groot opens, queues and closes
 # tasks itself; the model only adds titles, progress and context notes, which
 # touch only Groot's own list and run without a confirmation.
-tool_permissions = { note_progress = "private_write", set_title = "private_write", save_context = "private_write", forget_context = "private_write", track_task = "private_write", update_task = "private_write", add_correction = "private_write", drop_task = "private_write" }
-internal_tools = ["track_task", "update_task", "add_correction", "drop_task"]
+tool_permissions = { note_progress = "private_write", set_title = "private_write", save_context = "private_write", forget_context = "private_write", track_task = "private_write", update_task = "private_write", add_correction = "private_write", drop_task = "private_write", interrupt_open_tasks = "private_write", add_step = "private_write" }
+internal_tools = ["track_task", "update_task", "add_correction", "drop_task", "unfinished_task", "interrupt_open_tasks", "add_step"]
 # Notes may repeat what was on the screen.
 untrusted_content = true
 
@@ -121,4 +121,17 @@ permission = "local_control"
 untrusted_content = true
 # Both wait for the user's word: the reply after one is always read aloud.
 approval_tools = ["confirm", "review"]
+internal_tools = ["interrupt"]
+
+[servers.background]
+module = "groot.servers.background"
+# Steps in a window that stays where it is, behind the others, for a task you
+# asked for "in the background": reading the window, pressing a control by its
+# name, opening an app or a site. Offered in place of `computer`, never with it.
+# The helper refuses the same apps, asks before more kinds of button, and
+# shows the task in its menu, where you can stop it.
+permission = "local_control"
+# A window's text was written by other people.
+untrusted_content = true
+approval_tools = ["confirm"]
 internal_tools = ["interrupt"]

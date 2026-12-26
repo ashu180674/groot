@@ -68,13 +68,81 @@ From a terminal, `groot ask --steer "stop"` does the same.
 ## Tasks
 
 Every request is a task on Groot's task board: queued, running, paused, done,
-stopped or failed, with its title, the corrections you made and any progress
+stopped, interrupted or failed, with its title, the steps it took, the corrections you made and any progress
 notes. Tasks on the Mac run one at a time (there is one pointer): a typed
 request that arrives while another runs waits its turn. The model can give a
 task a better title, leave progress notes on a long one so it can be picked
 up again, and keep context notes for later tasks ("the budget is the Q3
 tab"). See them with `groot tasks`. They live in `tasks.db`, only on your
 Mac, and finished ones go after `task_retention_days` (7).
+
+## In the background
+
+Say "in the background" and Groot works in a window behind the others while you
+keep working in front:
+
+- "In the background, press Next in the export window until it's done"
+- "Archive the newsletters in Mail in the background"
+- "In the background, open the build page and tell me when it says passed"
+
+Groot answers at once ("Working on it in the background.") and shows the result
+beside your cursor when it's done. Your pointer, your keyboard and the app you
+are in stay yours. You can ask Groot other things meanwhile. One background task
+runs at a time; the next waits for it.
+
+**Following it.** The menu bar icon shows "…" while something runs. Its menu
+lists each background task with its latest step and a **Stop** item, and hovering
+over the icon shows the same. `groot tasks` shows it in a terminal.
+
+| Say | Groot |
+| --- | --- |
+| "stop the background task" | Stops it (so does a plain "stop" when nothing else is running) |
+| "pause / resume the background task" | Holds it before its next step, then goes on |
+
+Esc doesn't stop a background task: it belongs to the question in front.
+
+**What it can do there.** It reads the window as text and presses buttons, links,
+tabs and checkboxes by name, through Accessibility. It can also open an app or a
+web address behind the others and wait for some words to appear. Typing, keys,
+scrolling, dragging and menus need the window in front, and so do several
+controls with the same name. Groot then says what is left; say "continue the
+task" to have it finished in front of you.
+
+**What works where** (tested on macOS 26.0, with the window fully covered and
+on another desktop):
+
+| Window | In the background |
+| --- | --- |
+| Mac apps (AppKit, SwiftUI, embedded web views) | Works. On another desktop only the app's main window is found |
+| Electron apps (VS Code) | Works, once shown |
+| Chromium browsers (tested in Edge) | Works, once shown, and maybe once more when a link opens a new page |
+
+- **Shown once.** Electron apps and browsers give a page to Accessibility only
+  once it has been on screen after Groot asked for it. When a page hasn't, Groot
+  shows the window for a moment without asking, then brings your app back. It
+  waits until you haven't typed, clicked or scrolled for a second. While some of
+  the window is visible, this never happens.
+- **Opening a page.** A browser brings itself forward when it opens a page.
+  Groot puts your app back at once, but you may see a flicker, or a desktop
+  switch. While you are working in that browser, Groot doesn't open pages in it.
+
+**Staying safe.** Nobody is watching, so Groot asks about more buttons than in
+front: also Accept, Approve, Merge, Share, Install, Join and the like. The card
+waits until you are done with anything else you asked Groot, is answered only by
+a click, and gives up after 10 minutes. The same apps are off limits, and
+password fields are never read.
+
+## Picking up a task
+
+A task that was cut off (Esc, "stop", a restart, a lost connection, too many
+steps) can go on later. Within a day, say "continue the task" (or "finish the
+task", "pick up where you left off"). Groot gets your request, your corrections,
+its notes and the steps it had done, looks at how things are now, and carries on
+instead of starting over. A bare "continue" does this too when no conversation is
+open. Add "in the background" or "here" to choose where it goes on.
+
+A task that was running when Groot stopped is marked interrupted; it never
+restarts by itself.
 
 ## Several displays
 

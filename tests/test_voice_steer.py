@@ -225,3 +225,17 @@ def test_a_late_continuation_is_not_joined_to_the_question(
 
     # Assert
     assert switched == []
+
+
+def test_a_word_for_the_background_task_leaves_this_one_going() -> None:
+    # Arrange
+    steered: list[tuple[str, Intent]] = []
+    switched: list[str] = []
+    hearing = switching(steered, switched)
+
+    # Act
+    hearing.heard("stop the background task")
+
+    # Assert
+    assert steered == [("stop the background task", Intent.STOP)]
+    assert switched == []

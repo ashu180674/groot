@@ -20,16 +20,12 @@ enum Elements {
         "AXTab", "AXDisclosureTriangle", "AXCell", "AXRow", "AXStaticText", "AXImage",
     ]).union(fields)
     /// Places to type into.
-    static let fields: Set<String> = ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"]
+    nonisolated static let fields: Set<String> = ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"]
     /// Never read further into a window than this many elements.
     private static let searchLimit = 4000
     /// Apps already asked to expose their web content (Chrome, Electron apps),
     /// and until when its tree may still be on its way.
     private static var opened: [pid_t: ContinuousClock.Instant] = [:]
-    /// Of those, the ones Groot switched it on for, and with which setting: set
-    /// back when the question ends, so an app is left as Groot found it (the
-    /// setting costs it speed).
-    private static var switchedOn: [pid_t: String] = [:]
 
     struct Found {
         let element: AXUIElement
@@ -125,20 +121,14 @@ enum Elements {
     @discardableResult
     static func expose(_ pid: pid_t) -> ContinuousClock.Instant {
         if let end = opened[pid] { return end }
-        let app = AXUIElementCreateApplication(pid)
         let chromium = isChromium(pid)
-        let setting = chromium ? "AXEnhancedUserInterface" : "AXManualAccessibility"
-        let wasOn = (AX.value(app, setting) as? Bool) == true
-        let answer = wasOn ? .success : AXUIElementSetAttributeValue(app, setting as CFString, kCFBooleanTrue)
-        // Chrome answers with an error even as it takes the setting.
-        let switched = !wasOn && (answer == .success || (AX.value(app, setting) as? Bool) == true)
-        if switched { switchedOn[pid] = setting }
+        let answer = PageAccess.open(pid, by: chromium ? .enhanced : .manual, for: .front)
         // Chrome starts on its tree two seconds after it is asked. An app that
         // says no usually has none, but some build it all the same.
-        let wait = switched ? (chromium ? 3500 : 1500) : 400
+        let wait = answer == .switchedOn ? (chromium ? 3500 : 1500) : 400
         let end = ContinuousClock.now + .milliseconds(wait)
         // One too busy to answer, as when it is still starting, is asked again.
-        if answer != .cannotComplete || switched { opened[pid] = end }
+        if answer != .busy { opened[pid] = end }
         return end
     }
 
@@ -146,7 +136,7 @@ enum Elements {
     /// Electron's setting, only the one VoiceOver uses, which every other Mac
     /// app has too and should not be given. All of them ship this loader, for
     /// web pages installed as apps.
-    private static func isChromium(_ pid: pid_t) -> Bool {
+    static func isChromium(_ pid: pid_t) -> Bool {
         guard let bundle = NSRunningApplication(processIdentifier: pid)?.bundleURL else { return false }
         let frameworks = bundle.appending(path: "Contents/Frameworks")
         let names = (try? FileManager.default.contentsOfDirectory(atPath: frameworks.path)) ?? []
@@ -157,10 +147,7 @@ enum Elements {
 
     /// Switches web content's tree back off in the apps Groot switched it on in.
     static func restore() {
-        for (pid, setting) in switchedOn where NSRunningApplication(processIdentifier: pid)?.isTerminated == false {
-            AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), setting as CFString, kCFBooleanFalse)
-        }
-        switchedOn.removeAll()
+        PageAccess.close(for: .front)
         opened.removeAll()
     }
 
@@ -207,13 +194,20 @@ enum Elements {
         return found
     }
 
+    private static func names(of element: AXUIElement, role: String) -> [String] {
+        names(from: AX.values(element, naming), role: role)
+    }
+
+    /// The attributes a control's names come from, in the order `names(from:)` reads them.
+    nonisolated static let naming = [
+        kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute, kAXValueAttribute,
+        kAXTitleUIElementAttribute,
+    ]
+
     /// What people call a control: its title, description, placeholder or the
     /// label beside it. A field's contents are not its name; a static text's are.
-    private static func names(of element: AXUIElement, role: String) -> [String] {
-        let own = [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute]
-            + (fields.contains(role) ? [] : [kAXValueAttribute])
-        let found = AX.values(element, own + [kAXTitleUIElementAttribute])
-        var names = found.dropLast().compactMap { $0 as? String }
+    nonisolated static func names(from found: [CFTypeRef?], role: String) -> [String] {
+        var names = found.prefix(fields.contains(role) ? 3 : 4).compactMap { $0 as? String }
         if let label = found.last ?? nil, CFGetTypeID(label) == AXUIElementGetTypeID() {
             // The type was checked on the line above.
             names += AX.values(label as! AXUIElement, [kAXValueAttribute, kAXTitleAttribute])
@@ -228,7 +222,7 @@ enum Elements {
     }
 
     /// Lower case, single spaces, without a trailing colon or ellipsis.
-    static func normal(_ text: String) -> String {
+    nonisolated static func normal(_ text: String) -> String {
         text.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
             .trimmingCharacters(in: CharacterSet(charactersIn: ":…. "))
     }
@@ -246,6 +240,61 @@ enum Elements {
             current = parent
         }
         return false
+    }
+}
+
+/// Apps whose web pages Accessibility can read because Groot switched it on.
+/// The setting costs an app speed, so each is left as Groot found it once
+/// neither the question in front nor the task in the background needs it.
+@MainActor
+enum PageAccess {
+    enum User { case front, background }
+
+    /// How an app is asked: Electron's own setting, or the one Chrome and the
+    /// browsers built on it answer to.
+    enum Way: String {
+        case manual = "AXManualAccessibility"
+        case enhanced = "AXEnhancedUserInterface"
+    }
+
+    /// What an app said: `busy` when it was too busy to answer.
+    enum Answer { case switchedOn, unchanged, busy }
+
+    private struct Switch: Hashable {
+        let pid: pid_t
+        let way: Way
+    }
+
+    private static var switchedOn: [Switch: Set<User>] = [:]
+
+    /// Asks the app for its web pages. `switchedOn` when this did it, so that
+    /// they are only now being built.
+    @discardableResult
+    static func open(_ pid: pid_t, by way: Way, for user: User) -> Answer {
+        let key = Switch(pid: pid, way: way)
+        if switchedOn[key] != nil {
+            switchedOn[key]?.insert(user)
+            return .unchanged
+        }
+        let app = AXUIElementCreateApplication(pid)
+        let isOn = { (AX.value(app, way.rawValue) as? Bool) == true }
+        guard !isOn() else { return .unchanged }
+        // Chrome says it doesn't know the setting, and switches it on all the same.
+        let result = AXUIElementSetAttributeValue(app, way.rawValue as CFString, kCFBooleanTrue)
+        guard result == .success || isOn() else { return result == .cannotComplete ? .busy : .unchanged }
+        switchedOn[key] = [user]
+        return .switchedOn
+    }
+
+    /// `user` is done: whatever nobody else needs is switched back off.
+    static func close(for user: User) {
+        for (key, users) in switchedOn where users.contains(user) {
+            let left = users.subtracting([user])
+            switchedOn[key] = left.isEmpty ? nil : left
+            guard left.isEmpty, NSRunningApplication(processIdentifier: key.pid)?.isTerminated == false else { continue }
+            AXUIElementSetAttributeValue(
+                AXUIElementCreateApplication(key.pid), key.way.rawValue as CFString, kCFBooleanFalse)
+        }
     }
 }
 

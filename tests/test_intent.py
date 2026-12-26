@@ -7,12 +7,18 @@ from groot.domain.intent import (
     FASTEST,
     UNFINISHED,
     Intent,
+    PickUp,
     addressed,
+    background_word,
     classify,
     in_own_words,
     looks_at_screen,
     pause_scale,
+    picks_up,
     steers,
+    wants_background,
+    wants_front,
+    without_background,
     without_queue_words,
 )
 
@@ -190,3 +196,107 @@ def test_a_fact_the_user_never_said_is_not_theirs(fact: str, said: str) -> None:
 
     # Assert
     assert not result
+
+
+@pytest.mark.parametrize(
+    ("said", "expected"),
+    [
+        ("In the background, press Next in the export window", True),
+        ("Groot, in the background open Notes", True),
+        ("open Notes in the background", True),
+        ("archive the newsletters in Gmail in the background", True),
+        ("count the slides in the background", True),
+        ("Can you export the slides in the background please?", True),
+        ("continue the last task in the background", True),
+        ("So, in the background, play the YouTube video that is already open", True),
+        ("Hey, Ruth, in the background, open Notes", True),
+        ("do it in the background: open Notes", True),
+        ("Open Calculator in the background and press 5", True),
+        ("open Notes in the background, then tell me what it says", True),
+        ("play music in the background and open Notes", False),
+        ("so he left the TV on in the background and went out", False),
+        ("play music in the background", False),
+        ("find the photo with the dog in the background", False),
+        ("what is running in the background", False),
+        ("he left the TV on in the background", False),
+        ("someone is talking in the background", False),
+        ("in the background", False),
+        ("remove the background", False),
+    ],
+)
+def test_the_background_is_used_only_when_asked_for(said: str, expected: bool) -> None:
+    # Act
+    got = wants_background(said)
+
+    # Assert
+    assert got is expected
+
+
+@pytest.mark.parametrize(
+    ("said", "expected"),
+    [
+        ("stop the background task", Intent.STOP),
+        ("Groot, cancel my background job", Intent.STOP),
+        ("pause the background task", Intent.PAUSE),
+        ("resume the background task", Intent.RESUME),
+        ("stop", None),
+        ("stop the music", None),
+        ("change the background to blue", None),
+    ],
+)
+def test_words_for_the_background_task_name_it(said: str, expected: Intent | None) -> None:
+    # Act
+    got = background_word(said)
+
+    # Assert
+    assert got is expected
+
+
+@pytest.mark.parametrize(
+    ("said", "expected"),
+    [
+        ("continue", PickUp.BARE),
+        ("resume", PickUp.BARE),
+        ("continue the last task", PickUp.NAMED),
+        ("Can you finish the task here?", PickUp.NAMED),
+        ("pick up where you left off", PickUp.NAMED),
+        ("resume the background task", PickUp.NAMED),
+        ("continue the task in the background", PickUp.NAMED),
+        ("go ahead", None),
+        ("keep going", None),
+        ("continue reading the article", None),
+        ("finish my homework", None),
+    ],
+)
+def test_only_going_on_with_a_task_picks_one_up(said: str, expected: PickUp | None) -> None:
+    # Act
+    got = picks_up(said)
+
+    # Assert
+    assert got is expected
+
+
+def test_a_task_can_be_asked_to_go_on_in_front() -> None:
+    # Act
+    got = [wants_front(said) for said in ("finish the task here", "finish the task")]
+
+    # Assert
+    assert got == [True, False]
+
+
+@pytest.mark.parametrize(
+    ("said", "title"),
+    [
+        ("Groot, in the background, open Notes", "Open Notes"),
+        ("archive the newsletters in the background please.", "Archive the newsletters"),
+        ("So, in the background, open Notes", "Open Notes"),
+        ("Open Notes in the background and press New Note", "Open Notes and press New Note"),
+        ("Change the background to blue", "Change the background to blue"),
+    ],
+)
+def test_a_background_tasks_title_says_only_what_to_do(said: str, title: str) -> None:
+    # Act
+    got = without_background(said)
+
+    # Assert
+    assert got == title

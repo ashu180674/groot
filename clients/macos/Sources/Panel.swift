@@ -21,8 +21,9 @@ enum PanelMode {
     case review(Proposal)
     /// What became of a reviewed write, or why it couldn't be done.
     case result(title: String, text: String, failed: Bool)
-    /// A step on this Mac that needs a yes (Confirm.swift).
-    case confirm(String)
+    /// A step on this Mac that needs a yes (Confirm.swift); `spoken` when it
+    /// can also be said, which a task in the background doesn't listen for.
+    case confirm(String, spoken: Bool)
     /// A step that goes ahead at the deadline unless the user stops it (Confirm.swift).
     case countdown(String, until: Date)
     case todos
@@ -239,9 +240,15 @@ final class Panel: NSObject, NSWindowDelegate {
     }
 
     /// Shows a step to confirm; `answer` hears the click.
-    func confirm(_ what: String, answer: @escaping (Bool) -> Void) {
+    func confirm(_ what: String, spoken: Bool = true, answer: @escaping (Bool) -> Void) {
         model.confirm = answer
-        show(.confirm(what), focus: false)
+        show(.confirm(what, spoken: spoken), focus: false)
+    }
+
+    /// Whether the card asking about `what` for a task in the background is on screen.
+    func isConfirming(_ what: String) -> Bool {
+        guard window.isVisible, case .confirm(what, spoken: false) = model.mode else { return false }
+        return true
     }
 
     /// Shows a step that runs at `deadline` unless stopped; `answer` hears the click.

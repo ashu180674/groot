@@ -1,6 +1,6 @@
 """What something said means for the work in hand, decided in code, without a model.
 
-Two questions are answered here, both from the words alone:
+A few questions are answered here, all from the words alone:
 
 - **Is the speaker done?** `pause_scale` shortens the pause that ends a turn
   when what was said is plainly complete ("stop", "scroll down."), and
@@ -9,6 +9,9 @@ Two questions are answered here, both from the words alone:
 - **Is it meant for Groot?** `addressed` tells a new command ("open Slack")
   from talk around the user, for an armed conversation, where a new command
   said while a task runs replaces it.
+- **Where should it run?** `wants_background` hears "in the background",
+  `background_word` a stop, pause or resume meant for the task there, and
+  `picks_up` a request to go on with a task that was cut off.
 - **What does it do to a task that is running?** `classify` sorts an utterance
   into stopping, pausing, resuming, correcting, queueing after, ending the
   session, filler, or a plain request. Only the first few change a running
@@ -521,6 +524,142 @@ def looks_at_screen(text: str) -> bool:
     if words[0] in _GOES_TO and _SITES.intersection(words):
         return False
     return words[0] in COMMAND_VERBS
+
+
+_BEHIND = r"in\s+(?:the\s+)?background"
+# What a sentence may open with before it says anything, with any name after
+# "hey": Groot's own is often heard as another.
+_OPENING = (
+    rf"(?:hey[\s,]+\w+[\s,]+(?={_BEHIND}\b)"
+    r"|(?:okay|ok|hey|groot|please|so|and|now|then|well|alright)[\s,]+)"
+)
+_WAKE = re.compile(rf"^{_OPENING}+")
+_BEHIND_FIRST = re.compile(rf"^(?:do\s+(?:it|this|that)\s+)?{_BEHIND}\s+(?=\S)")
+# "Open Notes in the background and press New Note".
+_BEHIND_BETWEEN = re.compile(
+    rf"^(?P<first>.+?)\s+{_BEHIND}\s+(?:and\s+then|and|then)\s+(?P<next>.+)$"
+)
+_BEHIND_LAST = re.compile(rf"\s+{_BEHIND}(?:\s+please)?$")
+_IN_FRONT = re.compile(r"\s+(?:in\s+(?:the\s+)?(?:front|foreground)|here)(?:\s+please)?$")
+# What has a background of its own: "play music in the background", "find the
+# photo with the dog in the background".
+_HAS_BACKGROUND = frozenset(
+    {
+        "photo",
+        "photos",
+        "picture",
+        "pictures",
+        "image",
+        "images",
+        "video",
+        "videos",
+        "wallpaper",
+        "music",
+        "song",
+        "songs",
+        "playlist",
+        "radio",
+        "noise",
+        "color",
+        "colour",
+    }
+)
+_THE_TASK = (
+    r"(?:(?:the|my|that|your)\s+)?(?:(?:last|previous|unfinished|stopped|interrupted|earlier)\s+)?"
+    r"(?:background\s+)?(?:task|job|work)"
+)
+_BACKGROUND_WORDS = {
+    Intent.STOP: re.compile(r"^(?:stop|cancel|abort|end)\s+(?:(?:the|my|that)\s+)?background\b"),
+    Intent.PAUSE: re.compile(r"^(?:pause|hold)\s+(?:(?:the|my|that)\s+)?background\b"),
+    Intent.RESUME: re.compile(
+        r"^(?:resume|continue|unpause)\s+(?:(?:the|my|that)\s+)?background\b"
+    ),
+}
+_PICK_UP = re.compile(
+    rf"^(?:(?:can|could)\s+you\s+)?(?:(?:resume|continue|finish|pick\s+up|carry\s+on\s+with"
+    rf"|go\s+on\s+with|go\s+back\s+to)\s+{_THE_TASK}"
+    r"|(?:pick\s+up|continue|carry\s+on|resume|start)\s+(?:from\s+)?where\s+(?:you|we|i)"
+    r"\s+(?:left\s+off|stopped))(?:\s+(?:please|now))?$"
+)
+
+
+# How a question or a remark starts ("what is running in the background", "he
+# left the TV on in the background"), where a request starts with what to do.
+_TELLS = re.compile(
+    r"^(?:wh\w+|how|is|are|was|were|am|do|does|did|has|have|had|can|could|will|would|should"
+    r"|might|may|i|you|he|she|it|we|they|there|here|this|that|these|those|the|an?|my|your"
+    r"|his|her|its|our|their|some\w*|every\w*|no(?:body|thing)|and|but|or|so|because|if)\b"
+)
+
+
+def wants_background(text: str) -> bool:
+    """Whether the user asked for this to be done in the background, in so many
+    words. Never guessed: a task that stays behind other windows can do less."""
+    said = _WAKE.sub("", normal(text))
+    if _BEHIND_FIRST.match(said):
+        return True
+    if between := _BEHIND_BETWEEN.match(said):
+        first, following = between["first"], between["next"]
+        own = _HAS_BACKGROUND.intersection(first.split())
+        return not own and _commands(first) and _commands(following)
+    asked = _BEHIND_LAST.sub("", said)
+    if asked == said or _HAS_BACKGROUND.intersection(asked.split()):
+        return False
+    return _commands(asked) or _TELLS.match(asked) is None
+
+
+# The same words as the user said them, with their commas and capitals.
+_BEHIND_SAID = re.compile(
+    rf"^{_OPENING}*(?:do\s+(?:it|this|that)\s+)?{_BEHIND}[\s,:]+(?=\S)"
+    rf"|[\s,]+{_BEHIND}(?=[\s,]+(?:and|then)\b)"
+    rf"|[\s,]+{_BEHIND}(?:[\s,]+please)?[\s.!?]*$",
+    re.IGNORECASE,
+)
+
+
+def without_background(text: str) -> str:
+    """What is to be done, without saying where: a background task's title."""
+    asked = _BEHIND_SAID.sub("", text.strip())
+    return asked[:1].upper() + asked[1:]
+
+
+def wants_front(text: str) -> bool:
+    """Whether the user asked for a task to go on in front ("finish it here")."""
+    return _IN_FRONT.search(normal(text)) is not None
+
+
+def background_word(text: str) -> Intent | None:
+    """A stop, pause or resume that names the background task, or None."""
+    said = _WAKE.sub("", normal(text))
+    if len(said.split()) > STEER_WORDS:
+        return None
+    return next((i for i, words in _BACKGROUND_WORDS.items() if words.match(said)), None)
+
+
+class PickUp(StrEnum):
+    """How a request to go on with a cut-off task was put."""
+
+    # "continue": means one only when no conversation is open to continue.
+    BARE = "bare"
+    # "resume the last task", "pick up where you left off".
+    NAMED = "named"
+
+
+def picks_up(text: str) -> PickUp | None:
+    """Whether this asks to go on with a task that was cut off."""
+    said = _IN_FRONT.sub("", _BEHIND_LAST.sub("", _WAKE.sub("", normal(text))))
+    if _picks_up(said):
+        return PickUp.NAMED
+    # "Go ahead" and "go" answer a question, "keep going" repeats a scroll:
+    # they don't ask for an old task.
+    return PickUp.BARE if said in _GO_ON else None
+
+
+_GO_ON = frozenset({"continue", "resume", "carry on", "go on", "you can continue"})
+
+
+def _picks_up(said: str) -> bool:
+    return _PICK_UP.match(said) is not None
 
 
 def steers(intent: Intent) -> bool:

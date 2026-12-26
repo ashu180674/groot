@@ -44,6 +44,8 @@ Contents:
 | **Questions about your screen** | Hold ⌥⇧S instead of ⌥/, or tick "Include the … window" in the panel: the front window's text and a screenshot go with the question. Only when you ask. |
 | **Filling a field** | "Fill this with my free slots on Thursday" types the answer into the field you had focused. Never submitted. |
 | **Doing things on your Mac** | "Open Chrome, go to YouTube and play the new Veritasium video": Groot does it step by step while you watch, by voice or typed from the helper. Esc stops it at once. See [Controlling your Mac](control.md). |
+| **Working in the background** | "Archive the newsletters in Mail in the background": Groot reads a window behind the others and presses its buttons by name while you keep working, shows its latest step in the menu, and tells you when it's done. See [In the background](control.md#in-the-background). |
+| **Picking up a task** | "Continue the task" goes on with one that was stopped or cut off in the last day, from the steps it had done. See [Picking up a task](control.md#picking-up-a-task). |
 | **Spoken answers from the terminal** | `groot ask --speak "..."` prints the answer and also says it aloud. |
 | **Plain-language dates** | "Tomorrow", "Thursday", "since this morning" are worked out from the current date, time and your time zone, which are sent with every question. |
 | **Follow-up questions** | Ask again within 5 minutes of an answer and Groot carries on the same conversation, by voice, typed or from the terminal: "What's on Friday?" then "And the second one?" Start with "new question" (or "new topic") to start fresh; saying only that just clears the conversation. **New Conversation** in the helper's menu, `groot new-conversation` and `groot ask --new` do the same. Ordinary follow-ups start fresh after 10 questions. An armed session continues across sleep and wake until you disarm or request a fresh conversation. An unfinished answer or a service restart clears the transcript. `GROOT_CONVERSATION_MINUTES` sets the window; 0 turns follow-ups off. |
@@ -295,6 +297,7 @@ all selected channels. See [delivery and retries](always-on.md#1-choose-notifica
 | `history` | What Groot changed (`--days N`, default 7; `--json`). |
 | `todos` | Lists your open to-dos (`--json` for the helper). |
 | `tasks` | Queued, running and recent tasks with their corrections and progress notes, and saved context (`--json`). |
+| `background <id>` | Follows a task in the background as JSON lines, which is what lets it run; for the helper. `--stop` stops it. |
 | `todo-done <id>` | Marks a to-do done. |
 | `run-job <job>` | Runs `morning_briefing`, `mail_alerts`, `reminders`, `learn` or `purge` now. |
 | `stats` | Weekly usage (`--weeks N`). |
@@ -317,6 +320,8 @@ Local only, and every route except `/health` needs the bearer token from
 | `POST /actions/{id}/confirm` · `/reject` | Decide one. |
 | `GET /history?days=N` | What Groot changed in the last N days (default 7, up to `GROOT_RETENTION_DAYS`). |
 | `GET /tasks` | Queued, running and recent tasks, with notes and saved context. |
+| `GET /background/{id}` | Follow a task in the background, one JSON line per event; it runs while it is followed. |
+| `POST /background/{id}/stop` | Stop it. |
 | `GET /todos` | Open to-dos. |
 | `POST /todos/{id}/done` | Mark one done. |
 | `POST /jobs/{job}/run` | Run a scheduled job now. |
@@ -341,7 +346,7 @@ readable only by you.
 | `groot.db` | Usage log, pending proposals, history (kinds and ids only), alert records, briefing records. |
 | `reminders.db` | Your reminders. |
 | `todos.db` | Your to-dos. |
-| `tasks.db` | Tasks you asked for: title, status, your corrections, progress and context notes. Finished ones go after `GROOT_TASK_RETENTION_DAYS` (7). |
+| `tasks.db` | Tasks you asked for: title, status, your corrections, steps, progress and context notes, and for an unfinished one what you asked, redacted, for a day. Finished ones go after `GROOT_TASK_RETENTION_DAYS` (7). |
 | `workspace.db` | Notebook entries, revision history, full-text search and agent runs. |
 | `profile.md` | Your memory: what you wrote, then what Groot learned. |
 | `rulebook.toml` | Your mail rules. |
@@ -371,7 +376,7 @@ Mail-derived records, proposals and history entries are deleted after
 - **Talk around you**: words Groot judges weren't meant for it get no answer and are never put in the journal. They do reach the model that judges them, and the conversation trace.
 - **The screen only when you ask**: the front window is captured only when you press ⌥⇧S or tick the box, and the whole display only after each step of a task you asked for, never on its own. Password fields are skipped, and the capture file is deleted as soon as it is read.
 - **Fills never submit**: typed at the cursor, no key pressed, terminals and password fields refused.
-- **Steps on your Mac only while you watch**: only during a question you asked from the helper, Esc stops them for good, and the helper's own rules (not the model) refuse terminals, password managers, System Settings and password fields, and ask you before Send/Buy/Delete/Shut Down-style clicks and Return in messaging apps. A task's screenshots are other people's text: after one, to-dos are refused and memory takes only your own words, and they are never saved.
+- **Steps on your Mac only while you watch**, unless you say "in the background" (then only named presses in windows behind yours, asking about more buttons): only during a question you asked from the helper, Esc stops them for good, and the helper's own rules (not the model) refuse terminals, password managers, System Settings and password fields, and ask you before Send/Buy/Delete/Shut Down-style clicks and Return in messaging apps. A task's screenshots are other people's text: after one, to-dos are refused and memory takes only your own words, and they are never saved.
 - **Your voice stays on your Mac**: speech is recognized on the device.
 - **OCP locked down**: local only, Claude Code's own tools off, no cache, token kept out of process listings.
 - **Secrets never echoed**: errors from Telegram, Discord or Google never include tokens.
@@ -402,6 +407,7 @@ All in `.env` (see `.env.example`).
 | `GROOT_EFFORT` | `medium` | How hard the model thinks. |
 | `GROOT_MAX_TOOL_ROUNDS` | `8` | Tool-call rounds per question. |
 | `GROOT_CONTROL_MAX_STEPS` | `40` | Rounds a task on your Mac may take once its first step has run. |
+| `GROOT_BACKGROUND_MAX_STEPS` | `100` | Rounds a task in the background may take. |
 | `GROOT_VOICE_EARLY_TRANSCRIPTION` | `true` | Whisper and MLX recognizers start during the pause at the end of a question, so it is recognized sooner. |
 | `GROOT_INSTANT_COMMANDS` | `true` | Scrolling, tab switching, going back, moving a window to another display, and clicking or typing something you name run at once, without the model. |
 | `GROOT_CONVERSATION_MINUTES` | `5` | How long after an answer a question follows up on it; 0 turns follow-ups off. |

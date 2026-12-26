@@ -102,6 +102,9 @@ final class Controller {
         if !inSession { Elements.restore() }
     }
 
+    /// Whether no question is being answered in front.
+    var isIdle: Bool { state == .idle }
+
     /// Whether a confirmation is waiting for the user's answer.
     var isAsking: Bool { confirmation != nil }
 
@@ -178,7 +181,7 @@ final class Controller {
         return ["ok": true, "note": note, "screen": try await screenshot()]
     }
 
-    private static func ms(_ duration: Duration) -> Int {
+    static func ms(_ duration: Duration) -> Int {
         let (seconds, attoseconds) = duration.components
         return max(0, Int(seconds) * 1000 + Int(attoseconds / 1_000_000_000_000_000))
     }
@@ -223,7 +226,7 @@ final class Controller {
             pointer.hide()
             return HeldInputs.releasedNote(releaseHeld())
         case "windows":
-            return windowList()
+            return Self.windowList()
         case "focus_window":
             return try await focusWindow(app: try Self.string(command, "app"), title: Self.optionalString(command, "title"))
         case "focus":
@@ -561,7 +564,7 @@ final class Controller {
     }
 
     /// At most `limit` characters on one line, with line breaks shown as ⏎.
-    static func clip(_ text: String, _ limit: Int, fromEnd: Bool = false) -> String {
+    nonisolated static func clip(_ text: String, _ limit: Int, fromEnd: Bool = false) -> String {
         let line = text.replacingOccurrences(of: "\r\n", with: "⏎").replacingOccurrences(of: "\n", with: "⏎")
             .replacingOccurrences(of: "\r", with: "⏎")
         guard line.count > limit else { return line }
@@ -702,7 +705,7 @@ final class Controller {
 
     /// Every app window on every display and desktop, numbered, so the model
     /// can find one that isn't in front and bring it back with focus_window.
-    private func windowList() -> String {
+    static func windowList() -> String {
         let listing = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID)
             as? [[String: Any]] ?? []
         let displays = Display.all()
@@ -729,7 +732,7 @@ final class Controller {
             let place = onScreen ? "\(display), this desktop" : "\(display), another desktop or minimized"
             let name = app.localizedName ?? "An app"
             lines.append(
-                "\(lines.count + 1). \(name)" + (title.isEmpty ? "" : " — “\(Self.clip(title, 80))”") + " — \(place)")
+                "\(lines.count + 1). \(name)" + (title.isEmpty ? "" : " — “\(clip(title, 80))”") + " — \(place)")
         }
         let others = NSWorkspace.shared.runningApplications.filter {
             $0.activationPolicy == .regular && !listed.contains($0.processIdentifier) && Self.controllable($0) != nil
@@ -743,13 +746,7 @@ final class Controller {
     /// Brings an app's window to the front, wherever it is: unminimized,
     /// raised, and its desktop switched to. It becomes the task's app.
     private func focusWindow(app name: String, title: String?) async throws -> String {
-        let wanted = name.lowercased().trimmingCharacters(in: .whitespaces)
-        let running = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
-        guard
-            let app = running.first(where: { $0.localizedName?.lowercased() == wanted })
-                ?? running.first(where: { $0.localizedName?.lowercased().contains(wanted) == true })
-        else { throw HelperError("\(name) isn't running. Open it with open_app.") }
-        if case .refuse(let reason) = ControlRules.app(app.bundleIdentifier ?? "") { throw HelperError(reason) }
+        let app = try Apps.running(name)
         let appName = app.localizedName ?? name
         let pid = app.processIdentifier
         let titled = { (window: AXUIElement) in
@@ -997,20 +994,7 @@ final class Controller {
     }
 
     private func openURL(_ address: String, in appName: String?) async throws -> String {
-        guard let url = URL(string: address), ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {
-            throw HelperError("Groot opens only http and https addresses.")
-        }
-        let browser: URL
-        if let appName, !appName.trimmingCharacters(in: .whitespaces).isEmpty {
-            browser = try Apps.find(appName)
-        } else if let handler = NSWorkspace.shared.urlForApplication(toOpen: url) {
-            browser = handler
-        } else {
-            throw HelperError("No browser would open that address.")
-        }
-        if case .refuse(let reason) = ControlRules.app(Bundle(url: browser)?.bundleIdentifier ?? "") {
-            throw HelperError(reason)
-        }
+        let (url, browser) = try Apps.browser(for: address, named: appName)
         let watch = try await watching(everyDisplay: true)
         let app = try await NSWorkspace.shared.open(
             [url], withApplicationAt: browser, configuration: NSWorkspace.OpenConfiguration())
@@ -1449,12 +1433,12 @@ final class Controller {
         (Int(try number(command, "x")), Int(try number(command, "y")))
     }
 
-    private static func string(_ command: JSON, _ key: String) throws -> String {
+    static func string(_ command: JSON, _ key: String) throws -> String {
         guard let value = command[key] as? String, !value.isEmpty else { throw HelperError("“\(key)” is missing.") }
         return value
     }
 
-    private static func optionalString(_ command: JSON, _ key: String) -> String? {
+    static func optionalString(_ command: JSON, _ key: String) -> String? {
         guard let value = command[key] as? String, !value.trimmingCharacters(in: .whitespaces).isEmpty else {
             return nil
         }
@@ -1588,8 +1572,8 @@ private struct Target {
     }
 }
 
-/// Finding an installed app by the name the user would say.
-private enum Apps {
+/// Finding an app by the name the user would say.
+enum Apps {
     private static let folders = [
         "/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities",
         NSHomeDirectory() + "/Applications",
@@ -1614,6 +1598,33 @@ private enum Apps {
             throw HelperError(reason)
         }
         return url
+    }
+
+    /// The running app called `name` (or whose name contains it), unless it is off limits.
+    @MainActor static func running(_ name: String) throws -> NSRunningApplication {
+        let wanted = name.lowercased().trimmingCharacters(in: .whitespaces)
+        let running = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
+        guard
+            let app = running.first(where: { $0.localizedName?.lowercased() == wanted })
+                ?? running.first(where: { $0.localizedName?.lowercased().contains(wanted) == true })
+        else { throw HelperError("\(name) isn't running. Open it with open_app.") }
+        if case .refuse(let reason) = ControlRules.app(app.bundleIdentifier ?? "") { throw HelperError(reason) }
+        return app
+    }
+
+    /// The app that opens `address`: the one asked for, or the user's browser.
+    @MainActor static func browser(for address: String, named name: String?) throws -> (url: URL, browser: URL) {
+        guard let url = URL(string: address), ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {
+            throw HelperError("Groot opens only http and https addresses.")
+        }
+        if let name, !name.trimmingCharacters(in: .whitespaces).isEmpty { return (url, try find(name)) }
+        guard let browser = NSWorkspace.shared.urlForApplication(toOpen: url) else {
+            throw HelperError("No browser would open that address.")
+        }
+        if case .refuse(let reason) = ControlRules.app(Bundle(url: browser)?.bundleIdentifier ?? "") {
+            throw HelperError(reason)
+        }
+        return (url, browser)
     }
 }
 

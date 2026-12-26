@@ -34,6 +34,8 @@ if TYPE_CHECKING:
 
 RULEBOOK_EXAMPLE = REPO_ROOT / "config" / "rulebook.example.toml"
 JOBS = get_args(JobName)
+# How long a stopping service waits for its open connections.
+SHUTDOWN_SECONDS = 5
 # The helper's Logs window reads these lines back; keep the timestamp first.
 LOG_FORMAT = "%(asctime)s.%(msecs)03d %(levelname)s %(name)s: %(message)s"
 LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
@@ -77,7 +79,15 @@ def cmd_serve(settings: Settings, _: argparse.Namespace) -> None:
 
     log_to_stderr()
     # No log config of uvicorn's own: its lines go through the format above.
-    uvicorn.run(create_app(settings), host=settings.host, port=settings.port, log_config=None)
+    # A task in the background is followed over a connection that stays open: it
+    # is cut off soon after a stop, not waited for.
+    uvicorn.run(
+        create_app(settings),
+        host=settings.host,
+        port=settings.port,
+        log_config=None,
+        timeout_graceful_shutdown=SHUTDOWN_SECONDS,
+    )
 
 
 def cmd_google_login(settings: Settings, _: argparse.Namespace) -> None:
@@ -329,11 +339,24 @@ def cmd_tasks(settings: Settings, args: argparse.Namespace) -> None:
     if not board["tasks"]:
         print("No tasks yet.")
     for task in board["tasks"]:
-        print(f"[{task['id']}] {task['status']:<8} {task['title']}  ({task['updated']})")
+        where = ", in the background" if task["background"] else ""
+        print(f"[{task['id']}] {task['status']:<8} {task['title']}  ({task['updated']}{where})")
+        if task.get("steps"):
+            print(f"    {task['steps']} steps, the latest: {task['latest_step']}")
         for note in task["notes"]:
             print(f"    {note['kind']}: {note['text']}")
     for context in board["context"]:
         print(f"context [{context['id']}] {context['text']}")
+
+
+def cmd_background(settings: Settings, args: argparse.Namespace) -> None:
+    """For the helper: follow a task in the background, doing its steps
+    meanwhile, or stop it."""
+    if args.stop:
+        client.request(settings, "POST", f"/background/{args.run_id}/stop")
+        return
+    for line in client.follow_background(settings, args.run_id):
+        print(json.dumps(line), flush=True)
 
 
 def cmd_todo_done(settings: Settings, args: argparse.Namespace) -> None:
@@ -836,6 +859,11 @@ def _parser() -> argparse.ArgumentParser:
     todos.add_argument("--json", action="store_true", help="machine-readable, for the helper")
     tasks = sub.add_parser("tasks", help="queued, running and recent tasks, with notes")
     tasks.add_argument("--json", action="store_true", help="machine-readable, for the helper")
+    background = sub.add_parser(
+        "background", help="follow a task in the background, as JSON lines (the helper)"
+    )
+    background.add_argument("run_id")
+    background.add_argument("--stop", action="store_true", help="stop it instead")
     todo_done = sub.add_parser("todo-done", help="mark a to-do done")
     todo_done.add_argument("todo_id")
     memory = sub.add_parser("memory", help="what Groot has learned about you")
@@ -937,6 +965,7 @@ COMMANDS: dict[str, Callable[[Settings, argparse.Namespace], None]] = {
     "reject": cmd_reject,
     "todos": cmd_todos,
     "tasks": cmd_tasks,
+    "background": cmd_background,
     "todo-done": cmd_todo_done,
     "memory": cmd_memory,
     "run-job": cmd_run_job,

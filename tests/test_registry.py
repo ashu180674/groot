@@ -35,6 +35,7 @@ def test_shipped_registry_loads() -> None:
         "workspace",
         "desk",
         "computer",
+        "background",
     }
     rules, memory, reminders = specs["rules"], specs["memory"], specs["reminders"]
     # Google is reached only by the rules server, with the Google sign-in.

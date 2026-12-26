@@ -23,8 +23,11 @@ enum Groot {
 
     /// Runs `groot <args>` off the main thread. `started` gets the process so it
     /// can be interrupted by Esc. Sensitive input stays out of process arguments.
+    /// With `line`, each line of output goes there as it is printed, on the main
+    /// thread, and all of them before this returns.
     static func run(
-        _ args: [String], input: String? = nil, started: ((Process) -> Void)? = nil
+        _ args: [String], input: String? = nil, started: ((Process) -> Void)? = nil,
+        line: ((Data) -> Void)? = nil
     ) async -> Output {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
@@ -50,6 +53,7 @@ enum Groot {
                     try? pipe.fileHandleForWriting.close()
                 }
                 if let started { DispatchQueue.main.async { started(process) } }
+                if let line { lines(of: out.fileHandleForReading) { data in DispatchQueue.main.async { line(data) } } }
                 let stdout = out.fileHandleForReading.readDataToEndOfFile()
                 let stderr = err.fileHandleForReading.readDataToEndOfFile()
                 process.waitUntilExit()
@@ -64,6 +68,18 @@ enum Groot {
                         stdout: String(decoding: stdout, as: UTF8.self),
                         stderr: String(decoding: stderr, as: UTF8.self)))
             }
+        }
+    }
+}
+
+/// Hands over each line of `pipe` until it closes.
+private func lines(of pipe: FileHandle, _ handle: (Data) -> Void) {
+    var buffer = Data()
+    while case let chunk = pipe.availableData, !chunk.isEmpty {
+        buffer.append(chunk)
+        while let end = buffer.firstIndex(of: 10) {
+            handle(Data(buffer[..<end]))
+            buffer.removeSubrange(...end)
         }
     }
 }
@@ -105,14 +121,21 @@ struct Reply: Decodable {
         let text: String
     }
 
+    /// A task that goes on in the background, for the helper to follow.
+    struct BackgroundTask: Decodable {
+        let id: String
+        let title: String
+    }
+
     let answer: String
     let proposals: [Proposal]
     let clientActions: [ClientAction]
     /// False when a task on this Mac plainly worked: shown, not read aloud.
     let speak: Bool
+    let background: BackgroundTask?
 
     enum CodingKeys: String, CodingKey {
-        case answer, proposals, speak
+        case answer, proposals, speak, background
         case clientActions = "client_actions"
     }
 
@@ -122,9 +145,20 @@ struct Reply: Decodable {
         proposals = try values.decode([Proposal].self, forKey: .proposals)
         clientActions = try values.decode([ClientAction].self, forKey: .clientActions)
         speak = try values.decodeIfPresent(Bool.self, forKey: .speak) ?? true
+        background = try values.decodeIfPresent(BackgroundTask.self, forKey: .background)
     }
 
     var fill: String? { clientActions.first { $0.kind == "fill" }?.text }
+}
+
+/// One line of `groot background <id>`: what happens to a task in the
+/// background, until its result or an error.
+struct BackgroundLine: Decodable {
+    let started: Bool?
+    let step: String?
+    let paused: Bool?
+    let result: Reply?
+    let error: String?
 }
 
 struct Proposal: Decodable {

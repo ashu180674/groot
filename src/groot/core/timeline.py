@@ -34,6 +34,9 @@ _OUTCOME_WORDS = {
     "queued": "queued after the task in progress",
     "ignored": "ignored",
     "overheard": "not meant for Groot",
+    "background": "started in the background",
+    "interrupted": "cut off before it was finished",
+    "unfinished": "left something that needs the front",
     "executed": "done",
 }
 
@@ -185,7 +188,12 @@ def describe(request: dict[str, Any], tz: ZoneInfo, now: datetime) -> dict[str, 
 def _summary(
     request: dict[str, Any], steps: list[dict[str, Any]], running: bool, waiting: list[Any]
 ) -> str:
-    who = {"question": "question", "steer": "word to a running task", "job": "timer job"}
+    who = {
+        "question": "question",
+        "steer": "word to a running task",
+        "job": "timer job",
+        "background": "task in the background",
+    }
     what = f"{request['client'].capitalize()} {who.get(request['kind'], request['kind'])}"
     if request["kind"] == "job":
         what = f"Timer job {request['text'].replace('_', ' ')}"

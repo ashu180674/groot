@@ -62,6 +62,8 @@ class HelperReply:
     screen: Screenshot | None = None
     # Where the helper's time went, in ms: "act", "settle", "capture".
     timings: dict[str, int] = field(default_factory=dict)
+    # What a window holds, for a background step: it is read, never pictured.
+    window: str = ""
 
 
 class Helper(Protocol):
@@ -71,8 +73,15 @@ class Helper(Protocol):
 
 
 class HttpHelper:
-    def __init__(self, link_path: Path, *, transport: httpx2.AsyncBaseTransport | None = None):
+    def __init__(
+        self,
+        link_path: Path,
+        *,
+        transport: httpx2.AsyncBaseTransport | None = None,
+        timeout: float = TIMEOUT_SECONDS,
+    ):
         self._link_path = link_path
+        self._timeout = timeout
         self._transport = transport
         # One client for the server's life: building one per step costs more
         # than the step's own trip over loopback.
@@ -80,7 +89,7 @@ class HttpHelper:
 
     def _client(self) -> httpx2.AsyncClient:
         if self._http is None:
-            self._http = httpx2.AsyncClient(timeout=TIMEOUT_SECONDS, transport=self._transport)
+            self._http = httpx2.AsyncClient(timeout=self._timeout, transport=self._transport)
         return self._http
 
     async def send(self, command: dict[str, Any]) -> HelperReply:
@@ -109,7 +118,9 @@ def parse_reply(body: dict[str, Any]) -> HelperReply:
     timings = _timings(body.get("timing"))
     screen = body.get("screen")
     if not isinstance(screen, dict):
-        return HelperReply(note=str(body.get("note", "")), timings=timings)
+        return HelperReply(
+            note=str(body.get("note", "")), window=str(body.get("window", "")), timings=timings
+        )
     return HelperReply(
         note=str(body.get("note", "")),
         screen=Screenshot(

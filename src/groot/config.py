@@ -163,6 +163,11 @@ class Settings(BaseSettings):
     control_max_steps: int = setting(
         40, group="Model", help="Steps a task on the Mac may take.", ge=1
     )
+    # Nobody waits for a task in the background, and one that runs out of steps
+    # can be picked up again ("continue the task").
+    background_max_steps: int = setting(
+        100, group="Model", help="Steps a task in the background may take.", ge=1
+    )
     # "Scroll down", "next tab", "go back": done at once, without the model.
     instant_commands: bool = setting(
         True,

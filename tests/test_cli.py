@@ -3,9 +3,11 @@ import json
 from pathlib import Path
 from typing import Any
 
+import httpx2
 import pytest
 
-from groot.cli import cmd_client_settings
+from groot.api.auth import create_token
+from groot.cli import cmd_background, cmd_client_settings
 from groot.config import Settings
 
 
@@ -62,3 +64,20 @@ def test_nothing_to_start_for_a_remote_service_or_another_provider(
     assert data["start_service"] is False
     assert data["ocp_health_url"] is None
     assert data["service_health_url"] == "https://groot-box.example.ts.net/health"
+
+
+def test_a_followed_task_is_printed_as_lines_the_helper_reads(
+    capsys: pytest.CaptureFixture[str], settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    sent = b'{"started": true}\n\n{"step": "Pressed \\u201cNext\\u201d"}\n'
+    transport = httpx2.MockTransport(lambda request: httpx2.Response(200, content=sent))
+    monkeypatch.setattr(httpx2, "stream", httpx2.Client(transport=transport).stream)
+    create_token(settings.api_token_path)
+
+    # Act
+    cmd_background(settings, argparse.Namespace(run_id="t1", stop=False))
+
+    # Assert
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert lines == [{"started": True}, {"step": "Pressed “Next”"}]

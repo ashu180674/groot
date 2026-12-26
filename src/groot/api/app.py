@@ -61,6 +61,9 @@ def create_app(settings: Settings, services_factory: ServicesFactory = open_serv
         app.state.api_token = read_token(settings.api_token_path)
         async with services_factory(settings) as services:
             app.state.services = services
+            with contextlib.suppress(GrootError):
+                # Whatever the last service was doing was cut off with it.
+                await services.tasks.interrupt_open()
             timer: asyncio.Task[None] | None = None
             if settings.scheduler_enabled:
                 scheduler = Scheduler(
@@ -74,6 +77,7 @@ def create_app(settings: Settings, services_factory: ServicesFactory = open_serv
                     timer.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
                         await timer
+                await services.handler.close()
 
     app = FastAPI(title="groot", lifespan=lifespan, docs_url=None, redoc_url=None)
     protected = [Depends(require_token)]
@@ -173,6 +177,34 @@ def create_app(settings: Settings, services_factory: ServicesFactory = open_serv
     async def list_tasks(svc: Svc) -> dict[str, Any]:
         """Queued, running and recent tasks with their notes, and saved context."""
         return await svc.tasks.listing()
+
+    @app.get("/background/{run_id}", dependencies=protected)
+    async def follow_background(run_id: str, svc: Svc) -> StreamingResponse:
+        """Follow a task in the background until it ends, for the helper, which
+        does its steps meanwhile: one JSON line when it starts (`{"started":
+        true}`), for each step (`{"step": ...}`) and pause (`{"paused": ...}`),
+        then the result or what went wrong, as in /events/stream. An empty line
+        only says that it is still there. The task starts when it is followed,
+        and is cut off when the follower leaves."""
+        lines = svc.handler.follow(run_id)
+        if lines is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "no such task in the background")
+
+        async def body() -> AsyncIterator[str]:
+            async for line in lines:
+                yield ("" if line is None else json.dumps(line)) + "\n"
+
+        return StreamingResponse(body(), media_type="application/x-ndjson")
+
+    @app.post(
+        "/background/{run_id}/stop",
+        dependencies=protected,
+        status_code=status.HTTP_204_NO_CONTENT,
+    )
+    async def stop_background(run_id: str, svc: Svc) -> Response:
+        if not svc.handler.stop_background(run_id):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "no such task in the background")
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
 
     @app.get("/todos", dependencies=protected)
     async def list_todos(svc: Svc) -> list[dict[str, Any]]:

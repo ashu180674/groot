@@ -79,16 +79,24 @@ learning job (`core/jobs/learn.py`) saves facts too: it is a model session with 
 is given only what the user said, never an answer or a tool's result. `local_input` is
 only text the client types into the field the user had focused: it never
 submits or presses a key, and is offered only when the event says `can_fill`.
-`local_control` is only a step on the user's Mac (click, drag, type, key, scroll,
-hold and release, zoom, focus a window, draw on the overlay, open an app or a
-web address) that the helper does while the user watches a
-task they asked for, offered only when the event says `can_control`. The
-helper is its guard, in Swift (`ControlRules`): it acts only while answering a
-question it sent, stops for good at Esc, refuses terminals, password managers
-and password fields, and asks the user before a Send/Buy/Delete/Shut Down-style
-click or a Return that sends a message. Anything that reaches another system or
-other people is at least `reversible_write`. Such a tool becomes a `PendingAction`, shown in full, and
-runs only through `core/actions.py` after the user confirms it, exactly as
+`local_control` is only a step on the user's Mac (click, drag, type, key,
+scroll, hold and release, zoom, focus a window, draw on the overlay, open an app
+or a web address) that the helper does while the user watches a task they asked
+for, offered only when the event says `can_control`. The helper is its guard, in
+Swift (`ControlRules`): it acts only while answering a question it sent, stops
+for good at Esc, refuses terminals, password managers and password fields, and
+asks the user before a Send/Buy/Delete/Shut Down-style click or a Return that
+sends a message. The one exception to "while the user watches" is a task they asked for
+"in the background" (`servers/background`, `ControlBackground.swift`): it may
+only read a window's text and press a control by its name, never type, scroll,
+or move the pointer, and bring a window forward only for the moment a browser or
+Electron app needs to show its page, while the user isn't typing; the helper takes its steps
+only while it follows that task, asks about more kinds of button, and stops when
+the user stops it (menu or "stop the background task"; Esc belongs to the
+question in front). Such a run is offered `background` instead of `computer` and
+`desk`, never both. Anything that reaches another system or other people is at
+least `reversible_write`. Such a tool becomes a `PendingAction`, shown in full,
+and runs only through `core/actions.py` after the user confirms it, exactly as
 stored.
 
 ### Workspace And Delegation
@@ -139,14 +147,17 @@ patches. Never execute agent output or let the model select a shell command.
 - Nothing read from mail, calendar or the screen is ever written to `profile.md`
   or the to-do list: the memory and to-dos servers are `clean_run_only`, and the
   loop's one exception checks the fact against the user's own words.
-- The screen is read only by the helper: when the user presses the screen
-  hotkey (or ticks the box), at the start of a task the user asked for on their
-  Mac that is about what is on the screen (`looks_at_screen`, never a request
-  for Groot's own records), or after each step of such a task. Getting the model
-  ready while the user is still speaking (`EventHandler.prepare`) sends neither
-  the screen nor anything they said. A run carrying
-  it starts tainted; a step taints it. Screenshots
-  never show Groot's own windows or an off-limits app, and are never stored.
+- The screen is read only by the helper: when the user presses the screen hotkey
+  (or ticks the box), at the start of a task the user asked for on their Mac
+  that is about what is on the screen (`looks_at_screen`, never a request for
+  Groot's own records), or after each step of such a task. A task in the
+  background reads the text of the windows it works in, never a picture. Getting
+  the model ready while the user is still speaking (`EventHandler.prepare`)
+  sends neither the screen nor anything they said. A run carrying it starts
+  tainted; a step taints it. Screenshots never show Groot's own windows or an
+  off-limits app, and are never stored.
+- An unfinished task's request is kept in `tasks.db`, redacted and owner-only, so
+  it can be picked up again; it is cleared when the task ends or after a day.
 - Mail-derived rows are deleted after `retention_days` (`core/jobs/purge.py`).
 
 ### Reuse Before Creating, No Patch Fixes
