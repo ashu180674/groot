@@ -1,7 +1,8 @@
 """A reply sent to a voice client a sentence at a time while the model writes it.
 
 The voice client starts speaking the first sentence instead of waiting for the
-whole reply. The quiet mark is never sent. A reply the model marks quiet after
+whole reply. A mark is never sent. A reply marked silent, because the user asked
+not to hear it, is only shown. A reply the model marks quiet after
 a step on the Mac may stay unspoken, so it is held back and the client decides
 with the whole reply in hand, as before; anywhere else the mark can't keep a
 reply quiet, so it streams like any other. A reply with another request queued
@@ -13,13 +14,21 @@ again from the start by the adapter: what was said of it is not said twice.
 import re
 from collections.abc import Callable
 
-from groot.agent.prompt import NOT_FOR_ME, QUIET_MARK
+from groot.agent.prompt import EXPAND, NOT_FOR_ME, QUIET_MARK, SILENT_MARK
 
 # Receives one sentence (or line) of the reply, in order.
 Say = Callable[[str], None]
 
-# The mark and what the model puts after it ("[quiet]: Opened.").
-QUIET = re.compile(re.escape(QUIET_MARK) + r"[\s:;,.\-\u2013\u2014]*", re.IGNORECASE)
+
+def _marked(*marks: str) -> re.Pattern[str]:
+    """The marks and what the model puts after them ("[quiet]: Opened.")."""
+    either = "|".join(re.escape(mark) for mark in marks)
+    return re.compile(rf"(?:{either})[\s:;,.\-\u2013\u2014]*", re.IGNORECASE)
+
+
+QUIET = _marked(QUIET_MARK)
+SILENT = _marked(SILENT_MARK)
+MARKS = _marked(QUIET_MARK, SILENT_MARK)
 
 # A sentence ends at . ! ? followed by space, or at a line break. Only once the
 # space has come is it certain: "3.5" and "e.g." without one stay together.
@@ -88,7 +97,7 @@ class SpokenReply:
         nothing was said, or the words are others, so all of it must be."""
         if not self._said:
             return False
-        sentences = _sentences(QUIET.sub("", text))
+        sentences = _sentences(MARKS.sub("", text))
         if self._said[0] not in sentences:
             return False
         rest = sentences[sentences.index(self._said[0]) :]
@@ -104,8 +113,9 @@ class SpokenReply:
     def _send(self, text: str) -> None:
         if not self._said:
             text = text.lstrip()
-            mark = QUIET.match(text)
-            if self._held() or (mark and self._may_stay_quiet):
+            mark = MARKS.match(text)
+            unheard = SILENT.match(text) or (mark and self._may_stay_quiet)
+            if text.strip() == EXPAND or self._held() or unheard:
                 self._quiet = True
                 return
             if mark:

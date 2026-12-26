@@ -22,6 +22,11 @@ class TranscriptStream(ABC):
         """The words so far, for engines that report them as they come."""
         return ""
 
+    def so_far(self) -> str:
+        """All that was said up to now, when that is known already: for deciding
+        whether the speaker is done. Empty while it isn't."""
+        return self.partial()
+
     @abstractmethod
     def finish(self) -> str:
         """Everything said, once the audio has ended."""

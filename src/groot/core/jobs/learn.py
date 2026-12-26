@@ -21,7 +21,7 @@ from typing import Any
 
 from groot.agent.prompt import LEARN_INSTRUCTIONS
 from groot.core.jobs.base import JobResult
-from groot.core.memories import FORGET_TOOL, REMEMBER_TOOL, Memories
+from groot.core.memories import FORGET_TOOL, LEARN_TOOL, REMEMBER_TOOL, Memories
 from groot.domain.intent import tells_something
 from groot.domain.permissions import PermissionLevel
 from groot.domain.redact import redact_text
@@ -99,7 +99,9 @@ class LearnJob:
         result = await self._provider.complete_structured(
             system=LEARN_INSTRUCTIONS, prompt=self._prompt(telling, known), schema=_SCHEMA
         )
-        changed = await self._apply(result.data, known, now)
+        # A fact from remarks the user all asked to have remembered was asked for.
+        tool = REMEMBER_TOOL if all(e.remember for e in telling) else LEARN_TOOL
+        changed = await self._apply(result.data, known, now, tool)
         self._journal.mark_learned(telling)
         return JobResult(
             f"Learned from {len(telling)} remark(s): {changed} change(s) to memory.",
@@ -118,7 +120,9 @@ class LearnJob:
             ensure_ascii=False,
         )
 
-    async def _apply(self, data: dict[str, Any], known: dict[str, str], now: datetime) -> int:
+    async def _apply(
+        self, data: dict[str, Any], known: dict[str, str], now: datetime, tool: str
+    ) -> int:
         """Makes the changes that hold up; returns how many did."""
         changed = 0
         if sum(map(len, known.values())) > LEARNED_CHARS * NEARLY_FULL:
@@ -126,25 +130,26 @@ class LearnJob:
                 changed += await self._forget(id, known, now)
         for change in data["replace"]:
             # Saved first, so a fact is never lost to one that can't be saved.
-            if change["id"] in known and await self._remember(change["fact"], known, now):
+            if change["id"] in known and await self._save(change["fact"], known, now, tool):
                 changed += await self._forget(change["id"], known, now)
         for fact in data["add"]:
-            changed += await self._remember(fact, known, now)
+            changed += await self._save(fact, known, now, tool)
         return changed
 
-    async def _remember(self, fact: str, known: dict[str, str], now: datetime) -> bool:
+    async def _save(self, fact: str, known: dict[str, str], now: datetime, tool: str) -> bool:
         if redact_text(fact) != fact:
             return False
         if sum(map(len, known.values())) + len(fact) > LEARNED_CHARS:
             return False
         try:
-            saved = await self._memories.remember(fact)
+            save = self._memories.remember if tool == REMEMBER_TOOL else self._memories.learn
+            saved = await save(fact)
         except ToolError:
             return False
         if "noted" not in saved:
             return False
         known[saved["id"]] = saved["noted"]
-        self._record(REMEMBER_TOOL, saved["id"], now)
+        self._record(tool, saved["id"], now)
         return True
 
     async def _forget(self, id: str, known: dict[str, str], now: datetime) -> bool:

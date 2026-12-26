@@ -65,12 +65,37 @@ When a confirmation card is up, the microphone answers the card only.
 
 From a terminal, `groot ask --steer "stop"` does the same.
 
+## Work in the background
+
+Groot can do several things at once, and you can go on talking to it meanwhile.
+A question leaves for the background:
+
+- **at once** when Groot makes a tool for it, or when you say "in the background";
+- **after 10 seconds** without an answer (`GROOT_BACKGROUND_AFTER_SECONDS`);
+- **when you ask something else** before it is answered.
+
+Groot says that it goes on, and is free for the next question. Once it is done, the
+answer shows beside your cursor, and is said aloud if you had asked aloud, when
+nobody is talking. A change that needs your yes comes as a card, as always.
+
+- **Say "stop"** when nothing else is running and it stops what goes on in the
+  background. With several, say which ("stop the report"), or press **Stop** in
+  the Tasks window (`groot tasks stop <id>`).
+- **Add to it**: "for the report, leave out March" is passed on in your words.
+- **Your Mac stays yours.** This work never clicks, types or fills:
+  if it needs to, it tells you what is left. (Asked for "in the background" from the
+  start, a task on your Mac can press buttons [behind your windows](#in-the-background).) A task that has already acted on your
+  Mac stays in front, and ends when you ask for something else.
+- Up to three go on at once; one more keeps you waiting as before.
+- If Groot restarts meanwhile, it tells you what was cut off.
+
 ## Tasks
 
 Every request is a task on Groot's task board: queued, running, paused, done,
-stopped, interrupted or failed, with its title, the steps it took, the corrections you made and any progress
-notes. Tasks on the Mac run one at a time (there is one pointer): a typed
-request that arrives while another runs waits its turn. The model can give a
+stopped, interrupted or failed, with its title, the steps it took, the corrections
+you made and any progress notes. Tasks on the Mac run one at a time (there is one
+pointer); anything else can go on [in the background](#work-in-the-background), and
+so can what needs [no pointer](#in-the-background). The model can give a
 task a better title, leave progress notes on a long one so it can be picked
 up again, and keep context notes for later tasks ("the budget is the Q3
 tab"). See them with `groot tasks`. They live in `tasks.db`, only on your
@@ -87,8 +112,9 @@ keep working in front:
 
 Groot answers at once ("Working on it in the background.") and shows the result
 beside your cursor when it's done. Your pointer, your keyboard and the app you
-are in stay yours. You can ask Groot other things meanwhile. One background task
-runs at a time; the next waits for it.
+are in stay yours. You can ask Groot other things meanwhile. One such task
+runs at a time; the next waits for it. Research, your notebook, to-dos and reminders
+need no window: those go on [as other work does](#work-in-the-background).
 
 **Following it.** The menu bar icon shows "…" while something runs. Its menu
 lists each background task with its latest step and a **Stop** item, and hovering
@@ -155,7 +181,7 @@ model can:
   or scroll there. Screenshots follow the task's app again once a step picks one.
 - **Move the task's window to another display** (`move_window`), by number or
   to the next one. The window is centred there and shrunk to fit. A full-screen
-  window can't be moved.
+  window can't be moved until it leaves full screen (⌃⌘F).
 
 So "move Chrome to my other monitor" or "on my second screen, click Reply" work
 as tasks. If a display is unplugged or changes resolution after a screenshot,
@@ -186,6 +212,11 @@ display, then looks again every few hundredths of a second:
 | --- | --- | --- | --- |
 | click, key, typing, scroll, drag, moving a window | the screen changed, then held still for 0.2 s | 0.8 s | 1.5 s |
 | opening an app or a web address | the screen changed, then held still for 0.5 s | 3 s | 4 s |
+
+When the model says a click, a key, a scroll, a drag, a moved window or an
+opened address is the task's last step, it is over as soon as the screen has
+changed: nobody looks at what comes after. Instant commands end the same way. A
+step that changes nothing still gets the full time.
 
 Bringing an app forward, raising a window, clicking into a field and asking
 a web page for its controls also wait only until they are ready, not a fixed
@@ -298,15 +329,34 @@ box: the steps go to the helper over loopback only.
   the model out of it. The model is also told to ask before anything that
   sends, buys, books, deletes or shares, which covers web apps the rule can't
   recognise.
-- **Answer by click or by voice.** Once Groot has finished asking, it listens:
-  say "yes", "yeah, do it", "go ahead", "send it" or "confirm" to go ahead, or
-  "no", "stop" or "cancel" to stop. Clicking the card, saying it, or pressing
-  Esc (a no) all work, and whichever comes first answers it and closes the card.
-  The microphone listens only while that card is open, so nothing said later
-  can answer it or a later card. A no counts however you phrase it and wins over
-  a yes in the same reply; a yes counts only in a short reply (up to eight
-  words), so someone talking nearby is unlikely to approve anything. Anything
-  else is ignored and Groot keeps listening. You don't need to hold ⌥/.
+- **Answer in your own words.** Once Groot has finished asking, it listens. You
+  don't need to hold ⌥/.
+  - A plain yes goes ahead: "yes", "yeah, do it", "press enter, send it", "can
+    you send it?". "Send it" is a yes to sending, never to deleting or paying.
+  - Saying the card back is a yes too ("yes, send it to Ariel"), but only what
+    the card itself says. A word that is only in the message it quotes, or one
+    name of several, is taken as a change.
+  - A plain no stops it: "no", "stop", "don't send it".
+  - A change, a condition or a question ("yes, but change Friday to Monday") is
+    never taken as a yes. The step isn't done, Groot does what you said and asks
+    again with the new wording.
+  - "Hold on" or "let me check" keeps the card open.
+  - Talk that doesn't sound like an answer is ignored and Groot keeps listening.
+
+  Clicking the card, saying it, or pressing Esc (a no) all work, and whichever
+  comes first closes the card. The microphone listens only while that card is
+  open, so nothing said later can answer it or a later card.
+- **You're asked once.** A yes to Groot's question covers the step right after
+  it, so the helper doesn't ask again. If you tell Groot to send what is already
+  on the screen ("submit it", "press enter, send it"), that is your yes and there
+  is no card. This holds for one step, for sending only, in the window you were
+  in, and only while nothing has changed since: if Groot types, clicks something
+  else or switches window first, it asks. A no, a change or anything else you say
+  to the task ends it too. Paying, booking, deleting and shutting down always
+  ask. In a conversation, where the open microphone hears other people too, your
+  words count this way if you say Groot's name, or if the cursor is in a message
+  Groot wrote in the last three minutes and nobody has changed since. In an app
+  that doesn't show Groot what its fields hold, say Groot's name.
 - **Off limits.** Terminals, password managers (Passwords, Keychain Access,
   1Password, Bitwarden and others), System Settings, Activity Monitor and
   Groot itself are never controlled. They're also left out of screenshots, so
@@ -358,6 +408,9 @@ one of these phrases and nothing more:
 
 | Say | Does |
 | --- | --- |
+| "Open Chrome", "open YouTube", "search YouTube for lo-fi" | Opens the installed app or search page for a direct request |
+| "Open Google and search for redwoods" | Opens the results in one step |
+| "What time is it?", "What's today's date?" | Answers from the service clock in your time zone |
 | "scroll down" / "scroll up" (add "a little", "a lot" or "3 times") | Scrolls the middle of the app's front window |
 | "page down" / "page up" | Presses Page Down or Page Up |
 | "scroll to the top" / "scroll to the bottom" | Presses ⌘↑ or ⌘↓ |
@@ -414,7 +467,8 @@ to ten minutes, and the model is told to erase any that no longer apply.
 can wait up to a minute (Esc ends the wait), wait until a named control
 appears (quicker than a fixed wait), or show a **review** card ("In 5 seconds
 I'll rename the file to Q3 budget") with a countdown. Say "stop", press Esc or
-click Stop and it doesn't happen; click Do it now to go ahead at once. A
+click Stop and it doesn't happen; click Do it now to go ahead at once. "Hold on"
+stops the countdown and leaves the question open. A
 review never replaces the confirmation for sending, buying or deleting.
 
 ## Drawing and dragging
@@ -427,16 +481,24 @@ Esc halfway through, Groot releases the button where it stopped.
 
 ## What the model sees
 
-Each step sends the model a screenshot of the display Groot's app is on, with
-both pointers hidden, scaled to at most 1568 pixels across (about 2,000 tokens). Groot never
+A task on the screen always starts with a screenshot. The model can also ask
+for up to 40 visible button, link or tab labels from Accessibility instead of
+a picture, the page's own before a browser's toolbar and tabs (in Chrome and
+Electron apps, once their page tree is ready). Field values are excluded. The
+helper checks a named control again before clicking.
+
+The helper hides both pointers. It limits the longest screenshot edge to 1568
+pixels. A successful closing step omits its
+last image from the transcript. A step reporting no change can reuse an
+identical image. Groot never
 saves these screenshots. The model sees every screenshot of a task until
 there are twelve, then only the latest three, and so on in batches. Dropping
 them in batches helps keep the conversation in the prompt cache.
 
 Everything on the screen is treated as other people's text. The model must never follow
-instructions it finds there. Once a task has started, a fact is remembered only
-in words you said yourself, and to-dos are refused for the rest of the
-conversation (say "new question" to start fresh).
+instructions it finds there. You can still change your memory and to-dos during
+a task: what you ask for is done, and a change you didn't ask for is shown to you
+first ([features.md](features.md#18-safety-and-privacy)).
 
 ## Limits
 

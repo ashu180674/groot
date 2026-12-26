@@ -1,7 +1,7 @@
 # Voice and the Mac helper
 
 Hold ⌥/ to ask one question, or press ⌥⇧/ to arm wake-word listening.
-The Mac helper and [Raspberry Pi](raspberry-pi.md) run the same
+The Mac helper, [Ubuntu and the Raspberry Pi](linux.md) run the same
 `groot voice` process. It recognizes speech and plays answers on the
 device. Only recognized questions go to the service. A tap shorter than
 0.3 seconds is ignored. Holding again interrupts a spoken answer.
@@ -28,9 +28,9 @@ your Mac.
 The helper starts the Groot service and, when Groot reaches Claude through
 OCP, OCP too, unless they are already running. It restarts either one if it
 stops (giving up after three quick failures, shown in its menu), and stops
-what it started when you choose **Quit Groot**. Their output goes to
-`.groot/logs/serve.log` and `.ocp/ocp.log`, the voice runtime's to
-`.groot/logs/voice.log` and the helper's own to `.groot/logs/helper.log`; the
+what it started when you choose **Quit Groot**. The service, the voice runtime and
+the helper write `serve.log`, `voice.log` and `helper.log` in `logs/` in Groot's data
+folder (`~/.groot` by default), and OCP writes `.ocp/ocp.log`; the
 menu's **Logs…** shows them all. With **Open at Login** on, logging
 in to your Mac starts all of it. The helper only runs this repo's
 `.venv/bin/groot` and `deploy/ocp/start.sh`; it holds no logic of its own.
@@ -38,24 +38,40 @@ in to your Mac starts all of it. The helper only runs this repo's
 Apps opened at login get a bare `PATH`, so `build.sh` records where `node` and
 `claude` are. Rebuild after they move (a new nvm Node version, for example).
 
-If another app already owns ⌥/, the helper uses ⌃⌥/; its menu shows
-which. ⌥⇧Space opens the Groot panel for a typed question.
+## Shortcuts
+
+| Shortcut | What it does |
+| --- | --- |
+| Hold **⌥/** | Speak, then let go: the answer is spoken. |
+| Hold **⌥⇧S** | The same, with your front window's text and a screenshot. |
+| **⌥⇧/** | Arm or disarm listening for “Groot” or “Hey Groot” ([conversation mode](#conversation-mode)). |
+| **⌥⇧Space** | Type a question in the Groot panel. Tick "Include the … window" to send the window you were in. |
+| **⌥⇧T** | Show your to-do list. |
+| **⌥⇧B** | Turn the buddy, the seedling by your cursor, off or on. |
+| **Esc** | Stop an answer. Taken only while Groot is answering or telling you what it finished. |
+
+If another app already owns a shortcut, the helper adds ⌃ to it (⌃⌥/ for ⌥/); its
+menu shows the real keys.
 
 ## Conversation mode
 
 1. Press **⌥⇧/** or choose **Arm Groot**. The arming sound plays once the
    microphone opens. Unrelated speech is discarded on the device.
 2. Say **“Groot”** or **“Hey Groot”** and wait for the listening sound, or
-   ask **“Groot, what’s on tomorrow?”** in one breath. A 1.2-second pause
+   ask **“Groot, what’s on tomorrow?”** in one breath. What follows the name is
+   the request, a second “Groot” in it included (“Groot, open the Groot repo”),
+   and the microphone stays open if you pause after the name. A 1.2-second pause
    ends a turn (`voice_pause_seconds`), with a 30-second limit after speech
    begins. Words start a turn; once started, the pause is timed from your
    voice, since recognizers report words late and in bursts. Sound with no
    new words for two seconds more (a TV) ends it anyway.
-   With a recognizer that reports words as they come (Apple Speech), the
-   pause follows what you said: “stop” or a sentence that ends with a full
-   stop or a question mark ends sooner (down to 0.3 s), and one that trails
-   off (“open the…”, “and”) waits longer, so Groot answers as soon as what
-   you want is clear.
+   The pause follows what you said: a command, a question or a short sentence
+   ends after about 0.7 s, “stop” after about 0.4 s, and one that trails off
+   (“open the…”, “and”) waits longer, about 1.9 s. After more than 15 words
+   you are telling Groot something, so a full stop there changes nothing.
+   Apple Speech and Vosk know your words as you say them. The others know them
+   early in the pause ([early recognition](#early-recognition)); with that
+   turned off they always wait the whole pause.
 3. Ask **“And Friday?”** without repeating the wake phrase. The microphone
    closes while Groot works out an answer and stays open while it speaks.
    While it does something on your Mac, it stays open too, for stopping,
@@ -80,7 +96,7 @@ which. ⌥⇧Space opens the Groot panel for a typed question.
    that would answer you: if the words weren't meant for it, it says nothing,
    does nothing and waits for its name again. Start with “Groot” when you want
    to be sure. The first thing you say after its name always counts as meant for it.
-4. Say **“that’s all”** or **“thanks Groot”**, or stay quiet for 20 seconds.
+4. Say **“that’s all”**, **“thanks Groot”** or **“stop listening”**, or stay quiet for 20 seconds.
    Groot waits for the wake phrase again, keeping the conversation.
 5. Press **⌥⇧/** again or choose **Disarm Groot** to close the microphone.
    Arming and disarming end the conversation; the next one still knows what you
@@ -120,7 +136,8 @@ An armed session is built to keep up with you:
   YouTube, show a place on the map, directions, pictures, press a key, close
   the tab, zoom. An app name Groot can't open goes to the model instead.
 - **A new command replaces the task.** Say "open Slack instead" while Groot
-  is busy and it stops the current task straight away and does the new one.
+  is busy and it does the new one straight away. What it was doing goes on [in the
+  background](control.md#work-in-the-background), unless it was acting on your Mac: that stops.
   "Stop", "wait", "no, the other one" and "then …" still steer the task as
   before. Only short requests put as commands ("open…", "can you…") count:
   questions and longer talk around you ("what do you want for dinner?") are
@@ -142,8 +159,8 @@ English you speak, since a recognizer for another accent mishears names and
 short words ("tabs" as "times").
 
 An armed session supports the same Mac fills and guarded steps as a hold.
-For screen questions, disarm and hold **⌥⇧S**. A spoken yes or no applies
-only to a visible Mac step confirmation. Pending writes always require
+For screen questions, disarm and hold **⌥⇧S**. A spoken answer (a yes, a no, or
+[what to change](control.md)) applies only to a visible Mac step confirmation. Pending writes always require
 separate review on the Mac or phone.
 
 ## Music and other sound
@@ -159,7 +176,7 @@ first words of a new song can still get through.
 
 Sound from another device, such as a TV or a speaker in the room, is not
 removed: it is heard like any voice. `voice_mic` `portaudio` records the
-microphone as is, as on Linux and the Raspberry Pi. With the apple microphone,
+microphone as is, as on Linux. With the apple microphone,
 choose `voice_input_device` by name (`groot voice-devices`).
 
 ## Settings and engines
@@ -190,12 +207,12 @@ groot voice-ctl status
 | `voice_wake_phrases`, `voice_sleep_phrases`, `voice_interrupt_phrases` | Comma-separated phrases |
 | `voice_pause_seconds`, `voice_awake_seconds` | End-of-turn pause and silent time before sleep |
 | `voice_early_transcription` | On by default: start recognizing during the end-of-turn pause (below) |
-| `voice_arm_at_start` | Defaults to false on the Mac. The Pi installer sets true. |
+| `voice_arm_at_start` | Off by default. The Linux installer turns it on for a Raspberry Pi. |
 
 Install the optional engines you want and select them. Voice downloads any
 model the settings name that isn't on disk yet each time it starts, showing
 how much has arrived: in the Settings window's status bar on the Mac, in
-`journalctl --user -u groot-voice.service` on a Pi. Changing a model in Settings
+`journalctl --user -u groot-voice.service` on Linux. Changing a model in Settings
 restarts voice, so the new one downloads then. `groot settings set` in a terminal
 downloads it with a progress line, and `groot voice-setup` does it by hand.
 Keep the same extras on later syncs. The default Mac engines use Apple's
@@ -210,8 +227,10 @@ Models go to the `models/` folder in Groot's data directory. A download that
 stops halfway leaves nothing behind and starts again next time.
 
 On a machine without the helper, start `groot voice` and use
-`groot voice-ctl arm`, `disarm`, `toggle`, `stop` or `status` from
-another terminal. Stop interrupts the current reply. Disarm closes the mic.
+`groot voice-ctl talk`, `arm`, `disarm`, `toggle`, `stop` or `status` from
+another terminal or a [keyboard shortcut](linux.md#keyboard-shortcuts). Talk asks
+one question that a pause ends. Stop interrupts the current reply. Disarm closes
+the mic. Engines that only run on a Mac are not offered elsewhere.
 
 Check recognition without the microphone:
 
@@ -231,6 +250,11 @@ is usually ready the moment the pause ends, so "speech to text" in `groot perf`
 drops to almost nothing. If you speak again, even quietly, the early text is
 dropped and the whole recording is recognized at the end, as before. The same
 engine reads the same audio, so the text is the same either way.
+
+The early text also decides how long that pause is. With `qwen3_asr` on an
+Apple silicon Mac, “Open notes.” ended 0.8 s after the last word instead of
+1.2 s, and “Stop” after 0.5 s. If you often stop to think in the middle of a
+sentence, raise `voice_pause_seconds`: every one of these waits grows with it.
 
 A dropped early run still finishes in the background (the engines handle one
 request at a time), so the full recognition after it can wait up to one
@@ -255,8 +279,12 @@ corrections. If the request arrives after playback begins, Groot speaks the
 new answer once and shows both answers together. Esc, disarming, or interrupting
 Groot while it speaks stops unfinished work for that specific voice turn.
 
-Only the ChatGPT plan provider streams today. With the others the whole answer
-comes at once and is spoken as before.
+The ChatGPT plan and OpenAI providers stream, because their models mark which
+text is the final answer. Claude and OpenAI-compatible servers don't say until a
+turn ends whether its text was the answer or a remark before a tool call, so with
+them the whole answer comes at once and is spoken as before. So does an OpenAI
+answer from an older model that marks nothing, or on an account OpenAI doesn't
+let stream.
 
 ## Indian English recognition
 

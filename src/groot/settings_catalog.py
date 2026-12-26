@@ -12,7 +12,7 @@ import sys
 from collections.abc import Awaitable, Callable
 from functools import partial
 from pathlib import Path
-from typing import Any, Literal, cast, get_args, get_origin
+from typing import TYPE_CHECKING, Any, Literal, cast, get_args, get_origin
 from zoneinfo import available_timezones
 
 from pydantic import SecretStr, ValidationError
@@ -24,32 +24,71 @@ from groot.config import NOTIFY_CHANNELS, Settings
 from groot.errors import ConfigError, GrootError, NotifyError
 from groot.notify.registry import build_notifier
 
+if TYPE_CHECKING:
+    from groot.llm.base import StructuredModel
+
 Kind = Literal["bool", "int", "float", "text", "path", "choice", "multiselect", "secret"]
 
 
 def _engine_choices() -> dict[str, Callable[[], list[str]]]:
     """Settings whose choices are a registry's names."""
-    from groot.llm.registry import PROVIDERS
+    from groot.llm.registry import AGENTS, PROVIDERS, SAME
     from groot.voice.models import MLX_ENGINES, MLX_RECOGNIZERS, mlx_supported
     from groot.voice.registry import MICROPHONES, SYNTHESIZERS, TRANSCRIBERS, WAKE_DETECTORS
 
     return {
         "llm_provider": lambda: sorted(PROVIDERS),
+        "tool_writer": lambda: [SAME, *sorted(AGENTS), *sorted(PROVIDERS)],
         "voice_stt": lambda: sorted(
             TRANSCRIBERS if mlx_supported() else TRANSCRIBERS.keys() - MLX_RECOGNIZERS.keys()
         ),
         "voice_tts": lambda: sorted(
             SYNTHESIZERS if mlx_supported() else SYNTHESIZERS.keys() - MLX_ENGINES
         ),
-        "voice_wake": lambda: sorted(
-            WAKE_DETECTORS if sys.platform == "darwin" else WAKE_DETECTORS.keys() - {"apple"}
-        ),
+        "voice_wake": lambda: sorted(WAKE_DETECTORS),
         "voice_mic": lambda: sorted(MICROPHONES),
     }
 
 
+# Choices that work on one kind of machine only: never offered on the other.
+MAC_ONLY = {
+    "voice_stt": {"apple"},
+    "voice_tts": {"say"},
+    "voice_wake": {"apple"},
+    "voice_mic": {"apple"},
+    "voice_chimes": {"system"},
+    "notify_channel": {"macos"},
+}
+LINUX_ONLY = {"notify_channel": {"linux"}}
+
+
+def _choices(name: str) -> list[str]:
+    """What a setting can be on this machine; empty when it isn't a choice."""
+    engines = _engine_choices()
+    if name in engines:
+        every = engines[name]()
+    elif name == "notify_channel":
+        every = list(NOTIFY_CHANNELS)
+    else:
+        annotation = Settings.model_fields[name].annotation
+        every = [str(c) for c in get_args(annotation)] if get_origin(annotation) is Literal else []
+    elsewhere = (LINUX_ONLY if sys.platform == "darwin" else MAC_ONLY).get(name, set())
+    return [choice for choice in every if choice not in elsewhere]
+
+
 # How long Settings waits on one provider or device list before going without it.
 SUGGESTION_TIMEOUT = 8.0
+
+
+def _writer(settings: Settings) -> "type[StructuredModel] | None":
+    """Who writes Groot's tools; None when `.env` names nobody Groot knows, which this
+    page is there to put right."""
+    from groot.llm.registry import writer_class
+
+    try:
+        return writer_class(settings)
+    except ConfigError:
+        return None
 
 
 def _suggestions(settings: Settings) -> dict[str, list[str]]:
@@ -74,6 +113,9 @@ def _suggestions(settings: Settings) -> dict[str, list[str]]:
         for provider in PROVIDERS.values()
         if provider.known_models
     }
+    if (writer := _writer(settings)) is not None:
+        names = dict.fromkeys((writer.strongest, *writer.known_models))
+        found["tool_writer_model"] = [name for name in names if name]
     calendars = [c.strip() for c in settings.google_calendar_id.split(",") if c.strip()]
     found |= {
         "timezone": sorted(zone for zone in available_timezones() if "/" in zone),
@@ -98,7 +140,21 @@ def _choice_labels() -> dict[str, dict[str, str]]:
     from groot.voice.models import MLX_STT_LABELS, TTS_LABELS
 
     return {
-        "notify_channel": {"macos": "macOS", "telegram": "Telegram", "discord": "Discord"},
+        "tool_writer": {
+            "same": "The account that answers",
+            "claude_code": "Claude Code",
+            "codex": "Codex",
+            "anthropic": "Anthropic API",
+            "chatgpt": "ChatGPT plan",
+            "openai": "OpenAI API",
+            "openai_compatible": "Compatible server",
+        },
+        "notify_channel": {
+            "macos": "macOS",
+            "linux": "Linux",
+            "telegram": "Telegram",
+            "discord": "Discord",
+        },
         "voice_tts": dict(TTS_LABELS),
         "voice_stt": {
             "apple": "Apple Speech (Mac)",
@@ -124,6 +180,24 @@ def _choice_labels() -> dict[str, dict[str, str]]:
 
 
 def _notes(settings: Settings) -> dict[str, str]:
+    return _writer_note(settings) | _voice_note(settings)
+
+
+def _writer_note(settings: Settings) -> dict[str, str]:
+    """Which model writes Groot's tools now, or that the agent for it isn't here."""
+    from groot.llm.agent_cli import find
+    from groot.llm.registry import AGENTS, writer_model
+
+    if _writer(settings) is None:
+        return {}
+    agent = AGENTS.get(settings.tool_writer)
+    if agent is not None and find(agent.agent) is None:
+        return {"tool_writer": f"{agent.label} isn't installed on this machine."}
+    model = writer_model(settings)
+    return {"tool_writer": f"Written with {model}." if model else "Choose a model for it below."}
+
+
+def _voice_note(settings: Settings) -> dict[str, str]:
     from groot.voice.models import KOKORO_SIZES, TTS_APPROX_SIZE, tts_model_ready
 
     engine = settings.voice_tts
@@ -144,6 +218,7 @@ def _notes(settings: Settings) -> dict[str, str]:
 async def live_suggestions(settings: Settings) -> dict[str, list[str]]:
     """Values that take asking to know: the models each provider lists, this
     Mac's voices, microphones and speakers. Whatever can't be had in time is left out."""
+    from groot.llm.base import BaseLLMProvider
     from groot.llm.registry import PROVIDERS
     from groot.voice.audio import device_names
     from groot.voice.tts.say import voices
@@ -165,7 +240,11 @@ async def live_suggestions(settings: Settings) -> dict[str, list[str]]:
 
     names = list(asks)
     results = await asyncio.gather(*(ask(asks[name]) for name in names))
-    return {name: values for name, values in zip(names, results, strict=True) if values}
+    found = {name: values for name, values in zip(names, results, strict=True) if values}
+    writer = _writer(settings)
+    if writer and issubclass(writer, BaseLLMProvider) and writer.model_setting in found:
+        found["tool_writer_model"] = found[writer.model_setting]
+    return found
 
 
 def env_name(name: str) -> str:
@@ -201,18 +280,13 @@ def _shown(value: object) -> object:
 
 
 def catalog(settings: Settings, path: Path) -> dict[str, Any]:
-    engines = _engine_choices()
     suggested = _suggestions(settings)
     labels_by_name = _choice_labels()
     notes = _notes(settings)
     entries = []
     for name, field in Settings.model_fields.items():
         extra = field.json_schema_extra if isinstance(field.json_schema_extra, dict) else {}
-        choices = engines[name]() if name in engines else []
-        if get_origin(field.annotation) is Literal:
-            choices = [str(choice) for choice in get_args(field.annotation)]
-        if name == "notify_channel":
-            choices = list(NOTIFY_CHANNELS)
+        choices = _choices(name)
         default = None if field.is_required() else field.get_default(call_default_factory=True)
         entries.append(
             {
@@ -240,6 +314,7 @@ def catalog(settings: Settings, path: Path) -> dict[str, Any]:
     return {
         "env_file": str(path),
         "service_here": not settings.service_url,
+        "chatgpt_signed_in": settings.chatgpt_auth_path.exists(),
         "settings": entries,
     }
 
@@ -249,9 +324,12 @@ def change(path: Path, name: str, value: str | None) -> None:
     checking the whole configuration is still valid with it."""
     if name not in Settings.model_fields:
         raise ConfigError(f"no setting {name!r}; see `groot settings`")
-    if name in _engine_choices() and value is not None and value not in _engine_choices()[name]():
-        known = ", ".join(_engine_choices()[name]())
-        raise ConfigError(f"{name} must be one of: {known}")
+    known = _choices(name)
+    # Several notification channels can be named at once; `none` is not a box to tick.
+    given = value.split(",") if value and name == "notify_channel" else [value]
+    chosen = {part.strip() for part in given if part is not None} - {"none"}
+    if known and not chosen.issubset(known):
+        raise ConfigError(f"{name} must be one of: {', '.join(known)}")
     key = env_name(name)
     if key in os.environ:
         raise ConfigError(f"{key} is set in the environment, which overrides .env")
@@ -283,5 +361,8 @@ def change(path: Path, name: str, value: str | None) -> None:
 
     try:
         envfile.change(path, key, value, validate)
+        if name == "tool_writer":
+            # A model belongs to who offers it: the next one starts with its strongest.
+            envfile.change(path, env_name("tool_writer_model"), None, validate)
     except OSError as exc:
         raise ConfigError(f"Could not save {name}: {exc.strerror}") from None

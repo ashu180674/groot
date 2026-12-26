@@ -4,12 +4,12 @@ In a conversation, the microphone stays open while a task on the Mac runs.
 Each thing said is sorted by `domain/intent.py`: a stop, a pause, carrying on,
 a correction ("no, the other one"), something for afterwards ("then open my
 calendar") or anything said after the wake phrase goes to the task at once, as
-a steer. In an armed conversation a new command ("open Slack") replaces the
-task: it is stopped at once and the new one starts, so Groot follows you as
-you change your mind. The rest of a sentence the user paused in ("... and
-assign it to me", said within a few seconds) is put back together with the
-question and asked whole the same way. Everything else (filler, someone else talking, a
-video) is background and is dropped on the device.
+a steer. In an armed conversation a new command ("open Slack") starts at once,
+so Groot follows you as you change your mind: the task makes way for it, going on
+in the background, or ending if it is on the Mac. The rest of a sentence the user
+paused in ("... and assign it to me", said within a few seconds) is put back
+together with the question and asked whole the same way. Everything else (filler,
+someone else talking, a video) is background and is dropped on the device.
 
 The microphone is shared: when the helper needs it to hear the answer to a
 confirmation card, or to say something, this listener lets go of it until
@@ -33,7 +33,7 @@ from groot.domain.intent import (
 from groot.voice.audio import FRAME_SECONDS, FrameSource, loudness
 from groot.voice.base import Microphone, Transcriber, TranscriptStream
 from groot.voice.endpoint import Endpointer
-from groot.voice.phrases import after_wake, contains
+from groot.voice.phrases import after_last_wake, after_wake, contains
 
 READ_TIMEOUT = 0.2
 
@@ -54,9 +54,10 @@ class SteerListener:
         wake: list[list[str]],
         steer: Callable[[str, Intent], None],
         emit: Callable[[dict[str, Any]], None],
-        switch: Callable[[str], None] | None = None,
+        switch: Callable[[str, bool], None] | None = None,
         asked: str = "",
     ) -> None:
+        """`switch` gets what to do instead, and whether the task may go on beside it."""
         self._microphone = microphone
         self._transcriber = transcriber
         self._speech = speech
@@ -99,8 +100,7 @@ class SteerListener:
         self._endpointer.sounded(self._at, level)
         if stream.feed(frame):
             self._endpointer.heard(self._at)
-            if self._transcriber.streams_words:
-                self._endpointer.adjust(pause_scale(stream.partial()))
+        self._endpointer.adjust(pause_scale(stream.so_far()))
         if self._endpointer.finished(self._at):
             said = stream.finish()
             self._stream = self._transcriber.open()
@@ -112,6 +112,11 @@ class SteerListener:
         woken = contains(said, self._wake)
         text = after_wake(said, self._wake) if woken else said
         intent = classify(text)
+        if woken and intent is Intent.REQUEST:
+            # Said twice over ("Groot, stop! Groot, stop!"), the last call is the one.
+            again = after_last_wake(said, self._wake)
+            if steers(classify(again)):
+                text, intent = again, classify(again)
         if not text.strip():
             return
         if (word := background_word(text)) is not None:
@@ -129,20 +134,24 @@ class SteerListener:
             # The user paused mid-sentence: ask the whole sentence instead.
             whole = f"{self._asked.rstrip(' .')} {text}"
             self.last = intent
-            self._emit({"event": "steer", "text": whole, "intent": "continue"})
-            self._switch(whole)
+            self._tell(whole, "continue", woken)
+            self._switch(whole, False)
             return
         if self._switch is not None and intent is Intent.REQUEST and (woken or addressed(text)):
-            # A new command: drop the task in hand and do this instead.
+            # A new command: do this now, with the task in hand out of the way.
             self.last = intent
-            self._emit({"event": "steer", "text": text, "intent": "switch"})
-            self._switch(text)
+            self._tell(text, "switch", woken)
+            self._switch(text, True)
             return
         if not (woken or steers(intent)):
             return
         self.last = intent
-        self._emit({"event": "steer", "text": text, "intent": intent.value})
+        self._tell(text, intent.value, woken)
         self._steer(text, intent)
+
+    def _tell(self, text: str, intent: str, named: bool) -> None:
+        """Lets the helper know at once: a yes it holds may no longer stand."""
+        self._emit({"event": "steer", "text": text, "intent": intent, "overhearing": not named})
 
     def close(self) -> None:
         if self._stream is not None:

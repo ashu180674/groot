@@ -17,8 +17,9 @@ from groot.storage.trace import read_requests
 SLOW_REQUEST_MS = 10_000
 SLOW_MODEL_MS = 8_000
 SLOW_TOOL_MS = 3_000
-# A request with no reply after this was cut off (the service stopped).
-GAVE_UP_AFTER = timedelta(minutes=15)
+# A request with no reply after this was cut off (the service stopped). Longer than any
+# may take, making a tool in the background included.
+GAVE_UP_AFTER = timedelta(minutes=30)
 
 _FAILED_OUTCOMES = {"error", "refused", "truncated", "max_rounds"}
 _FAILED_STEPS = {"error", "failed", "rejected", "expired"}
@@ -34,7 +35,7 @@ _OUTCOME_WORDS = {
     "queued": "queued after the task in progress",
     "ignored": "ignored",
     "overheard": "not meant for Groot",
-    "background": "started in the background",
+    "behind": "started in the background",
     "interrupted": "cut off before it was finished",
     "unfinished": "left something that needs the front",
     "executed": "done",
@@ -76,6 +77,8 @@ def _step_title(step: dict[str, Any]) -> str:
                 "refusal": "refused",
             }.get(status, status)
             return f"Model round {detail.get('round', '?')}: {what}"
+        case "sent_back":
+            return f"Sent script {detail.get('round', '?')} back to be written again"
         case "tool":
             words = tool_words(name)
             if status == "proposed":
@@ -84,6 +87,11 @@ def _step_title(step: dict[str, Any]) -> str:
         case "action":
             verb = {"executed": "done", "failed": "failed", "rejected": "rejected by you"}
             return f"Your decision on {tool_words(name)}: {verb.get(status, status)}"
+        case "asked":
+            words = f"that you asked for {tool_words(name)}"
+            return f"Checked {words}" if status == "ok" else f"Couldn't tell {words}: shown to you"
+        case "answered":
+            return f"You answered the card with “{detail.get('said', '')}”"
         case "steer":
             return f"You said “{detail.get('said', name)}” while it worked ({name})"
         case "queued":

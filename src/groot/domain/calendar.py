@@ -92,6 +92,8 @@ class CalendarWriter(Protocol):
         attendees: list[str],
     ) -> CalendarEvent: ...
 
+    async def get_event(self, calendar: str, event_id: str) -> CalendarEvent: ...
+
     async def update_event(
         self,
         calendar: str,
@@ -110,6 +112,10 @@ class HoldCalendar(Protocol):
     """The assistant-owned calendar where holds are written."""
 
     async def create_hold(self, title: str, start: datetime, end: datetime) -> CalendarEvent: ...
+
+    async def get_hold(self, event_id: str) -> CalendarEvent:
+        """Raises ToolError when the event is not a hold Groot created."""
+        ...
 
     async def delete_hold(self, event_id: str) -> None: ...
 

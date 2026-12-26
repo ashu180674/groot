@@ -10,6 +10,9 @@ usually ready already. Any sound louder than the room (a quiet last word
 counts, not just one the speech detector is sure of) drops it, and the whole
 recording is transcribed at the end as before. The same engine reads the same
 audio, so the text is the same either way.
+
+The early text also says how much longer to wait (`so_far`): not long after
+"open notes", longer after "open the".
 """
 
 from collections.abc import Callable, Sequence
@@ -98,6 +101,13 @@ class BatchStream(TranscriptStream):
     def started_early(self) -> bool:
         """Whether an early transcription is standing (for tests and timing)."""
         return self._early is not None
+
+    def so_far(self) -> str:
+        """The early text, once it is there and nothing was said since."""
+        early = self._early
+        if early is None or not early.done() or early.exception() is not None:
+            return ""
+        return early.result()
 
     def finish(self) -> str:
         early, self._early = self._early, None

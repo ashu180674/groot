@@ -93,12 +93,12 @@ class ActionStore:
         ).fetchall()
         return [_from_row(r) for r in rows]
 
-    def executed_since(self, cutoff: datetime) -> list[PendingAction]:
-        """Confirmed writes that ran, oldest first."""
+    def confirmed_since(self, cutoff: datetime) -> list[PendingAction]:
+        """Writes the user confirmed, those that failed included, oldest first."""
         rows = self._conn.execute(
-            "SELECT * FROM pending_actions WHERE status = ? AND decided_at >= ? "
+            "SELECT * FROM pending_actions WHERE status IN (?, ?) AND decided_at >= ? "
             "ORDER BY decided_at",
-            (ActionStatus.EXECUTED.value, cutoff.isoformat()),
+            (ActionStatus.EXECUTED.value, ActionStatus.FAILED.value, cutoff.isoformat()),
         ).fetchall()
         return [_from_row(r) for r in rows]
 

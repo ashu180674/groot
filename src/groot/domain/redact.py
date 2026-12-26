@@ -67,6 +67,12 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"[A-Za-z0-9+/]{200,}={0,2}"), "[binary data]"),
 )
 
+# The same for any secret name, quoted as in code: `cookie='a b'`, `{'x_token': "c"}`.
+_NAMED = re.compile(
+    rf"(?i)(?<![\w-])([\w-]{{0,40}}?(?:{'|'.join(sorted(_SECRET_WORDS))}|(?:api|access|private)[_-]key|"
+    r"client[_-]secret)[\w-]{0,40})([\"']?\s*[:=]\s*)(?!Bearer |\[redacted)"
+    r"(\"(?:\\.|[^\"\\\n])*\"?|'(?:\\.|[^'\\\n])*'?|[^\s\"',;})\]]+)"
+)
 _EMAIL = re.compile(r"\b([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
 _CARD = re.compile(r"\b\d(?:[ -]?\d){12,18}\b")
 
@@ -79,6 +85,14 @@ def _luhn(digits: str) -> bool:
             value = value * 2 - 9 if value > 4 else value * 2
         total += value
     return total % 10 == 0
+
+
+def _named(match: re.Match[str]) -> str:
+    name, between, value = match.groups()
+    if not is_secret_name(name):
+        return match.group()
+    quote = value[0] if value[0] in "\"'" else ""
+    return f"{name}{between}{quote}{REDACTED}{quote}"
 
 
 def _card(match: re.Match[str]) -> str:
@@ -95,9 +109,15 @@ def is_secret_name(name: str) -> bool:
     )
 
 
+def holds_secret(text: str) -> bool:
+    """Whether `text` has a key, token or password written out in it."""
+    return any(pattern.search(text) for pattern, _ in _PATTERNS)
+
+
 def redact_text(text: str, limit: int = TEXT_LIMIT) -> str:
     for pattern, replacement in _PATTERNS:
         text = pattern.sub(replacement, text)
+    text = _NAMED.sub(_named, text)
     text = _CARD.sub(_card, text)
     text = _EMAIL.sub(r"\1***@\2", text)
     if len(text) > limit:

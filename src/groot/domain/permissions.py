@@ -33,7 +33,8 @@ class PermissionLevel(StrEnum):
 class Decision(StrEnum):
     ALLOW = "allow"
     CONFIRM = "confirm"
-    DENY = "deny"
+    # Allowed if the user asked for it in their own words, else confirmed.
+    IF_ASKED = "if_asked"
 
 
 _NO_CONFIRMATION = frozenset(
@@ -53,18 +54,36 @@ class RunState:
     read_untrusted: bool = False
     # What the user said in this conversation, in their own words.
     said: list[str] = field(default_factory=list)
+    # Where in `said` the request being answered starts.
+    now_from: int = 0
+    # What was known about the user when the conversation opened (profile.md).
+    profile: str = ""
 
 
-def decide(level: PermissionLevel, run: RunState, *, clean_run_only: bool = False) -> Decision:
+def decide(
+    level: PermissionLevel,
+    run: RunState,
+    *,
+    asked_only: bool = False,
+    confirm_after_untrusted: bool = False,
+) -> Decision:
     """Decide whether a tool call may run now.
 
-    `clean_run_only` marks tools that must never act on what other people
-    wrote, such as writing to memory. Physical tools always behave this way.
+    `asked_only` marks servers whose changes must come from the user, never
+    from what other people wrote, such as memory. Having read other people's
+    text is no reason to refuse the user: it only means their own words, or
+    their yes to the exact change, must be behind it.
+
+    `confirm_after_untrusted` marks servers whose changes are too hard to judge
+    from the user's words, such as a script Groot wrote: after other people's
+    text, only a yes to the exact change will do.
     """
-    if run.read_untrusted and (clean_run_only or level is PermissionLevel.PHYSICAL):
-        return Decision.DENY
-    if level in _NO_CONFIRMATION:
-        return Decision.ALLOW
-    # Writes others can see or that change what Groot knows, and every
-    # physical action, need the user's confirmation.
-    return Decision.CONFIRM
+    if level not in _NO_CONFIRMATION:
+        # Writes others can see, and every physical action.
+        return Decision.CONFIRM
+    if run.read_untrusted and level is not PermissionLevel.READ:
+        if confirm_after_untrusted:
+            return Decision.CONFIRM
+        if asked_only:
+            return Decision.IF_ASKED
+    return Decision.ALLOW

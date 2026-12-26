@@ -22,7 +22,7 @@ CORRECTION_TOOL = "tasks__add_correction"
 DROP_TOOL = "tasks__drop_task"
 STEP_TOOL = "tasks__add_step"
 UNFINISHED_TOOL = "tasks__unfinished_task"
-INTERRUPT_TOOL = "tasks__interrupt_open_tasks"
+CUT_OFF_TOOL = "tasks__cut_off_tasks"
 
 
 @dataclass(frozen=True)
@@ -84,11 +84,6 @@ class TaskBoard:
             steps=tuple(task["steps"]),
         )
 
-    async def interrupt_open(self) -> None:
-        """The service has just started: whatever was open was cut off."""
-        if self._on:
-            await self._hub.call_internal_json(INTERRUPT_TOOL, {})
-
     async def set(
         self, task_id: str | None, status: str, *, background: bool | None = None
     ) -> None:
@@ -109,6 +104,13 @@ class TaskBoard:
     async def drop(self, task_id: str) -> None:
         """Forgets a task opened for words that were not meant for Groot."""
         await self._hub.call_internal_json(DROP_TOOL, {"task_id": task_id})
+
+    async def cut_off(self) -> list[str]:
+        """What went on in the background when Groot last went away, by title."""
+        if not self._on:
+            return []
+        titles: list[str] = (await self._hub.call_internal_json(CUT_OFF_TOOL, {}))["titles"]
+        return titles
 
     async def listing(self) -> dict[str, Any]:
         """The board as the helper and `groot tasks` show it."""

@@ -61,7 +61,24 @@ async def test_it_searches_within_a_day(journal: Journal) -> None:
     result = await search(journal, words="lock", day="2026-12-26")
 
     # Assert
-    assert result == {"found": []}
+    assert result["found"] == []
+    assert "another day" in result["note"]
+
+
+@pytest.mark.parametrize(
+    ("kept", "asked"), [("add a rule set", "ruleset"), ("add a ruleset", "the rule set")]
+)
+async def test_it_finds_words_written_together_or_apart(
+    journal: Journal, kept: str, asked: str
+) -> None:
+    # Arrange
+    journal.add(NOW, kept, "Added.", tainted=False)
+
+    # Act
+    result = await search(journal, words=asked)
+
+    # Assert
+    assert [e["asked"] for e in result["found"]] == [kept]
 
 
 async def test_it_returns_only_so_much(journal: Journal) -> None:

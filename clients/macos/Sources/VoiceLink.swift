@@ -11,6 +11,13 @@ struct VoiceEvent: Decodable {
     let reply: Reply?
     let turn: Int?
     let id: String?
+    // Of a question or a word to the running task: the open microphone heard
+    // it, not said to Groot by name.
+    let overhearing: Bool?
+    // Of a word to the running task: what it does to it ("stop", "correction").
+    let intent: String?
+    // Of a reply to a card: it sounds like an answer to it, not other talk.
+    let addressed: Bool?
     // A model download: how far along it is, and whether it is in place.
     let percent: Int?
     let ready: Bool?
@@ -31,7 +38,7 @@ final class VoiceLink {
     private var input: FileHandle?
     private var failures = 0
     private var retry: Task<Void, Never>?
-    private var question: (id: String, answer: (String) -> Void)?
+    private var question: (id: String, answer: (String, Bool) -> Void)?
     private(set) var ready = false
     private(set) var issue: String?
     /// Whether this start downloaded a model, so its outcome is worth telling.
@@ -178,7 +185,8 @@ final class VoiceLink {
 
     // A spoken reply belongs to exactly one visible Mac step. Proposed writes
     // are reviewed separately and never use this path.
-    func ask(_ prompt: String, answer: @escaping (String) -> Void) {
+    // `answer` gets what was said and whether it sounds meant for the card.
+    func ask(_ prompt: String, answer: @escaping (String, Bool) -> Void) {
         let id = UUID().uuidString
         question = (id, answer)
         send("say", ["id": id, "text": prompt])
@@ -213,7 +221,7 @@ final class VoiceLink {
         }
         if event.event == "said" || event.event == "heard_one" {
             guard let current = question, current.id == event.id else { return }
-            if let text = event.text { current.answer(text) }
+            if let text = event.text { current.answer(text, event.addressed == true) }
             if question?.id == current.id { send("hear_one", ["id": current.id]) }
             return
         }

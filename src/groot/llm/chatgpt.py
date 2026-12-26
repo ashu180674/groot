@@ -19,7 +19,7 @@ import logging
 import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import openai
 from openai.resources.responses.responses import AsyncResponsesConnection
@@ -54,11 +54,16 @@ from groot.llm.base import (
 from groot.llm.chatgpt_auth import LOGIN_HINT, RESOURCE, ChatGPTTokens
 from groot.llm.chatgpt_connection import (
     OPEN_SECONDS,
-    AnswerText,
     ConnectionLost,
     KeptConnection,
 )
-from groot.llm.openai import mapped_errors, response_usage, to_model_turn, to_tool_param
+from groot.llm.openai import (
+    mapped_errors,
+    read_stream,
+    response_usage,
+    to_model_turn,
+    to_tool_param,
+)
 
 log = logging.getLogger(__name__)
 
@@ -75,6 +80,8 @@ INCLUDE: list[ResponseIncludable] = ["reasoning.encrypted_content"]
 RECONNECT_SECONDS = 120.0
 # The most a question waits for `prepare` to finish before it goes without.
 PREPARE_SECONDS = 2.0
+# What OpenAI calls the tier behind fast mode.
+FAST: Literal["priority"] = "priority"
 
 
 class ChatGPTProvider(BaseLLMProvider):
@@ -82,6 +89,8 @@ class ChatGPTProvider(BaseLLMProvider):
     model_setting = "chatgpt_model"
     # The models OpenAI's Sign in with ChatGPT guide names, for when the plan can't be asked.
     known_models = ("gpt-6.2-sol", "gpt-6.1-sol")
+    # The plan's own list calls it the most capable.
+    strongest = "gpt-6.3-astra"
 
     @classmethod
     async def list_models(cls, settings: Settings) -> list[str]:
@@ -181,9 +190,11 @@ class ChatGPTProvider(BaseLLMProvider):
         text: ResponseTextConfigParam | None = None,
         effort: Effort | None = None,
         on_text: TextSink | None = None,
+        fast: bool = False,
     ) -> Response:
         """Stream one request and return the finished response; `on_text`
-        gets the answer's text as it arrives.
+        gets the answer's text as it arrives. `fast` spends more of the plan
+        for a quicker reply.
 
         A response that stopped early (`response.incomplete`) is returned for
         the caller to map; a failed or broken stream is an LLMError.
@@ -202,22 +213,13 @@ class ChatGPTProvider(BaseLLMProvider):
                 store=False,
                 stream=True,
                 prompt_cache_key=key,
+                service_tier=FAST if fast else openai.omit,
                 # The plan's backend reuses its cache only within a session.
                 extra_headers={"session_id": key},
             )
-            answer = AnswerText(on_text)
-            async for event in stream:
-                answer.feed(event)
-                if event.type in ("response.completed", "response.incomplete"):
-                    return event.response
-                if event.type == "response.failed":
-                    error = event.response.error
-                    raise LLMError(f"{SERVICE} failed: {error.message if error else 'unknown'}")
-                if event.type == "error":
-                    if event.code == PLAN_LIMIT_CODE:
-                        raise LLMError(PLAN_LIMIT)
-                    raise LLMError(f"{SERVICE} error: {event.message}")
-        raise LLMError(f"The {SERVICE} reply was cut off; try again.")
+            return await read_stream(
+                stream, SERVICE, on_text, explained={PLAN_LIMIT_CODE: PLAN_LIMIT}
+            )
 
 
 def cache_key(instructions: str, tools: Sequence[FunctionToolParam]) -> str:
@@ -265,6 +267,9 @@ class ChatGPTSession(LLMSession):
         # One callable per image still in the transcript, oldest first: each
         # turns its image into a short note.
         self._images: list[Callable[[], None]] = []
+        # Only for the user's own questions, which always come with tools: nobody
+        # waits for a job that only writes text.
+        self._fast = provider.settings.chatgpt_fast_mode and bool(tools)
         key = cache_key(system, tools)
         self._request: ResponseCreate = {
             "type": "response.create",
@@ -276,6 +281,8 @@ class ChatGPTSession(LLMSession):
             "store": False,
             "prompt_cache_key": key,
         }
+        if self._fast:
+            self._request["service_tier"] = FAST
         self._connection = (
             KeptConnection(lambda: provider.connect(key))
             if provider.settings.chatgpt_keep_connection
@@ -340,7 +347,9 @@ class ChatGPTSession(LLMSession):
         self, connection: KeptConnection, transcript: Sequence[ResponseInputItemParam]
     ) -> None:
         try:
-            await connection.respond(self._request, transcript, generate=False)
+            response = await connection.respond(self._request, transcript, generate=False)
+            if report := self._provider.on_prepared:
+                report(response_usage(response) if response.usage else None)
         except ConnectionLost as exc:
             _log_lost("could not get ready over a connection", exc)
 
@@ -382,6 +391,7 @@ class ChatGPTSession(LLMSession):
             tools=self._tools,
             effort=self._effort,
             on_text=None if written else on_text,
+            fast=self._fast,
         )
         # Replayed unchanged next turn: messages, tool calls and reasoning.
         self._input.extend(

@@ -8,6 +8,20 @@ import SwiftUI
 struct Fact: Decodable, Identifiable {
     let id: String
     let fact: String
+    /// The day it was saved, and "asked" or "learned". An older fact may have neither.
+    let since: String?
+    let how: String?
+
+    /// How and since when Groot knows it, or nil when it doesn't say.
+    var origin: String? {
+        let source = switch how {
+        case "asked": "You asked Groot to remember this"
+        case "learned": "Picked up from something you said"
+        default: "Saved"
+        }
+        guard let since, let day = try? Date(since, strategy: .iso8601.year().month().day()) else { return nil }
+        return "\(source), \(day.formatted(.dateTime.day().month(.abbreviated).year()))"
+    }
 }
 
 private struct MemoryListing: Decodable {
@@ -171,13 +185,20 @@ private struct FactRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Text(fact.fact)
-                .font(Typeface.body)
-                .strikethrough(forgetting)
-                .foregroundStyle(forgetting ? Color.secondary : Color.primary)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(fact.fact)
+                    .font(Typeface.body)
+                    .strikethrough(forgetting)
+                    .foregroundStyle(forgetting ? Color.secondary : Color.primary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let origin = fact.origin {
+                    Text(origin)
+                        .font(Typeface.detail)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
             if forgetting {
                 Button("Undo", action: undo)
                     .buttonStyle(.plain)

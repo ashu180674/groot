@@ -18,8 +18,11 @@
 #   asked for; runs without asking, guarded by the helper. Anything above
 #   becomes a proposal you confirm first.
 # untrusted_content: true when results can carry text other people wrote.
-# clean_run_only: tools refused outright once a run has read untrusted content.
-#   Physical tools always behave this way.
+# untrusted_tools: the same, for only these tools of the server.
+# asked_only: once a run has read untrusted content, a change runs only if you
+#   asked for it in your own words; any other is shown to you first.
+# confirm_after_untrusted: once a run has read untrusted content, every change
+#   is shown to you first, whoever asked for it.
 # internal_tools: callable by Groot's own jobs, never offered to the model.
 # approval_tools: tools that ask you for a yes; a voice reply after one is
 #   always read aloud, never kept quiet.
@@ -33,7 +36,7 @@ module = "groot.servers.rules"
 permission = "read"
 # Invite titles and mail are written by other people.
 untrusted_content = true
-internal_tools = ["mail_scan", "mail_lookup"]
+internal_tools = ["mail_scan", "mail_lookup", "calendar_watch"]
 # Writes: each is proposed, shown in full and runs only once you confirm it.
 # Deleting an event and sending mail can't be taken back once they reach people.
 tool_permissions = { create_hold = "reversible_write", remove_hold = "reversible_write", create_event = "reversible_write", update_event = "reversible_write", delete_event = "irreversible_write", send_email = "irreversible_write" }
@@ -57,11 +60,13 @@ untrusted_content = true
 [servers.memory]
 module = "groot.servers.memory"
 # Facts you state are saved straight away and named in the answer. In a run
-# that read text other people wrote (mail, invites, the screen), only those you
-# said word for word.
+# that read text other people wrote (mail, invites, the screen), so is anything
+# you asked for; a change you didn't ask for waits for your yes.
 permission = "private_write"
-clean_run_only = true
+asked_only = true
 tool_permissions = { list_memories = "read" }
+# How the learning job saves what it picked up, so each fact says how it is known.
+internal_tools = ["learn"]
 
 [servers.recall]
 module = "groot.servers.recall"
@@ -80,11 +85,11 @@ internal_tools = ["due_reminders", "mark_delivered"]
 [servers.todos]
 module = "groot.servers.todos"
 permission = "read"
-# To-dos come only from the user's own words: refused once a run has read
-# text other people wrote (mail, invites, the screen).
-clean_run_only = true
+# As for memory: once a run has read text other people wrote, a to-do you
+# didn't ask for waits for your yes.
+asked_only = true
 tool_permissions = { add_todo = "private_write", complete_todo = "private_write", remove_todo = "private_write", mark_nudged = "private_write" }
-internal_tools = ["due_todos", "mark_nudged"]
+internal_tools = ["due_todos", "mark_nudged", "dated_todos"]
 
 [servers.tasks]
 module = "groot.servers.tasks"
@@ -92,16 +97,31 @@ permission = "read"
 # What you asked Groot to do and how far it got. Groot opens, queues and closes
 # tasks itself; the model only adds titles, progress and context notes, which
 # touch only Groot's own list and run without a confirmation.
-tool_permissions = { note_progress = "private_write", set_title = "private_write", save_context = "private_write", forget_context = "private_write", track_task = "private_write", update_task = "private_write", add_correction = "private_write", drop_task = "private_write", interrupt_open_tasks = "private_write", add_step = "private_write" }
-internal_tools = ["track_task", "update_task", "add_correction", "drop_task", "unfinished_task", "interrupt_open_tasks", "add_step"]
+tool_permissions = { note_progress = "private_write", set_title = "private_write", save_context = "private_write", forget_context = "private_write", track_task = "private_write", update_task = "private_write", add_correction = "private_write", drop_task = "private_write", cut_off_tasks = "private_write", add_step = "private_write" }
+internal_tools = ["track_task", "update_task", "add_correction", "drop_task", "unfinished_task", "cut_off_tasks", "add_step"]
 # Notes may repeat what was on the screen.
 untrusted_content = true
+
+[servers.toolbox]
+module = "groot.servers.toolbox"
+# The small tools Groot writes for itself (docs/made-tools.md), their timers, and
+# the one way a script reaches a website or a folder: fetch, list_files and
+# read_file check what you approved for that tool on every call.
+permission = "read"
+# Web pages and files hold text other people wrote.
+untrusted_tools = ["fetch", "list_files", "read_file"]
+# A script is hard to judge: after other people's text, every change is shown first.
+confirm_after_untrusted = true
+# Saving a tool that reaches a website or a folder always waits for your yes.
+tool_permissions = { save_tool = "private_write", save_tool_with_access = "irreversible_write", turn_off_tool = "private_write", delete_tool = "private_write", schedule_tool = "private_write", cancel_timer = "private_write", turn_on_tool = "private_write", restore_tool = "private_write", go_back = "private_write", remove_access = "private_write", record_run = "private_write", record_timer = "private_write", purge_deleted = "private_write" }
+internal_tools = ["save_tool", "save_tool_with_access", "check_tool", "made_tools", "made_tool", "turn_on_tool", "restore_tool", "go_back", "remove_access", "record_run", "due_timers", "record_timer", "purge_deleted", "fetch", "list_files", "read_file"]
 
 [servers.workspace]
 module = "groot.servers.workspace"
 permission = "irreversible_write"
 untrusted_content = true
-tool_permissions = { performance_backlog = "read", find = "read", read = "read", edit = "private_write", runs = "read", start_run = "irreversible_write", cancel_run = "irreversible_write" }
+tool_permissions = { performance_backlog = "read", find = "read", read = "read", edit = "private_write", runs = "read", start_run = "irreversible_write", cancel_run = "irreversible_write", untold_runs = "read", mark_runs_told = "private_write" }
+internal_tools = ["untold_runs", "mark_runs_told"]
 
 [servers.desk]
 module = "groot.servers.desk"

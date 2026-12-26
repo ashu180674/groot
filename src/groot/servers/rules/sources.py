@@ -107,9 +107,14 @@ class InMemoryHoldCalendar:
         self._holds[event.id] = event
         return event
 
-    async def delete_hold(self, event_id: str) -> None:
-        if self._holds.pop(event_id, None) is None:
+    async def get_hold(self, event_id: str) -> CalendarEvent:
+        if event_id not in self._holds:
             raise ToolError(f"event {event_id} is not a Groot hold")
+        return self._holds[event_id]
+
+    async def delete_hold(self, event_id: str) -> None:
+        await self.get_hold(event_id)
+        del self._holds[event_id]
 
     async def list_holds(self, start: datetime, end: datetime) -> list[CalendarEvent]:
         return _filter_events(list(self._holds.values()), start, end, None, self.tz)

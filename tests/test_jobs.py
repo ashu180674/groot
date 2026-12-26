@@ -2,9 +2,10 @@ import json
 from datetime import datetime, timedelta
 
 import pytest
+from mcp.server.mcpserver import MCPServer
 
 from groot.config import Settings
-from groot.core.jobs.briefing import BriefingJob
+from groot.core.jobs.briefing import MAX_FOUND, NOT_FOUND, BriefingJob
 from groot.core.jobs.mail_alerts import MailAlertJob
 from groot.core.jobs.purge import PurgeJob
 from groot.domain.permissions import PermissionLevel
@@ -15,6 +16,7 @@ from groot.storage.journal import Journal
 from groot.storage.proactive import ProactiveLog
 from groot.storage.writes import Write, WriteLog
 from groot.tools.hub import ToolHub
+from groot.tools.registry import BriefingEntry, ServerSpec
 from tests.conftest import IST, ScriptedProvider, rules_server, shipped_spec, text_turn
 
 pytestmark = pytest.mark.anyio
@@ -25,9 +27,13 @@ class RecordingNotifier(Notifier):
 
     def __init__(self) -> None:
         self.sent: list[tuple[str, str]] = []
+        self.spoken: list[str] = []
 
     async def _deliver(self, title: str, body: str) -> None:
         self.sent.append((title, body))
+
+    async def _speak(self, text: str) -> None:
+        self.spoken.append(text)
 
 
 def nine_am() -> datetime:
@@ -102,6 +108,76 @@ async def test_briefing_without_a_channel_is_recorded_not_sent(settings: Setting
     assert result.summary == "Quiet day."
     assert log.last_briefing_at() is None
     assert conn.execute("SELECT sent FROM briefings").fetchone()["sent"] == 0
+
+
+def added_server(answer: str) -> MCPServer:
+    server = MCPServer("web")
+
+    @server.tool()
+    def search(query: str) -> str:
+        """Search."""
+        return f"{query}: {answer}"
+
+    @server.tool()
+    def broken() -> str:
+        """Fails."""
+        raise RuntimeError("quota for someone@example.com")
+
+    @server.tool()
+    def post(text: str) -> str:
+        """Changes something."""
+        raise AssertionError("a job must never run this")
+
+    return server
+
+
+async def test_briefing_asks_your_servers_what_you_chose_and_survives_their_failures(
+    settings: Settings, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Arrange
+    provider = ScriptedProvider(settings, [text_turn("Rain at 5.")], structured=[{"decisions": []}])
+    web = ServerSpec(
+        name="web",
+        command="web-mcp",
+        added=True,
+        untrusted_content=True,
+        permission=PermissionLevel.IRREVERSIBLE_WRITE,
+        tool_permissions={"search": PermissionLevel.READ, "broken": PermissionLevel.READ},
+        briefing=(
+            BriefingEntry(title="Weather", tool="search", arguments={"query": "rain"}),
+            BriefingEntry(title="Reviews", tool="broken"),
+            # Marked as asking first since it was added here.
+            BriefingEntry(title="Post", tool="post", arguments={"text": "hi"}),
+        ),
+    )
+
+    # Act
+    async with ToolHub(
+        [(shipped_spec("rules"), rules_server()), (web, added_server("at 5 " + "x" * 9_000))]
+    ) as hub:
+        job = BriefingJob(
+            hub=hub,
+            provider=provider,
+            notifier=NullNotifier(),
+            log=ProactiveLog(connect(None)),
+            profile_path=settings.profile_path,
+        )
+        result = await job.run(nine_am())
+
+    # Assert
+    weather, reviews, post = json.loads(provider.user_texts[0].split("</context>\n\n", 1)[1])[
+        "more"
+    ]
+    assert weather["title"] == "Weather"
+    assert weather["found"].startswith("rain: at 5")
+    assert len(weather["found"]) == MAX_FOUND
+    assert reviews == {"title": "Reviews", "found": NOT_FOUND}
+    assert post == {"title": "Post", "found": NOT_FOUND}
+    assert provider.tools == []
+    assert result.tools_called[-3:] == ["web__search", "web__broken", "web__post"]
+    logged = [r.getMessage() for r in caplog.records if r.name.startswith("groot")]
+    assert "briefing: web__broken could not be read" in logged
+    assert not any("someone@example.com" in line for line in logged)
 
 
 async def test_alerts_fire_once_per_message() -> None:

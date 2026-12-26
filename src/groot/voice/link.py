@@ -4,7 +4,7 @@
   runtime itself: the Mac helper. Commands come in on stdin, every event goes
   out on stdout, and the runtime ends when stdin closes.
 - Over a Unix socket in the data directory, readable only by you, for
-  `groot voice-ctl` (a Raspberry Pi has no hotkeys). One command per connection,
+  `groot voice-ctl` (on Linux, where Groot has no hotkeys of its own). One command per connection,
   answered with the state after it.
 """
 
@@ -21,7 +21,7 @@ from groot.errors import GrootError, VoiceError
 from groot.voice.runtime import Emit, VoiceRuntime
 
 CONNECT_SECONDS = 2.0
-CONTROLS = ("arm", "disarm", "toggle", "stop", "status")
+CONTROLS = ("talk", "arm", "disarm", "toggle", "stop", "status")
 
 
 def stdout_emitter() -> Emit:

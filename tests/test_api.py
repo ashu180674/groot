@@ -14,12 +14,16 @@ from groot.api.auth import create_token
 from groot.bootstrap import Services
 from groot.config import Effort, Settings
 from groot.core.actions import ActionExecutor
+from groot.core.events import JobName
+from groot.core.finished import Finished
 from groot.core.handler import EventHandler
 from groot.core.history import History
-from groot.core.jobs.base import JobResult
+from groot.core.jobs.base import Job, JobResult
 from groot.core.memories import Memories
 from groot.core.tasks import TaskBoard
 from groot.core.todos import TodoList
+from groot.core.toolbox import Toolbox
+from groot.domain.made import plan_from
 from groot.domain.permissions import PermissionLevel
 from groot.errors import LLMError
 from groot.llm.base import LLMSession, ModelTurn, TextSink
@@ -27,6 +31,7 @@ from groot.servers.desk.server import build_server as build_desk_server
 from groot.servers.memory.server import build_server as build_memory_server
 from groot.servers.todos.server import build_server as build_todos_server
 from groot.servers.todos.store import TodoStore
+from groot.servers.toolbox.store import ToolboxStore
 from groot.storage.actions import ActionStore
 from groot.storage.database import connect
 from groot.storage.request_log import RequestLog
@@ -40,6 +45,7 @@ from tests.conftest import (
     shipped_spec,
     text_turn,
     tool_turn,
+    toolbox_server,
 )
 
 
@@ -97,18 +103,23 @@ def build_client(settings: Settings, provider: ScriptedProvider) -> TestClient:
             (shipped_spec("todos"), todos),
             (shipped_spec("desk"), build_desk_server()),
             (shipped_spec("memory"), build_memory_server(s.profile_path)),
+            (shipped_spec("toolbox"), toolbox_server(s, ToolboxStore(s.toolbox_path))),
         ]
         async with ToolHub(servers) as hub:
             writes = WriteLog(conn)
             agent = AgentLoop(provider, hub, store, writes=writes, max_rounds=4)
+            finished = Finished()
+            jobs: dict[JobName, Job] = {"morning_briefing": EchoJob()}
             yield Services(
-                handler=EventHandler(s, agent, log, {"morning_briefing": EchoJob()}),
+                handler=EventHandler(s, agent, log, jobs, finished=finished),
                 request_log=log,
                 actions=ActionExecutor(hub, store, ttl=timedelta(minutes=30)),
                 todos=TodoList(hub),
                 tasks=TaskBoard(hub),
                 history=History(hub, writes, store),
                 memories=Memories(hub),
+                toolbox=Toolbox(hub, agent.made_changed),
+                finished=finished,
             )
 
     create_token(settings.api_token_path)
@@ -465,3 +476,136 @@ def test_background_routes_need_the_token_and_a_task(
 
     # Assert
     assert (without_token.status_code, without_task.status_code) == (401, 404)
+
+
+DEVICE = "a" * 32
+
+
+def test_work_that_finished_is_handed_over_until_it_was_told(settings: Settings) -> None:
+    # Arrange
+    turns = [tool_turn(("clock__ping", {})), text_turn("pong!")]
+    asking = {"text": "Ping it in the background", "client": "voice", "device": DEVICE}
+
+    # Act
+    with build_client(settings, ScriptedProvider(settings, turns)) as test_client:
+        headers = auth(settings)
+        nothing = test_client.get(f"/finished?device={DEVICE}", headers=headers)
+        asked = test_client.post("/events", json=asking, headers=headers)
+        told = test_client.get(f"/finished?device={DEVICE}&wait=5", headers=headers).json()
+        after = test_client.get(f"/finished?device={DEVICE}&after={told['id']}", headers=headers)
+
+    # Assert
+    assert nothing.json() is None
+    assert asked.json()["outcome"] == "background"
+    assert (told["question"], told["client"]) == ("Ping it in the background", "voice")
+    assert told["result"]["answer"] == "pong!"
+    assert after.json() is None
+
+
+@pytest.mark.parametrize(
+    ("path", "with_token", "code"),
+    [
+        (f"/finished?device={DEVICE}", False, 401),
+        ("/finished?device=../etc", True, 422),
+    ],
+)
+def test_finished_work_needs_the_token_and_a_device(
+    client: TestClient, settings: Settings, path: str, with_token: bool, code: int
+) -> None:
+    # Act
+    response = client.get(path, headers=auth(settings) if with_token else {})
+
+    # Assert
+    assert response.status_code == code
+
+
+def test_only_work_that_goes_on_can_be_stopped(client: TestClient, settings: Settings) -> None:
+    # Act
+    unknown = client.post("/tasks/t000000/stop", headers=auth(settings))
+    unauthenticated = client.post("/tasks/t000000/stop")
+
+    # Assert
+    assert unknown.status_code == 404
+    assert unauthenticated.status_code == 401
+
+
+def _made(settings: Settings, name: str) -> None:
+    """A made tool kept from before, as the service finds it when it starts."""
+    plan = plan_from(
+        {
+            "name": name,
+            "purpose": "Reads a page.",
+            "script": "async def main():\n    return 1",
+            "sites": ["api.example.com"],
+        }
+    )
+    ToolboxStore(settings.toolbox_path).add(plan, datetime.now(IST))
+
+
+def test_made_tools_are_listed_and_changed(settings: Settings) -> None:
+    # Arrange
+    _made(settings, "reader")
+
+    # Act
+    with build_client(settings, ScriptedProvider(settings, [])) as client:
+        headers = auth(settings)
+        (tool,) = client.get("/tools", headers=headers).json()["tools"]
+        path = f"/tools/{tool['id']}"
+        off = client.post(f"{path}/off", headers=headers)
+        on = client.post(f"{path}/on", headers=headers)
+        access = {"access": "api.example.com"}
+        removed = client.request("DELETE", f"{path}/access", json=access, headers=headers)
+        (after,) = client.get("/tools", headers=headers).json()["tools"]
+        deleted = client.delete(path, headers=headers)
+        gone = client.get("/tools", headers=headers).json()
+        restored = client.post(f"{path}/restore", headers=headers)
+
+    # Assert
+    assert [r.status_code for r in (off, on, removed, deleted, restored)] == [204] * 5
+    assert (tool["name"], tool["on"], tool["sites"]) == ("reader", True, ["api.example.com"])
+    assert (after["on"], after["sites"]) == (False, [])
+    assert (gone["tools"], gone["deleted"][0]["name"]) == ([], "reader")
+
+
+def test_made_tools_say_what_is_wrong_and_need_the_token(
+    client: TestClient, settings: Settings
+) -> None:
+    # Act
+    unknown = client.post("/tools/nope/on", headers=auth(settings))
+    missing = client.delete("/tools/nope", headers=auth(settings))
+    timer = client.delete("/timers/nope", headers=auth(settings))
+    odd = client.post("/tools/nope/explode", headers=auth(settings))
+    unauthenticated = client.get("/tools")
+
+    # Assert
+    answers = (unknown, missing, timer, odd, unauthenticated)
+    assert [r.status_code for r in answers] == [409, 404, 404, 422, 401]
+
+
+@pytest.mark.parametrize(
+    ("decision", "told"),
+    [("confirm", "said yes to action {id}: it ran"), ("reject", "said no to action {id}")],
+)
+def test_the_conversation_hears_what_was_decided(
+    settings: Settings, decision: str, told: str
+) -> None:
+    # Arrange
+    NOTES.clear()
+    provider = ScriptedProvider(
+        settings,
+        [
+            tool_turn(("clock__set_alarm", {"at": "07:00"})),
+            text_turn("Confirm to set it."),
+            text_turn("Yes."),
+        ],
+    )
+    with build_client(settings, provider) as client:
+        body = client.post("/events", json={"text": "alarm 7"}, headers=auth(settings)).json()
+        action_id = body["proposals"][0]["id"]
+
+        # Act
+        client.post(f"/actions/{action_id}/{decision}", headers=auth(settings))
+        client.post("/events", json={"text": "is it set?"}, headers=auth(settings))
+
+    # Assert
+    assert told.format(id=action_id) in provider.user_texts[-1]

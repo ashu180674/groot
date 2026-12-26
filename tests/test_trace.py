@@ -203,7 +203,8 @@ def test_recording_never_waits_for_the_disk(
     stuck.set()
     trace.close()
     assert elapsed < 0.5
-    assert trace.dropped >= 980
+    # At most one batch was taken before the disk stuck, and one queue filled.
+    assert trace.dropped >= 1000 - trace_module.BATCH - 10
 
 
 def test_an_sdk_retry_lands_on_the_request_being_answered(
@@ -269,10 +270,63 @@ def test_a_slow_step_is_flagged() -> None:
 
 
 @pytest.mark.parametrize(
+    ("kind", "status", "name", "detail", "title"),
+    [
+        ("asked", "ok", "memory__revise", {}, "Checked that you asked for memory: revise"),
+        (
+            "asked",
+            "unsure",
+            "memory__revise",
+            {},
+            "Couldn't tell that you asked for memory: revise: shown to you",
+        ),
+        (
+            "answered",
+            "ok",
+            "computer__confirm",
+            {"said": "make it Monday"},
+            "You answered the card with “make it Monday”",
+        ),
+    ],
+)
+def test_steps_say_what_happened_in_plain_words(
+    kind: str, status: str, name: str, detail: dict[str, object], title: str
+) -> None:
+    # Arrange
+    started = NOW.timestamp() - 60
+    step = {"id": 1, "at": started, "kind": kind, "name": name, "status": status}
+    row: dict[str, Any] = {
+        "id": "r1",
+        "parent": None,
+        "started_at": started,
+        "client": "voice",
+        "kind": "question",
+        "text": "merge them",
+        "answer": "Merged.",
+        "outcome": "ok",
+        "latency_ms": 900,
+        "error": None,
+        "details": {},
+        "steps": [step | {"duration_ms": 5, "detail": detail}],
+    }
+
+    # Act
+    entry = describe(row, IST, NOW)
+
+    # Assert
+    assert entry["steps"][0]["title"] == title
+    assert not entry["failed"]
+
+
+@pytest.mark.parametrize(
     ("text", "kept", "gone"),
     [
         ("Authorization: Bearer abc.def.ghijklmnop", "Bearer [redacted]", "ghijklmnop"),
         ("api_key=XYZ123456", "api_key=[redacted]", "XYZ123456"),
+        ("login(password='hunter 2', n=1)", "password='[redacted]', n=1", "hunter"),
+        ('jar = {"x_cookie": "abc123"}', '"x_cookie": "[redacted]"', "abc123"),
+        ("{'token': 'it\\'s me'}", "{'token': '[redacted]'}", "me"),
+        ("author = 'Priya'", "author = 'Priya'", "[redacted]"),
         ("token ghp_abcdefghijklmnopqrstuvwxyz0123", "[api key]", "ghp_abc"),
         ("mail raj.kumar@example.com", "r***@example.com", "raj.kumar"),
         ("pay 4111-1111-1111-1111", "[card number]", "4111"),

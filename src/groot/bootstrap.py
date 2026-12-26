@@ -1,27 +1,37 @@
 """Composition root: the one place that wires settings, storage, tools, model and jobs."""
 
 import logging
-from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager, contextmanager
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import timedelta
+from functools import partial
 
+from groot.agent.code import CodeMode, kept_for_code
 from groot.agent.loop import AgentLoop
+from groot.agent.made import SAVE_TOOL, MadeTools
 from groot.config import Settings
 from groot.core.actions import ActionExecutor
 from groot.core.events import JobName
+from groot.core.finished import Finished
 from groot.core.handler import EventHandler
 from groot.core.history import History
 from groot.core.jobs.base import Job
 from groot.core.jobs.briefing import BriefingJob
+from groot.core.jobs.heads_up import HeadsUpJob
 from groot.core.jobs.learn import LearnJob
+from groot.core.jobs.made_tools import MadeToolsJob
 from groot.core.jobs.mail_alerts import MailAlertJob
 from groot.core.jobs.purge import PurgeJob
 from groot.core.jobs.reminders import ReminderJob
 from groot.core.memories import Memories
 from groot.core.tasks import TaskBoard
 from groot.core.todos import TodoList
-from groot.llm.registry import build_provider
+from groot.core.toolbox import Toolbox, after_confirming
+from groot.errors import ConfigError
+from groot.llm.base import StructuredModel
+from groot.llm.openai_compatible import local_text_provider
+from groot.llm.registry import build_provider, build_writer
 from groot.notify.registry import build_notifier
 from groot.storage.actions import ActionStore
 from groot.storage.database import connect
@@ -32,6 +42,7 @@ from groot.storage.trace import NO_TRACE, Trace, TraceLog, TraceLogHandler
 from groot.storage.writes import WriteLog
 from groot.tools.hub import ToolHub
 from groot.tools.registry import load_registry
+from groot.tools.sandbox import Sandbox
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +56,8 @@ class Services:
     tasks: TaskBoard
     history: History
     memories: Memories
+    toolbox: Toolbox
+    finished: Finished
 
 
 @asynccontextmanager
@@ -57,6 +70,48 @@ async def open_hub(settings: Settings) -> AsyncIterator[ToolHub]:
         servers = sorted({tool.server.name for tool in hub.registered()})
         log.info("connected %d tools from %s", len(hub.registered()), ", ".join(servers) or "none")
         yield hub
+
+
+@asynccontextmanager
+async def open_sandbox(settings: Settings, hub: ToolHub) -> AsyncIterator[Sandbox | None]:
+    """The sandbox, when code mode or made tools have a use for it and it starts here."""
+    code = settings.code_mode and bool(kept_for_code(hub))
+    if not code and not makes_tools(settings, hub):
+        yield None
+        return
+    async with AsyncExitStack() as stack:
+        try:
+            sandbox = await stack.enter_async_context(Sandbox(settings.sandbox_path))
+        except ConfigError as exc:
+            # Groot works without it: added tools are listed instead, and it makes none.
+            log.warning("code mode and made tools are off: %s", exc)
+            yield None
+            return
+        yield sandbox
+
+
+def makes_tools(settings: Settings, hub: ToolHub) -> bool:
+    return settings.make_tools and hub.lookup(SAVE_TOOL) is not None
+
+
+def code_mode(settings: Settings, hub: ToolHub, sandbox: Sandbox | None) -> CodeMode | None:
+    """Code mode, when it is on and there are tools it is worth having for."""
+    kept = kept_for_code(hub) if settings.code_mode else {}
+    if sandbox is None or not kept:
+        return None
+    log.info("code mode: %d tools are called from code", len(kept))
+    return CodeMode(hub, sandbox)
+
+
+async def made_tools(
+    settings: Settings, hub: ToolHub, sandbox: Sandbox | None, writer: Callable[[], StructuredModel]
+) -> MadeTools | None:
+    """The tools Groot makes for itself, when that is on and they can run."""
+    if sandbox is None or not makes_tools(settings, hub):
+        return None
+    made = MadeTools(hub, sandbox, writer, settings.tz)
+    await made.refresh()
+    return made
 
 
 @contextmanager
@@ -96,7 +151,14 @@ def open_journal(settings: Settings) -> Iterator[Journal | None]:
 async def open_services(settings: Settings) -> AsyncIterator[Services]:
     conn = connect(settings.db_path)
     try:
-        async with open_hub(settings) as hub:
+        async with (
+            open_hub(settings) as hub,
+            open_sandbox(settings, hub) as sandbox,
+            AsyncExitStack() as stack,
+        ):
+            local = local_text_provider(settings)
+            if local is not None:
+                stack.push_async_callback(local.client().close)
             with open_trace(settings) as trace, open_journal(settings) as journal:
                 provider = build_provider(settings)
                 log.info("model: %s %s", provider.name, provider.model)
@@ -105,6 +167,7 @@ async def open_services(settings: Settings) -> AsyncIterator[Services]:
                 writes = WriteLog(conn)
                 notifier = build_notifier(settings)
                 memories = Memories(hub)
+                request_log = RequestLog(conn)
                 jobs: dict[JobName, Job] = {
                     "morning_briefing": BriefingJob(
                         hub=hub,
@@ -117,6 +180,14 @@ async def open_services(settings: Settings) -> AsyncIterator[Services]:
                     "reminders": ReminderJob(
                         hub=hub, notifier=notifier, aloud=settings.reminders_aloud
                     ),
+                    "heads_up": HeadsUpJob(
+                        hub=hub,
+                        notifier=notifier,
+                        log=proactive,
+                        requests=request_log,
+                        per_day=settings.heads_ups_per_day,
+                        quiet_hours=settings.quiet_window,
+                    ),
                     "purge": PurgeJob(
                         log=proactive,
                         actions=action_store,
@@ -126,6 +197,7 @@ async def open_services(settings: Settings) -> AsyncIterator[Services]:
                         trace_retention=timedelta(days=settings.trace_retention_days),
                         journal=journal,
                         journal_retention=timedelta(days=settings.journal_days),
+                        hub=hub,
                     ),
                 }
                 if journal is not None:
@@ -136,6 +208,8 @@ async def open_services(settings: Settings) -> AsyncIterator[Services]:
                         writes=writes,
                         profile_path=settings.profile_path,
                     )
+                writer = partial(build_writer, settings, provider)
+                made = await made_tools(settings, hub, sandbox, writer)
                 agent = AgentLoop(
                     provider,
                     hub,
@@ -146,22 +220,62 @@ async def open_services(settings: Settings) -> AsyncIterator[Services]:
                     background_rounds=settings.background_max_steps,
                     trace=trace,
                     learns=settings.learns and settings.scheduler_enabled,
+                    code=code_mode(settings, hub, sandbox),
+                    made=made,
                 )
-                request_log = RequestLog(conn)
+                if made is not None:
+                    jobs["made_tools"] = MadeToolsJob(
+                        hub=hub,
+                        agent=agent,
+                        provider=provider,
+                        notifier=notifier,
+                        quiet_hours=settings.quiet_window,
+                    )
                 board = TaskBoard(hub)
+                finished = Finished()
+                handler = EventHandler(
+                    settings,
+                    agent,
+                    request_log,
+                    jobs,
+                    board,
+                    trace,
+                    journal,
+                    local=local,
+                    finished=finished,
+                )
+                await handler.tell_cut_off()
+                stack.push_async_callback(handler.close)
                 yield Services(
-                    handler=EventHandler(settings, agent, request_log, jobs, board, trace, journal),
+                    handler=handler,
                     request_log=request_log,
                     actions=ActionExecutor(
                         hub,
                         action_store,
                         ttl=timedelta(minutes=settings.action_ttl_minutes),
                         trace=trace,
+                        then=after_confirming(agent),
                     ),
                     todos=TodoList(hub),
                     tasks=board,
                     history=History(hub, writes, action_store),
                     memories=memories,
+                    toolbox=Toolbox(
+                        hub,
+                        agent.made_changed,
+                        works=made is not None,
+                        why_not=_why_none_run(settings, sandbox),
+                    ),
+                    finished=finished,
                 )
     finally:
         conn.close()
+
+
+def _why_none_run(settings: Settings, sandbox: Sandbox | None) -> str:
+    """Why no made tool runs here, for the page that lists them. Empty when they do."""
+    if not settings.make_tools:
+        return "Making tools is turned off."
+    if sandbox is None:
+        return "The sandbox made tools run in doesn't start on this machine."
+    return ""

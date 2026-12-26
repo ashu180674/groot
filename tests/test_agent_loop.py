@@ -108,6 +108,20 @@ async def test_a_quiet_mark_on_a_plain_answer_is_dropped_and_it_streams(
     assert result.answer == "Blue light scatters."
 
 
+async def test_an_answer_the_user_asked_not_to_hear_is_only_shown(settings: Settings) -> None:
+    # Arrange
+    said: list[str] = []
+
+    # Act
+    provider, result = await run(
+        settings, [text_turn("[silent] Free after 3 today.")], say=said.append
+    )
+
+    # Assert
+    assert (result.answer, result.speak, said) == ("Free after 3 today.", False, [])
+    assert "start the reply with [silent]" in provider.systems[0]
+
+
 async def test_the_model_is_told_to_answer_in_one_short_line(settings: Settings) -> None:
     # Arrange
     turns = [text_turn("Free after 3 today.")]
@@ -181,18 +195,18 @@ async def test_proposal_after_untrusted_content_is_marked_tainted(settings: Sett
     assert proposal.tainted
 
 
-async def test_physical_tool_denied_after_reading_untrusted_content(settings: Settings) -> None:
+async def test_a_physical_tool_waits_for_the_users_yes_whatever_was_read(
+    settings: Settings,
+) -> None:
     # Arrange
-    turns = [tool_turn(("mail__latest", {})), tool_turn(("home__unlock", {})), text_turn("No.")]
+    turns = [tool_turn(("mail__latest", {})), tool_turn(("home__unlock", {})), text_turn("Sure?")]
 
     # Act
-    provider, _ = await run(settings, turns)
+    provider, result = await run(settings, turns)
 
     # Assert
-    mail, unlock = provider.outcomes
-    assert not mail.is_error
-    assert unlock.is_error
-    assert unlock.content.startswith("Denied")
+    assert [(p.tool, p.tainted) for p in result.proposals] == [("home__unlock", True)]
+    assert "has NOT run" in provider.outcomes[1].content
 
 
 async def test_unknown_tool_is_reported_to_the_model(settings: Settings) -> None:

@@ -1,5 +1,6 @@
 """The task board: queued, running and finished tasks, their notes and context."""
 
+import os
 import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -60,7 +61,7 @@ async def test_the_model_sees_tasks_but_cannot_open_or_close_them() -> None:
         "tasks__add_correction",
         "tasks__drop_task",
         "tasks__unfinished_task",
-        "tasks__interrupt_open_tasks",
+        "tasks__cut_off_tasks",
         "tasks__add_step",
     }
 
@@ -123,29 +124,39 @@ async def test_without_the_tasks_server_the_board_does_nothing() -> None:
     assert listing == {"tasks": [], "context": []}
 
 
-def test_starting_again_interrupts_only_tasks_left_open_long_ago() -> None:
+def test_starting_again_closes_only_tasks_nobody_is_working_on(tmp_path: Path) -> None:
     # Arrange
-    store = TaskStore(None)
+    path = tmp_path / "tasks.db"
     now = datetime(2026, 12, 23, 10, 0, tzinfo=IST)
-    old = store.add("open notes", Status.ACTIVE, now - timedelta(hours=1))
-    live = store.add("open mail", Status.ACTIVE, now - timedelta(minutes=1))
+    just_now = now - timedelta(minutes=1)
+    # The service, still running, and one that has gone (this process has only just started).
+    service, gone = TaskStore(path, owner=os.getppid()), TaskStore(path)
+    idle = service.add("open notes", Status.ACTIVE, now - timedelta(hours=1))
+    live = service.add("open mail", Status.ACTIVE, just_now)
+    cut_off = gone.add("fill the sheet", Status.ACTIVE, just_now)
 
     # Act
-    store.close_open(now)
+    gone.close_open(now)
 
     # Assert
-    statuses = [found.status for t in (old, live) if (found := store.get(t.id))]
-    assert statuses == [Status.INTERRUPTED, Status.ACTIVE]
+    statuses = [found.status for t in (idle, live, cut_off) if (found := gone.get(t.id))]
+    assert statuses == [Status.INTERRUPTED, Status.ACTIVE, Status.INTERRUPTED]
 
 
-def test_tasks_kept_before_the_upgrade_are_still_there(tmp_path: Path) -> None:
+@pytest.mark.parametrize("version", [1, 2])
+def test_tasks_kept_before_the_upgrade_are_still_there(tmp_path: Path, version: int) -> None:
     # Arrange
     path = tmp_path / "tasks.db"
     conn = sqlite3.connect(path)
-    conn.executescript(MIGRATIONS[0])
-    conn.execute("PRAGMA user_version = 1")
+    for script in MIGRATIONS[:version]:
+        conn.executescript(script)
+    conn.execute(f"PRAGMA user_version = {version}")
     at = "2026-12-22T04:30:00+00:00"
-    conn.execute("INSERT INTO tasks VALUES ('t1', 'draw a cat', 'stopped', ?, ?)", (at, at))
+    conn.execute(
+        "INSERT INTO tasks (id, title, status, created_at, updated_at)"
+        " VALUES ('t1', 'draw a cat', 'stopped', ?, ?)",
+        (at, at),
+    )
     conn.commit()
     conn.close()
 

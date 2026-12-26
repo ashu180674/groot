@@ -5,7 +5,7 @@ Uses the Responses API. The conversation is kept server-side and chained with
 """
 
 import json
-from collections.abc import Iterator, Sequence
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import Any
 
@@ -15,6 +15,8 @@ from openai.types.responses import (
     Response,
     ResponseFunctionCallOutputItemListParam,
     ResponseInputParam,
+    ResponsesServerEvent,
+    ResponseStreamEvent,
     ResponseTextConfigParam,
 )
 from openai.types.shared_params import Reasoning
@@ -58,6 +60,7 @@ class OpenAIProvider(BaseLLMProvider):
         if not settings.openai_model:
             raise ConfigError("set GROOT_OPENAI_MODEL to use the openai provider")
         self._client = client
+        self._may_stream = True
 
     @property
     def model(self) -> str:
@@ -107,10 +110,14 @@ class OpenAIProvider(BaseLLMProvider):
         previous_response_id: str | None,
         text: ResponseTextConfigParam | None = None,
         effort: Effort | None = None,
+        on_text: TextSink | None = None,
     ) -> Response:
+        """The finished response, streamed when `on_text` wants the answer's
+        text as it arrives and the account may stream this model."""
         reasoning: Reasoning = {"effort": effort or self.settings.effort}
-        with mapped_errors("OpenAI", credentials_hint="check OPENAI_API_KEY"):
-            return await self.client().responses.create(
+
+        async def ask(*, streaming: bool) -> Response:
+            reply = await self.client().responses.create(
                 model=self.model,
                 instructions=instructions,
                 input=input,
@@ -119,7 +126,22 @@ class OpenAIProvider(BaseLLMProvider):
                 max_output_tokens=MAX_OUTPUT_TOKENS,
                 reasoning=reasoning,
                 text=openai.omit if text is None else text,
+                stream=streaming,
             )
+            if isinstance(reply, Response):
+                return reply
+            return await read_stream(reply, "OpenAI", on_text)
+
+        with mapped_errors("OpenAI", credentials_hint="check OPENAI_API_KEY"):
+            if on_text is not None and self._may_stream:
+                try:
+                    return await ask(streaming=True)
+                except openai.BadRequestError as exc:
+                    # OpenAI streams some models only to verified organizations.
+                    if exc.param != "stream":
+                        raise
+                    self._may_stream = False
+            return await ask(streaming=False)
 
 
 @contextmanager
@@ -135,6 +157,55 @@ def mapped_errors(service: str, *, credentials_hint: str) -> Iterator[None]:
         raise LLMError(f"{service} error {exc.status_code}: {exc.message}") from exc
     except openai.APIConnectionError as exc:
         raise LLMError(f"Could not reach {service}.") from exc
+
+
+class AnswerText:
+    """Passes on the text of the model's answer as it is written.
+
+    What it writes ahead of a tool call ("I'll open Safari.") comes first and
+    looks the same, so only a message the service marks as the final answer is
+    passed on. Without a mark nothing is: the caller has the whole reply at the end.
+    """
+
+    def __init__(self, on_text: TextSink | None) -> None:
+        self._on_text = on_text
+        self._answers: set[str] = set()
+
+    def feed(self, event: ResponseStreamEvent | ResponsesServerEvent) -> None:
+        if self._on_text is None:
+            return
+        if event.type == "response.output_item.added":
+            if event.item.type == "message" and event.item.phase == "final_answer":
+                self._answers.add(event.item.id)
+        elif event.type == "response.output_text.delta" and event.item_id in self._answers:
+            self._on_text(event.delta)
+
+
+async def read_stream(
+    stream: AsyncIterator[ResponseStreamEvent],
+    service: str,
+    on_text: TextSink | None,
+    *,
+    explained: Mapping[str, str] | None = None,
+) -> Response:
+    """The finished response of a stream, its answer passed on as it arrives.
+
+    A response that stopped early (`response.incomplete`) is returned for the
+    caller to map; a failed or broken stream is an LLMError, in the words
+    `explained` has for its code. Shared with the ChatGPT-plan adapter.
+    """
+    answer = AnswerText(on_text)
+    async for event in stream:
+        answer.feed(event)
+        if event.type in ("response.completed", "response.incomplete"):
+            return event.response
+        if event.type == "response.failed":
+            error = event.response.error
+            raise LLMError(f"{service} failed: {error.message if error else 'unknown'}")
+        if event.type == "error":
+            known = (explained or {}).get(event.code or "")
+            raise LLMError(known or f"{service} error: {event.message}")
+    raise LLMError(f"The {service} reply was cut off; try again.")
 
 
 class OpenAISession(LLMSession):
@@ -189,6 +260,7 @@ class OpenAISession(LLMSession):
             tools=self._tools,
             previous_response_id=self._previous_id,
             effort=self._effort,
+            on_text=on_text,
         )
         self._previous_id = response.id
         self._pending = []

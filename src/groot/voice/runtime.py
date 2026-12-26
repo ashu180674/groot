@@ -3,9 +3,11 @@
 It holds no client's logic. A client sends commands (hold to talk, arm, stop)
 and gets events back (state, loudness, what was heard, the reply); the engines
 are whatever the settings name. The Mac helper drives it over stdin and
-stdout; on a Raspberry Pi it runs on its own and `groot voice-ctl` drives it.
+stdout; on Linux (a Raspberry Pi, Ubuntu) it runs on its own and `groot voice-ctl`
+drives it.
 
 - **Hold:** `hold_start` opens the microphone; `hold_end` closes it and asks.
+- **Talk:** `talk` asks one question without a key to hold: a pause ends it.
 - **Armed:** `arm` listens for the wake phrase and drops everything else on the
   device. The wake phrase wakes it: it asks each thing said once you pause,
   and stays awake for follow-ups until `voice_awake_seconds` pass in silence
@@ -20,6 +22,9 @@ stdout; on a Raspberry Pi it runs on its own and `groot voice-ctl` drives it.
 - While an awake Groot speaks, the microphone stays open:
   Groot keeps speaking through noise and other speech, and stops to listen
   only at a stop phrase or the wake phrase (`barge.py`).
+- Long work goes on in the background, so Groot is free for the next question.
+  How it ended is shown at once and said when nobody is talking: never over the
+  user or an answer.
 """
 
 import contextlib
@@ -35,7 +40,8 @@ from typing import Any, Protocol
 
 from groot import client
 from groot.config import Settings
-from groot.domain.intent import Intent, classify, pause_scale
+from groot.domain.intent import Intent, answers, classify, pause_scale
+from groot.domain.text import truncate
 from groot.errors import GrootError, VoiceError
 from groot.voice.audio import FRAME_SECONDS, FrameSource, loudness
 from groot.voice.barge import after_interrupt, listen_over
@@ -49,7 +55,7 @@ from groot.voice.base import (
 )
 from groot.voice.chimes import Chimes, Cue
 from groot.voice.endpoint import Endpointer
-from groot.voice.phrases import after_wake, contains, is_only, phrases
+from groot.voice.phrases import after_wake, contains, is_only, only_wake, phrases
 from groot.voice.steer import SteerListener
 
 # Audio kept from while Groot spoke, so the stop phrase and what follows it
@@ -60,6 +66,10 @@ READ_TIMEOUT = 0.2
 FRAME_TIMEOUT = 3.0
 WAKE_RETRY_DELAYS = (0.25, 1.0, 2.0)
 JOIN_SECONDS = 5.0
+# Between two tries to hear of finished work while the service is away.
+RETRY_SECONDS = 3.0
+# How much of a question is said again before its answer.
+ABOUT_LIMIT = 60
 
 Emit = Callable[[dict[str, Any]], None]
 
@@ -69,7 +79,7 @@ Say = Callable[[str], None]
 
 class Service(Protocol):
     """What the runtime needs from Groot: asking, starting a conversation afresh,
-    and saying that a question is on its way."""
+    saying that a question is on its way, and hearing how background work ended."""
 
     def ask(self, event: dict[str, object], say: Say | None = None) -> dict[str, Any]:
         """The whole result. `say`, when given, gets each sentence of a spoken
@@ -80,12 +90,18 @@ class Service(Protocol):
 
     def prepare(self, *, in_session: bool) -> None: ...
 
+    def finished(self, after: str | None) -> dict[str, Any] | None:
+        """The next work that ended in the background, waiting a while for one.
+        `after` is the last one that was told."""
+        ...
+
 
 class HttpService:
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
 
     def ask(self, event: dict[str, object], say: Say | None = None) -> dict[str, Any]:
+        event = event | {"device": client.device_id(self._settings)}
         if say is None:
             return client.ask(self._settings, event)
         return client.ask_streaming(self._settings, event, say)
@@ -97,6 +113,9 @@ class HttpService:
         client.request(
             self._settings, "POST", "/conversation/prepare", {"in_session": in_session}, timeout=3
         )
+
+    def finished(self, after: str | None) -> dict[str, Any] | None:
+        return client.next_finished(self._settings, after)
 
 
 class Spoken:
@@ -110,6 +129,7 @@ class Spoken:
         self._said: list[str] = []
         # Something to say has come, or the reply has ended.
         self.ready = threading.Event()
+        # The service has finished the run: there is nothing left to stop there.
         self.ended = False
 
     @property
@@ -174,6 +194,10 @@ class _Stopped(VoiceError):
     """The current activity was ended: disarmed, or replaced by a new question."""
 
 
+class _News(Exception):
+    """Nobody is talking, and there is something to tell the user."""
+
+
 class VoiceRuntime:
     def __init__(
         self,
@@ -205,12 +229,19 @@ class VoiceRuntime:
         # Set while the helper needs the microphone or the speaker (a
         # confirmation card): a task's steer listener lets go of it meanwhile.
         self._yield_mic = threading.Event()
+        # What the helper's card on screen asks, to tell an answer from other talk.
+        self._card = ""
         # What was heard was meant for someone else: wait for the name again.
         self._overheard = False
         # The session ended from a steer ("that's all"): sleep after the answer.
         self._ended = False
         # A new command said while a task ran: asked as soon as that task stops.
         self._switch_to: str | None = None
+        # What ended in the background and is still to be said aloud.
+        self._news: deque[str] = deque()
+        self._closed = threading.Event()
+        # The activity was ended for a new question: what the last one asked for goes on.
+        self._replaced = False
         self._paused = False
         self._needs_reset = False
         # What hearing the latest question took, in ms, sent with it for `groot perf`.
@@ -224,6 +255,7 @@ class VoiceRuntime:
     def ready(self) -> None:
         """Only start listening once we own the control socket."""
         self._emit({"event": "ready", "armed": False})
+        self._background(self._hear_of_finished)
         if self._settings.voice_arm_at_start:
             self.handle({"command": "arm"})
 
@@ -257,6 +289,12 @@ class VoiceRuntime:
             case "hold_cancel":
                 self._hold_cancelled = True
                 self._hold_end.set()
+            case "talk":
+                if self._paused:
+                    raise VoiceError("wait for the typed request to finish before talking")
+                if self.armed:
+                    raise VoiceError("Groot is armed: say its name, or disarm it first")
+                self._start(self._talk, armed=False)
             case "arm" | "disarm" | "toggle" as action:
                 arm = not self.armed if action == "toggle" else action == "arm"
                 if arm and self._paused:
@@ -271,7 +309,7 @@ class VoiceRuntime:
             case "pause":
                 # A typed Mac request temporarily owns the control endpoint.
                 armed = self.armed
-                self._end_activity()
+                self._end_activity(replaced=True)
                 self.armed = armed
                 self._paused = True
                 self._set("paused")
@@ -293,7 +331,8 @@ class VoiceRuntime:
                     self._accepted.set()
             case "say":
                 self._yield_mic.set()
-                self._background(self._say, str(command.get("text", "")), command.get("id"))
+                self._card = str(command.get("text", ""))
+                self._background(self._say, self._card, command.get("id"))
             case "hear_one":
                 self._yield_mic.set()
                 self._hear_stop.set()
@@ -308,6 +347,7 @@ class VoiceRuntime:
                 raise VoiceError("unknown voice command")
 
     def close(self) -> None:
+        self._closed.set()
         with (
             self._lock,
             contextlib.closing(self._engines.synthesizer),
@@ -316,7 +356,7 @@ class VoiceRuntime:
             self._end_activity()
 
     def _start(self, activity: Callable[[], None], *, armed: bool) -> None:
-        self._end_activity()
+        self._end_activity(replaced=True)
         self._cancel.clear()
         self._stop_answer.clear()
         self._hold_end.clear()
@@ -327,7 +367,8 @@ class VoiceRuntime:
         self.state = "armed" if armed else "listening"
         self._activity.start()
 
-    def _end_activity(self) -> None:
+    def _end_activity(self, *, replaced: bool = False) -> None:
+        self._replaced = replaced
         self._cancel.set()
         self._stop_answer.set()
         self._hold_end.set()
@@ -339,6 +380,7 @@ class VoiceRuntime:
             if self._activity.is_alive():
                 raise VoiceError("the previous voice request is still stopping")
         self._activity = None
+        self._replaced = False
         _discard(self._hold_screen)
         self._hold_screen = None
 
@@ -363,6 +405,54 @@ class VoiceRuntime:
                 self._emit({"event": "error", "message": str(exc)})
 
         threading.Thread(target=run, daemon=True).start()
+
+    # Work that went on in the background
+
+    def _hear_of_finished(self) -> None:
+        """Hears how work in the background ended, for as long as the runtime runs. The
+        client shows it; what was asked aloud here is also said."""
+        told: str | None = None
+        while not self._closed.is_set():
+            try:
+                work = self._service.finished(told)
+            except GrootError:
+                # The service is away or starting: asking a question says so.
+                self._closed.wait(RETRY_SECONDS)
+                continue
+            if work is None:
+                continue
+            told, reply = work["id"], work["result"]
+            self._emit({"event": "finished", "text": work["question"], "reply": reply})
+            spoken = client.spoken_reply(reply)
+            if spoken and work["client"] in ("", self._abilities.name):
+                # It comes out of the blue: say what it is about, unless it does so itself.
+                about = f"About “{truncate(work['question'], ABOUT_LIMIT)}”: "
+                self._news.append(spoken if reply["outcome"] == "error" else about + spoken)
+                self._background(self._tell_when_quiet)
+
+    def _tell_when_quiet(self) -> None:
+        """Has the news said once nothing else is. While armed, the listening loop says
+        it itself (`_News`)."""
+        while self._news and not self._closed.is_set():
+            with self._lock:
+                busy = self._activity is not None and self._activity.is_alive()
+                if not (busy or self.armed or self._paused):
+                    self._start(self._tell_news, armed=False)
+                    return
+            self._closed.wait(READ_TIMEOUT)
+
+    def _tell_news(self) -> None:
+        news = self._take_news()
+        self._set("speaking")
+        self._speak_reply(news)
+        self._set("idle")
+
+    def _take_news(self) -> Spoken:
+        spoken = Spoken()
+        while self._news:
+            spoken.add(self._news.popleft())
+        spoken.end()
+        return spoken
 
     def _question_coming(self, *, in_session: bool) -> None:
         """The user has started speaking: the service gets the model ready
@@ -399,10 +489,26 @@ class VoiceRuntime:
         self._thinking()
         question = self._transcribed(stream, pause=0.0)
         self._check()
+        self._reply_to(question, screen=self._hold_screen)
+
+    def _talk(self) -> None:
+        self._engines.chimes.play(Cue.LISTEN)
+        self._set("listening")
+        with self._microphone() as source:
+            question = self._hear(source, [], in_session=False)
+        if question is None:
+            self._engines.chimes.play(Cue.ASLEEP)
+            self._set("idle")
+            return
+        self._thinking()
+        self._reply_to(question, screen=None)
+
+    def _reply_to(self, question: str, *, screen: str | None) -> None:
+        """Answers one question asked on its own, outside a conversation."""
         if not question:
             self._speak("I didn't catch that.")
         else:
-            spoken = self._answer(question, screen=self._hold_screen, in_session=False)
+            spoken = self._answer(question, screen=screen, in_session=False)
             if spoken is not None:
                 self._set("speaking")
                 self._speak_reply(spoken)
@@ -427,6 +533,11 @@ class VoiceRuntime:
                         self._engines.chimes.play(Cue.ARMED)
                         announce = False
                     said = self._wait_for_wake(source)
+                    question = after_wake(said, self._wake_phrases) if said is not None else None
+                    if question == "":
+                        # Only the name was heard, and the request may already be
+                        # under way: go on listening on the same microphone.
+                        question = self._hear(source, [])
             except VoiceError:
                 self._check()
                 # Reopen both ends after a device change or a speech helper
@@ -440,9 +551,12 @@ class VoiceRuntime:
                 self._cancel.wait(WAKE_RETRY_DELAYS[failures])
                 failures += 1
                 continue
+            except _News:
+                # Said as part of being awake, so the user can answer it.
+                question = ""
             failures = 0
-            if said is not None:
-                self._awake(after_wake(said, self._wake_phrases))
+            if question is not None:
+                self._awake(question)
             self._engines.chimes.play(Cue.ASLEEP)
 
     def _wait_for_wake(self, source: FrameSource) -> str | None:
@@ -453,6 +567,8 @@ class VoiceRuntime:
         missed = 0
         try:
             while True:
+                if self._news:
+                    raise _News
                 frame = self._read(source)
                 if frame is None:
                     # Even a silent room supplies PCM. A dead callback can
@@ -515,6 +631,10 @@ class VoiceRuntime:
             self._check()
             if is_only(said, self._sleep_phrases):
                 return
+            if only_wake(said, self._wake_phrases):
+                # Called by name, with the request still to come.
+                self._engines.chimes.play(Cue.LISTEN)
+                said, named = "", True
             if (
                 said
                 and classify(said) is Intent.FILLER
@@ -550,10 +670,18 @@ class VoiceRuntime:
                 # Esc or talking over the answer can end playback before the
                 # service finishes. Stop that turn before hearing another.
                 self._abandon()
-                if over:
-                    self._engines.chimes.play(Cue.LISTEN)
-                self._set("listening")
-                said = self._hear(source, over)
+                while True:
+                    if over:
+                        self._engines.chimes.play(Cue.LISTEN)
+                    self._set("listening")
+                    try:
+                        said = self._hear(source, over)
+                        break
+                    except _News:
+                        # It came out of the blue: what is said next may be to anyone.
+                        asked = spoken = self._take_news()
+                        named = False
+                        over = self._speak_over(source, spoken)
             if said and over and spoken is not None:
                 said = after_interrupt(said, spoken.text, self._stop_phrases, self._sleep_phrases)
 
@@ -584,6 +712,7 @@ class VoiceRuntime:
         live: TranscriptStream | None = None,
         *,
         fallback: TranscriptStream | None = None,
+        in_session: bool = True,
     ) -> str | None:
         """One thing said, ended by a pause; None after the configured time without words."""
         stream = live or self._engines.transcriber.open()
@@ -601,9 +730,11 @@ class VoiceRuntime:
                 # transcript and time the pause from the detected wake word.
                 endpointer.heard(at)
             while True:
+                if self._news and in_session and not endpointer.started:
+                    raise _News
                 if endpointer.started and not coming:
                     coming = True
-                    self._question_coming(in_session=True)
+                    self._question_coming(in_session=in_session)
                 fresh = self._read(source)
                 if fresh is None:
                     continue
@@ -615,8 +746,7 @@ class VoiceRuntime:
                 endpointer.sounded(at, level)
                 if stream.feed(fresh):
                     endpointer.heard(at)
-                    if self._engines.transcriber.streams_words:
-                        endpointer.adjust(pause_scale(stream.partial()))
+                endpointer.adjust(pause_scale(stream.so_far()))
                 if endpointer.finished(at):
                     return self._transcribed(stream, pause=endpointer.pause_used)
                 if not endpointer.started and at >= self._settings.voice_awake_seconds:
@@ -663,7 +793,17 @@ class VoiceRuntime:
                         if endpointer.finished(at):
                             text = stream.finish()
                             if not stop.is_set():
-                                self._emit({"event": "heard_one", "text": text, "id": identifier})
+                                self._emit(
+                                    {
+                                        "event": "heard_one",
+                                        "text": text,
+                                        "id": identifier,
+                                        # More than a yes or no counts only when it is
+                                        # said to the card, not to someone in the room.
+                                        "addressed": contains(text, self._wake_phrases)
+                                        or answers(text, self._card),
+                                    }
+                                )
                             return
                 finally:
                     if stop.is_set():
@@ -697,7 +837,14 @@ class VoiceRuntime:
         self._turn += 1
         self._accepted.clear()
         self._can_fill = self._abilities.can_fill
-        self._emit({"event": "heard", "text": question, "turn": self._turn})
+        self._emit(
+            {
+                "event": "heard",
+                "text": question,
+                "turn": self._turn,
+                "overhearing": overhearing,
+            }
+        )
         timings, self._timings = self._timings, {}
         waited = time.monotonic()
         if self._abilities.can_control or self._abilities.can_fill:
@@ -743,6 +890,7 @@ class VoiceRuntime:
                     # Part of the reply is being said: say what went wrong too.
                     self._emit({"event": "error", "message": f"Groot could not answer. {exc}"})
             else:
+                spoken.ended = True
                 if self._inflight is spoken and not self._stop_answer.is_set():
                     self._needs_reset = False
                     self._overheard = reply.get("outcome") == "overheard"
@@ -764,7 +912,8 @@ class VoiceRuntime:
 
     def _abandon(self) -> None:
         """Tells the service to stop the run this device stopped waiting for
-        (Esc, disarm). Nothing happens if it had already finished."""
+        (Esc, disarm), or only to make way for the user's next question. Nothing
+        happens if it had already finished."""
         spoken, self._inflight = self._inflight, None
         if spoken is None or spoken.ended:
             return
@@ -774,6 +923,7 @@ class VoiceRuntime:
             "voice_turn": spoken.turn,
             "client": self._abilities.name,
             "steer": True,
+            "make_way": self._replaced,
             "can_control": self._abilities.can_control,
             "in_session": True,
         }
@@ -804,13 +954,13 @@ class VoiceRuntime:
 
             self._background(send)
 
-        def switch(text: str) -> None:
+        def switch(text: str, make_way: bool) -> None:
             # Sent before the next task starts (this thread starts it), so the
             # stop can only land on the task it is meant for. A steer returns
             # at once.
             self._switch_to = text
             try:
-                self._service.ask(event("stop"))
+                self._service.ask(event("stop") | {"make_way": make_way})
             except GrootError as exc:
                 self._emit({"event": "error", "message": str(exc)})
 
@@ -920,9 +1070,10 @@ class VoiceRuntime:
         try:
             self._service.reset()
             self._needs_reset = False
-        except GrootError as exc:
+        except GrootError:
+            # The service may still be starting. The first question asks for a new
+            # conversation instead, and says so if the service is down.
             self._needs_reset = True
-            self._emit({"event": "error", "message": f"Groot can't start a conversation. {exc}"})
 
     def _set(self, state: str) -> None:
         self.state = state

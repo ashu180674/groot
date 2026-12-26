@@ -22,6 +22,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var settingsWindow: SettingsWindow?
     private var logsWindow: LogsWindow?
     private var typedBusy = false
+    /// Counts typed questions, so one that made way for the next leaves it alone.
+    private var typedTurn = 0
+    /// The service being told that the last question makes way for the next.
+    private var makingWay: Task<Void, Never>?
+    /// What the voice question asked for goes on in the background.
+    private var voiceGoesOn = false
     private var tmpDir: URL?
     private var holding: Hotkeys.Key?
     private var pressedAt = Date.distantPast
@@ -174,7 +180,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         switch key {
         // While a confirmation is on screen Groot is already listening for its
         // answer: holding the talk keys must not stop the task instead.
-        case .talk, .talkScreen: if !armed, !typedBusy, !control.isAsking { startListening(key) }
+        case .talk, .talkScreen: if !armed, !control.isAsking { startListening(key) }
         case .session:
             guard !sessionKeyDown else { return }
             sessionKeyDown = true
@@ -189,7 +195,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func startListening(_ key: Hotkeys.Key) {
         guard holding == nil else { return }
         guard voice.ready else { problem(voice.issue ?? "Voice is starting. Try again in a moment."); return }
-        stopAnswer()
+        makeWay()
+        voice.send("resume")
         holding = key
         pressedAt = Date()
         focus = FocusTarget.current()
@@ -222,9 +229,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func toggleSession() {
-        guard holding == nil, !typedBusy else { return }
+        guard holding == nil else { return }
         guard voice.ready else { problem(voice.issue ?? "Voice is starting. Try again in a moment."); return }
-        stopAnswer()
+        if armed, !typedBusy {
+            stopAnswer()
+        } else {
+            makeWay()
+            voice.send("resume")
+        }
         voice.send("toggle")
     }
 
@@ -260,7 +272,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 voiceAnswering = true
                 hotkeys?.setEscape(true)
                 setStatus(.listening)
-            case "speaking": if voiceAnswering { setStatus(.speaking) }
+            case "speaking":
+                // Also without a question: how work in the background ended.
+                voiceAnswering = true
+                hotkeys?.setEscape(true)
+                setStatus(.speaking)
             case "stopped": finishVoice(); setStatus(.stopped)
             case "error": finishVoice(); setStatus(.error)
             default: finishVoice(); setStatus(.idle)
@@ -272,15 +288,28 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             if armed { focus = FocusTarget.current() }
             voiceQuestion = event.text ?? ""
-            control.begin()
-            voice.send("proceed", ["turn": turn, "can_fill": focus != nil])
+            voiceGoesOn = false
+            Task {
+                // Not before the last question is off the Mac: none of its steps may
+                // pass for one of this one's.
+                await makingWay?.value
+                guard voiceAnswering else { return }
+                control.begin(saying: event.text ?? "", deliberate: event.overhearing == false)
+                voice.send("proceed", ["turn": turn, "can_fill": focus != nil])
+            }
+        case "steer":
+            // "Okay", "go on" and "then open…" take nothing back.
+            guard voiceAnswering, !["filler", "resume", "queue"].contains(event.intent) else { return }
+            control.steered(saying: event.text ?? "", deliberate: event.overhearing == false)
         case "reply":
+            // Also when another question took its place: it runs only while it is followed.
+            if let task = event.reply?.background { follow(task) }
             guard voiceAnswering, let reply = event.reply else { return }
             control.end()
-            if let task = reply.background { follow(task) }
+            voiceGoesOn = reply.goesOn
             if let text = reply.fill, let target = focus {
                 Task {
-                    let result = await Filler.perform(text, into: target)
+                    let result = await fill(text, into: target)
                     if result != "Filled." { tell(result) }
                 }
             }
@@ -291,9 +320,50 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 tell(reply.answer, question: voiceQuestion)
             }
             Task { await refreshProposals() }
+        case "finished":
+            if let reply = event.reply { finished(reply, question: event.text ?? "") }
         case "error":
             if !control.isAsking { tell(event.message ?? "Voice failed.") }
         default: break
+        }
+    }
+
+    /// What went on in the background is done. It shows beside whatever the user does
+    /// now and never takes the keyboard; the voice runtime says it when nobody is talking.
+    private func finished(_ reply: Reply, question: String) {
+        // Esc has nothing left to say about it.
+        voiceGoesOn = false
+        chime("Glass")
+        Task {
+            await refreshProposals()
+            if reply.proposals.isEmpty {
+                tell(reply.answer, question: question, heading: question)
+                return
+            }
+            panel.whenFree { [weak self] in
+                guard let self else { return }
+                // Some may have been decided from the menu by now.
+                let waiting = reply.proposals.filter { asked in self.proposals.contains { $0.id == asked.id } }
+                let answer = Answer(question: question, text: reply.answer, note: nil, waiting: waiting)
+                self.panel.show(.answer(answer), focus: false)
+            }
+        }
+    }
+
+    /// The user has something new to say while Groot works: what it does goes on in the
+    /// background. Only a task on this Mac can't, and ends.
+    private func makeWay() {
+        // The runtime tells the service itself as it takes the next question.
+        if voiceAnswering { finishVoice() }
+        guard typedBusy else { return }
+        typedTurn += 1
+        typedBusy = false
+        answering = nil
+        control.stop()
+        control.end()
+        hotkeys?.setEscape(false)
+        makingWay = Task {
+            _ = await Groot.run(["ask", "--client", "helper", "--control", "--steer", "--make-way", "--", "stop"])
         }
     }
 
@@ -303,7 +373,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             voice.send("stop")
             finishVoice()
             setStatus(.stopped)
-            tell("Stopped.")
+            tell(voiceGoesOn ? "I’m still working on it in the background." : "Stopped.")
         }
         guard typedBusy else { return }
         control.stop()
@@ -318,16 +388,22 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: Typed questions
 
-    private func ask(_ question: String, screen: URL?, target: FocusTarget?) async {
-        stopped = false
-        setStatus(.thinking)
-        var args = ["ask", "--client", "helper", "--json", "--control"]
-        if target != nil { args.append("--fill") }
+    private func ask(_ question: String, screen: URL?, target: FocusTarget?, turn: Int) async {
+        var args = ["ask", "--client", "helper", "--json", "--background"]
         if let screen { args += ["--screen", screen.path] }
-        hotkeys?.setEscape(true)
-        control.begin()
+        // Once it has made way, even before it is sent, it is asked without the Mac:
+        // that belongs to the question after it.
+        if turn == typedTurn {
+            stopped = false
+            setStatus(.thinking)
+            args.append("--control")
+            if target != nil { args.append("--fill") }
+            hotkeys?.setEscape(true)
+            control.begin(saying: question, deliberate: true)
+        }
         let output = await Groot.run(
             args + ["--", question], started: { [weak self] process in
+                if let self, self.typedTurn != turn { return }
                 guard let self, self.typedBusy, !self.stopped else {
                     if process.isRunning { process.interrupt() }
                     return
@@ -335,25 +411,34 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.answering = process
             })
         Self.discard(screen)
+        let reply = try? JSONDecoder().decode(Reply.self, from: Data(output.stdout.utf8))
+        guard turn == typedTurn else {
+            // It made way for another question. Done all the same, its answer still counts.
+            if let reply, reply.outcome == "ok" { finished(reply, question: question) }
+            if let task = reply?.background { follow(task) }
+            return
+        }
         control.end()
         answering = nil
         hotkeys?.setEscape(false)
         if stopped {
             panel.hide()
             tell("Stopped.")
-        } else if output.status == 0, let reply = try? JSONDecoder().decode(Reply.self, from: Data(output.stdout.utf8)) {
+        } else if output.status == 0, let reply {
             if let task = reply.background { follow(task) }
             var filled: String?
-            if let text = reply.fill, let target { filled = await Filler.perform(text, into: target) }
+            if let text = reply.fill, let target { filled = await fill(text, into: target) }
             setStatus(.idle)
-            panel.model.draft = ""
+            // The next question may be half typed by now.
+            if !panel.isInUse { panel.model.draft = "" }
             let note = filled.map { $0 == "Filled." ? "Typed into the field you were in." : $0 }
             if reply.proposals.isEmpty {
                 tell(reply.answer, question: question, note: note)
             } else {
                 // Writes wait for the user's yes: they stay in the centre.
                 let answer = Answer(question: question, text: reply.answer, note: note, waiting: reply.proposals)
-                panel.show(.answer(answer), focus: filled == nil && !control.didControl)
+                let focus = filled == nil && !control.didControl && !panel.isInUse
+                panel.whenFree { [weak self] in self?.panel.show(.answer(answer), focus: focus) }
             }
         } else {
             problem("Groot couldn't answer. \(output.error)")
@@ -425,6 +510,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// Types the answer's text into the field the user was in.
+    private func fill(_ text: String, into target: FocusTarget) async -> String {
+        let result = await Filler.perform(text, into: target)
+        if result == "Filled." { control.filled(in: target.pid) }
+        return result
+    }
+
     private static func discard(_ file: URL?) {
         if let file { try? FileManager.default.removeItem(at: file) }
     }
@@ -433,8 +525,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func askTyped() {
         let model = panel.model
         if panel.isVisible {
-            if model.mode.isThinking { return }
-            if model.mode.hasField {
+            if model.mode.hasField, !model.mode.isThinking {
                 panel.hide()
                 return
             }
@@ -451,9 +542,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// The panel's question, asked: it stays on screen while Groot thinks, but
     /// hands the keyboard back so a fill or a step lands in the app you were in.
     private func submitTyped(_ question: String, includeWindow: Bool) {
-        guard !typedBusy, holding == nil else { return }
-        stopAnswer()
+        guard holding == nil else { return }
+        makeWay()
         typedBusy = true
+        typedTurn += 1
+        let turn = typedTurn
         voice.send("pause")
         if buddy.isEnabled {
             // The buddy by the cursor shows Groot working; the centre stays clear.
@@ -466,19 +559,22 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let target = typedTarget
         Task {
             defer {
-                typedBusy = false
-                voice.send("resume")
+                if turn == typedTurn {
+                    typedBusy = false
+                    voice.send("resume")
+                }
             }
+            await makingWay?.value
             var screen: URL?
             if includeWindow {
-                setStatus(.thinking)
+                if turn == typedTurn { setStatus(.thinking) }
                 guard let front, let tmpDir, let captured = await ScreenGrab.capture(pid: front, into: tmpDir) else {
                     problem("Groot couldn't see that window. Allow Accessibility and Screen Recording from Groot's menu.")
                     return
                 }
                 screen = captured
             }
-            await ask(question, screen: screen, target: target)
+            await ask(question, screen: screen, target: target, turn: turn)
         }
     }
 
@@ -491,13 +587,17 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Task { await panel.model.todos.refresh() }
     }
 
-    /// Runs or rejects a reviewed write, exactly as it was shown, and says how it went.
+    /// Runs or rejects a reviewed write, exactly as it was shown. The panel is free for
+    /// something else meanwhile; how it went is said once it is known.
     private func decide(_ proposal: Proposal, run: Bool) {
-        panel.model.busy = true
+        panel.hide()
         Task {
+            if run && proposal.isMadeTool {
+                tell("Running it. I’ll show you what it returns.")
+                await firstRun(proposal)
+                return
+            }
             let output = await Groot.run(run ? ["confirm", proposal.id, "--yes"] : ["reject", proposal.id])
-            panel.model.busy = false
-            panel.hide()
             if output.status == 0 {
                 let outcome = output.stdout.split(separator: "\n").last.map(String.init) ?? ""
                 tell(outcome.isEmpty ? (run ? "Done." : "Rejected.") : outcome, title: run ? "Done" : "Rejected")
@@ -507,6 +607,20 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             await refreshProposals()
         }
+    }
+
+    /// Saves a tool Groot made and shows all that its first run returned: that is
+    /// the answer to what was asked.
+    private func firstRun(_ proposal: Proposal) async {
+        let output = await Groot.run(["confirm", proposal.id, "--json"])
+        let outcome = try? JSONDecoder().decode(ActionOutcome.self, from: Data(output.stdout.utf8))
+        if output.status == 0, let outcome {
+            let failed = outcome.status != "executed"
+            tell(outcome.output, title: failed ? "Couldn't run it" : MadeTool.words(proposal.arguments["name"]?.text ?? "Done"), failed: failed)
+        } else {
+            tell("Couldn't run it. \(output.error)", title: "Couldn't run it", failed: true)
+        }
+        await refreshProposals()
     }
 
     // MARK: Menu
@@ -548,6 +662,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 hotkey: .session))
         menu.addItem(item("New Conversation", #selector(newConversation)))
         menu.addItem(item("To-dos", #selector(showTodos), hotkey: .todos))
+        menu.addItem(item("Tasks", #selector(showTasks)))
         menu.addItem(item("Changes in the Last Day", #selector(showHistory)))
         if let hotkeys {
             menu.addItem(.separator())
@@ -601,6 +716,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func typeQuestion() { askTyped() }
     @objc private func showTodos() { toggleTodos() }
+
+    /// What Groot is doing, has queued and did last, with your corrections.
+    @objc private func showTasks() {
+        panel.show(.tasks)
+        Task { await panel.model.tasks.refresh() }
+    }
 
     /// What Groot changed in the last day: reminders, to-dos, memory, fills and holds.
     @objc private func showHistory() {
@@ -702,36 +823,37 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if buddy.say(message) {
             hideMessagePanel()
         } else {
-            panel.show(.problem(message))
+            panel.whenFree { [weak self] in self?.panel.show(.problem(message)) }
         }
     }
 
     /// What Groot has to tell you goes beside the buddy and fades; the centre
     /// panel is only for what needs your yes. With the buddy off, the panel
     /// shows it instead (and fades it too).
+    /// `heading` goes above it, for something the user isn't waiting for.
     private func tell(
-        _ text: String, question: String = "", note: String? = nil, title: String? = nil, failed: Bool = false
+        _ text: String, question: String = "", note: String? = nil, title: String? = nil, failed: Bool = false,
+        heading: String? = nil
     ) {
         let shown = [text, note ?? ""].filter { !$0.isEmpty }.joined(separator: "\n")
         guard !shown.isEmpty else { return }
-        if buddy.say(shown) {
+        if buddy.say([heading ?? "", shown].filter { !$0.isEmpty }.joined(separator: "\n")) {
             hideMessagePanel()
-        } else if let title {
-            panel.show(.result(title: title, text: shown, failed: failed), focus: false)
         } else {
-            panel.show(.answer(Answer(question: question, text: text, note: note, waiting: [])), focus: false)
+            let mode: PanelMode =
+                if let title {
+                    .result(title: title, text: shown, failed: failed)
+                } else {
+                    .answer(Answer(question: question, text: text, note: note, waiting: []))
+                }
+            panel.whenFree { [weak self] in self?.panel.show(mode, focus: false) }
         }
     }
 
     /// Takes away a panel that only showed a question or a message, never one
     /// that waits for the user.
     private func hideMessagePanel() {
-        guard panel.isVisible else { return }
-        switch panel.model.mode {
-        case .thinking, .problem, .result: panel.hide()
-        case .answer(let answer) where answer.waiting.isEmpty: panel.hide()
-        default: break
-        }
+        if panel.isVisible, !panel.isInUse { panel.hide() }
     }
 
 }
@@ -776,6 +898,7 @@ enum Main {
             let fill = FillRules.selfTest()
             let control = ControlRules.selfTest()
             let confirm = SpokenAnswer.selfTest()
+            let consent = Consent.selfTest()
             let input = ControlInputTests.run()
             let held = ControlHeldTests.run()
             let names = SpokenName.selfTest()
@@ -784,10 +907,11 @@ enum Main {
             let covering = Covering.selfTest()
             let annotate = AnnotationTests.run()
             let review = ReviewCountdown.selfTest()
+            let made = MadeTool.selfTest()
             let geometry = MainActor.assumeIsolated { GeometryTests.run() }
             let buddy = MainActor.assumeIsolated { BuddyTests.run() }
             let logs = LogParserTests.run()
-            exit(fill && control && confirm && input && held && names && menus && outline && covering && annotate && review && geometry && logs && buddy ? 0 : 1)
+            exit(fill && control && confirm && consent && input && held && names && menus && outline && covering && annotate && review && made && geometry && logs && buddy ? 0 : 1)
         }
         if arguments.count >= 3, arguments[1] == "--listen" {
             Task {

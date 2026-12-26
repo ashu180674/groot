@@ -16,6 +16,10 @@ from pydantic import Field
 from groot.storage.journal import Entry, Journal
 
 FOUND = 10
+NOTHING = (
+    "Nothing here for that. Before saying so, try other words or another day, and the "
+    "workspace when it may have been written down."
+)
 
 
 def build_server(journal: Journal, *, tz: ZoneInfo) -> MCPServer:
@@ -28,15 +32,20 @@ def build_server(journal: Journal, *, tz: ZoneInfo) -> MCPServer:
         """Look up earlier conversations: what the user asked and what you answered.
         By `words`, by `day` (YYYY-MM-DD), or both."""
         if day is None:
-            found = journal.search(words, FOUND)
+            found = _about(words, FOUND)
         else:
             start = datetime.combine(day, time(), tzinfo=tz)
             found = journal.since(start, start + timedelta(days=1))
             if words:
-                about = {entry.id for entry in journal.search(words, FOUND * 10)}
+                about = {entry.id for entry in _about(words, FOUND * 10)}
                 found = [entry for entry in found if entry.id in about]
             found = found[-FOUND:]
+        if not found:
+            return {"found": [], "note": NOTHING}
         return {"found": [_shown(entry, tz) for entry in found]}
+
+    def _about(words: str, limit: int) -> list[Entry]:
+        return journal.search(words, limit) or journal.search_joined(words, limit)
 
     return server
 

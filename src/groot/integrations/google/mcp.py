@@ -28,8 +28,16 @@ class GoogleMCP:
     @asynccontextmanager
     async def session(self) -> AsyncIterator["GoogleSession"]:
         headers = {"Authorization": f"Bearer {await self._tokens.access_token()}"}
+        refused: ToolError | None = None
         async with open_client(self._target, headers=headers) as client:
-            yield GoogleSession(client, self._service)
+            try:
+                yield GoogleSession(client, self._service)
+            except ToolError as exc:
+                # Raised in here, it would come out of the HTTP client's task groups
+                # wrapped in theirs, and what Google said would be lost.
+                refused = exc
+        if refused is not None:
+            raise refused
 
 
 class GoogleSession:

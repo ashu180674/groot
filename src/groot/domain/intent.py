@@ -57,6 +57,9 @@ STEER_WORDS = 5
 CORRECTION_WORDS = 8
 # A new command said over a running task, longer than this, is talk around the user.
 SWITCH_WORDS = 15
+# Someone who has said more than this is telling something, and stops to think
+# between sentences: a full stop there doesn't mean they are done.
+LONG_WORDS = 15
 
 _PUNCT = re.compile(r"[^\w\s']+")
 _FILLER = frozenset(
@@ -192,6 +195,7 @@ COMMAND_VERBS = frozenset(
         "redo",
         "save",
         "send",
+        "submit",
         "reply",
         "forward",
         "move",
@@ -295,6 +299,10 @@ _DANGLING = frozenset(
         "if",
     }
 )
+# Of those, the ones a whole sentence can end on: "close that.", "turn it on."
+_MAY_END = frozenset(
+    {"this", "that", "please", "in", "on", "at", "for", "with", "from", "about", "to", "of"}
+)
 
 
 def normal(text: str) -> str:
@@ -351,6 +359,56 @@ def addressed(text: str) -> bool:
     if not words or len(words) > SWITCH_WORDS:
         return False
     return _commands(said)
+
+
+# How an answer to a card starts, besides the words that steer a task.
+_ANSWERING = frozenset(
+    {"yes", "yeah", "yep", "yup", "sure", "no", "nope", "nah", "but", "wait", "haan", "nahi"}
+)
+# Longer than this is someone talking, not answering.
+ANSWER_WORDS = 25
+# What may come before the verb of an instruction: "can you make it shorter".
+_LEADING = re.compile(
+    r"^(?:(?:please|just|also|hey|groot|(?:can|could|would)\s+you|don't|do\s+not|never"
+    r"|i\s+want\s+you\s+to|i'd\s+like\s+you\s+to)\s+)+"
+)
+_WANTING_IT = re.compile(r"^i\s+(?:want\s+(?:it|that|this)|(?:already\s+)?(?:told|asked)\s+you)\b")
+# Naming someone the card names is an answer only in a short remark, and not in
+# a question put to someone else ("did you send the invoice to Bob yet").
+NAMING_WORDS = 10
+_ASKING_SOMEONE = re.compile(
+    r"^(?:did|do|does|have|has|are|were|is|was)\s+(?:you|he|she|they|we)\b"
+)
+_QUOTED = re.compile(r"“[^”]*”|\"[^\"]*\"|(?<!\w)['\u2018].*?['\u2019](?!\w)")
+# A capitalised word that isn't the start of a sentence.
+_NAME = re.compile(r"(?<=[^.?!\s] )[^\W\d_][\w-]+")
+
+
+def answers(text: str, asked: str) -> bool:
+    """Whether words said while a card asks `asked` sound like an answer to it
+    ("change Friday to Monday", "Ariel is away") rather than talk around the
+    user. A plain yes or no is read by the helper, whatever this says."""
+    said = normal(text)
+    words = said.split()
+    if not words or len(words) > ANSWER_WORDS:
+        return False
+    intent = classify(text)
+    if intent is Intent.FILLER:
+        return False
+    if steers(intent) or words[0] in _ANSWERING or _WANTING_IT.match(said):
+        return True
+    told = _LEADING.sub("", said).split()
+    if told and told[0] in COMMAND_VERBS:
+        return True
+    if len(words) > NAMING_WORDS or _ASKING_SOMEONE.match(said):
+        return False
+    return not _names(asked).isdisjoint(words)
+
+
+def _names(asked: str) -> set[str]:
+    """Who and what a card names itself, not in the text it quotes."""
+    own = " ".join(_QUOTED.sub(" ", asked).split())
+    return {word.lower() for word in _NAME.findall(own) if word[0].isupper()}
 
 
 # How the rest of a sentence starts when the user paused in the middle of it
@@ -420,6 +478,10 @@ _SMALL_WORDS = frozenset(
     {"a", "an", "the", "i", "i'm", "i've", "me", "my", "mine", "am", "is", "are", "be", "that"}
     | {"user", "user's", "users", "they", "they're", "their", "theirs", "them", "to"}
 )
+# Words that pass on what someone else says.
+_REPORTING = frozenset(
+    {"says", "said", "told", "tells", "claims", "claimed", "thinks", "wants", "wrote", "writes"}
+)
 _DENYING = frozenset(
     {"not", "no", "never", "don't", "doesn't", "didn't", "isn't", "aren't", "wasn't", "won't"}
     | {"can't", "cannot", "nobody", "without", "neither", "nor"}
@@ -428,10 +490,11 @@ _DENYING = frozenset(
 
 def in_own_words(fact: str, said: str) -> bool:
     """Whether `fact` only repeats what the user said: the same words, in the
-    same order, with nothing between them left out. Strict, as it decides what
-    may be remembered after reading other people's text."""
+    same order, with nothing between them left out, and not in a question or in
+    what they say someone else told them. Strict, as it decides what may be
+    remembered after reading other people's text."""
     words = normal(said).split()
-    if not words or words[0] in _ASKS_FIRST:
+    if not words or words[0] in _ASKS_FIRST or "?" in said or _REPORTING.intersection(words):
         return False
     kept = [word for word in normal(fact).split() if word not in _SMALL_WORDS]
     if len(kept) < 2 or (_DENYING.intersection(words) - set(kept)):
@@ -490,8 +553,8 @@ _ON_SCREEN = frozenset(
         "right",
     }
 )
-# Groot's own records: a screenshot would bar writing them for the conversation
-# (they are clean_run_only), and they need no screen.
+# Groot's own records need no screen, and once one has been read each change to
+# them has to be checked first (agent/asked.py).
 _OWN_RECORDS = frozenset(
     {"remember", "forget", "remind", "reminder", "reminders", "todo", "todos", "profile"}
 )
@@ -500,7 +563,7 @@ _OWN_RECORDS = frozenset(
 # A request that names a site and starts by going there begins on another screen
 # than the one in front now.
 _GOES_TO = frozenset({"open", "play", "search", "find", "watch", "listen", "put", "start", "show"})
-_SITES = frozenset(
+SITES = frozenset(
     {"youtube", "spotify", "netflix", "google", "wikipedia", "reddit", "github", "amazon"}
 )
 
@@ -521,7 +584,7 @@ def looks_at_screen(text: str) -> bool:
         return False
     if _ON_SCREEN.intersection(words):
         return True
-    if words[0] in _GOES_TO and _SITES.intersection(words):
+    if words[0] in _GOES_TO and SITES.intersection(words):
         return False
     return words[0] in COMMAND_VERBS
 
@@ -674,6 +737,16 @@ def steers(intent: Intent) -> bool:
     )
 
 
+_IN_BACKGROUND = re.compile(
+    r"^(?:in|on) the background\b|\b(?:in|on) (?:the )?background(?: (?:please|for me|now))?$"
+)
+
+
+def in_the_background(text: str) -> bool:
+    """Whether the user says not to wait for it: "sort my notes in the background"."""
+    return _IN_BACKGROUND.search(normal(text)) is not None
+
+
 def without_queue_words(text: str) -> str:
     """ "Then open my calendar" is "open my calendar", the rest as said (case,
     addresses and numbers kept)."""
@@ -684,8 +757,10 @@ def without_queue_words(text: str) -> str:
 def pause_scale(partial: str) -> float:
     """How much of the usual end-of-turn pause to wait after these words.
 
-    Short for a steering phrase, shorter for a sentence the recognizer closed
-    with a full stop or question mark, longer for one that dangles.
+    Short for a steering phrase, shorter for a command or a sentence the
+    recognizer closed with a full stop or question mark, longer for one that
+    dangles. Recognizers that hear a sentence at once close everything with a
+    full stop, so alone it says little about a long or a dangling one.
     """
     stripped = partial.strip()
     words = normal(stripped).split()
@@ -698,9 +773,10 @@ def pause_scale(partial: str) -> float:
         return FASTEST
     if intent in (Intent.PAUSE, Intent.RESUME, Intent.END):
         return COMPLETE
+    closed = stripped.endswith((".", "?", "!"))
     if words[-1] in _DANGLING:
-        return UNFINISHED
-    if stripped.endswith((".", "?", "!")):
+        return 1.0 if closed and words[-1] in _MAY_END else UNFINISHED
+    if closed and (len(words) <= LONG_WORDS or not stripped.endswith(".")):
         return COMPLETE
     if len(words) >= 2 and words[0] in COMMAND_VERBS:
         # "open notes", "search youtube for lofi": recognizers seldom punctuate

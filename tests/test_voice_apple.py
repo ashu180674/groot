@@ -64,6 +64,8 @@ def test_a_wake_match_survives_a_revision_between_audio_frames(
         ("Hey Groot, what time is it?", "Hey bro, what time is it?", "Hey Groot, what time is it?"),
         ("Hey Groot bro what time", "Hey Grove, what time is it?", "Hey Groot, what time is it?"),
         ("Hey Groot, what time is it?", "Hey bro, unrelated words", "Hey bro, unrelated words"),
+        ("Hey Groot", "Hey bro, what is on my calendar?", "Hey Groot, what is on my calendar?"),
+        ("Groot", "Group open YouTube", "Groot open YouTube"),
     ],
 )
 def test_a_revised_name_preserves_the_final_question_at_a_verified_boundary(

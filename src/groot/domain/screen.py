@@ -15,6 +15,8 @@ UNCHANGED = "The screen didn't change."
 NOT_SHOWN = "The field doesn't show the typed text"
 # What it adds when an app it opened has nothing on the screen.
 NO_WINDOW = "It shows no window yet"
+# The longest closing line a step may carry, in characters.
+CLOSING_LIMIT = 200
 # How it says a step did nothing because it couldn't tell what was meant: the
 # model, which sees the screen, can take such a request from there.
 UNCLEAR = (

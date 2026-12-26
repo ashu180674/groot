@@ -14,7 +14,7 @@ helper is told to end it.
 import asyncio
 from collections.abc import Awaitable
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal
 
 # A paused task waits this long for "resume", then stops by itself, so a
 # forgotten pause never leaves the helper's control open.
@@ -87,15 +87,8 @@ class Steering:
         if self._corrections:
             return "corrected"
         task = asyncio.ensure_future(work)
-        signal = asyncio.ensure_future(self._changed.wait())
-        try:
-            await asyncio.wait({task, signal}, return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            signal.cancel()
-        if task.done():
+        if await _finishes(task, self._changed):
             return task.result()
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
         return "stopped" if self._stopped else "corrected"
 
     async def unless_stopped[T](self, work: Awaitable[T]) -> T | Literal["stopped"]:
@@ -104,15 +97,8 @@ class Steering:
         if self._stopped:
             return "stopped"
         task = asyncio.ensure_future(work)
-        signal = asyncio.ensure_future(self._halted.wait())
-        try:
-            await asyncio.wait({task, signal}, return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            signal.cancel()
-        if task.done():
+        if await _finishes(task, self._halted):
             return task.result()
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
         return "stopped"
 
     async def hold_while_paused(self) -> bool:
@@ -125,3 +111,18 @@ class Steering:
         except TimeoutError:
             self.stop()
         return True
+
+
+async def _finishes[T](task: asyncio.Future[T], given_up: asyncio.Event) -> bool:
+    """Whether `task` ends before `given_up` is set. It is never left running, also
+    when whoever waits for it is cancelled."""
+    signal = asyncio.ensure_future(given_up.wait())
+    either: set[asyncio.Future[Any]] = {task, signal}
+    try:
+        await asyncio.wait(either, return_when=asyncio.FIRST_COMPLETED)
+        return task.done()
+    finally:
+        signal.cancel()
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)

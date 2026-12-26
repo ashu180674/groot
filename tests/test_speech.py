@@ -227,3 +227,18 @@ def test_a_reply_written_again_in_other_words_is_left_to_the_client() -> None:
     # Assert
     assert not whole
     assert said == ["It is sunny."]
+
+
+def test_a_reply_the_user_asked_not_to_hear_is_never_said() -> None:
+    # Arrange
+    said: list[str] = []
+    text = "[silent] Free after 3 today."
+    reply = SpokenReply(said.append, may_stay_quiet=False)
+    stream(reply, text, piece=2)
+
+    # Act
+    whole = reply.finish(text)
+
+    # Assert
+    assert not whole
+    assert said == []

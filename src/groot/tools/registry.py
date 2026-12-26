@@ -48,11 +48,23 @@ ADDED_LEVELS = frozenset(
     }
 )
 ADDED_DEFAULT = PermissionLevel.IRREVERSIBLE_WRITE
+# A briefing is a short text on a phone: a server fills only so much of it.
+MAX_BRIEFING_ENTRIES = 5
 
 _HEADER = """\
 # Your MCP servers, written by Groot (Settings → MCP Servers, or `groot mcp`).
 # It holds tokens: keep it private. Groot's own servers are in config/servers.toml.
 """
+
+
+class BriefingEntry(BaseModel):
+    """One thing the morning briefing asks a server you added: which tool, with what."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    title: str = Field(min_length=1, max_length=60)
+    tool: str
+    arguments: dict[str, str | bool | int | float] = Field(default_factory=dict)
 
 
 class ServerSpec(BaseModel):
@@ -73,8 +85,13 @@ class ServerSpec(BaseModel):
     tool_permissions: dict[str, PermissionLevel] = Field(default_factory=dict)
     # True when results can carry text written by other people (mail, invites).
     untrusted_content: bool = False
-    # Tools refused outright once a run has read untrusted content.
-    clean_run_only: bool = False
+    # The same for single tools of a server whose other results are Groot's own.
+    untrusted_tools: tuple[str, ...] = ()
+    # Once a run has read untrusted content, changes need the user's own words
+    # or their yes.
+    asked_only: bool = False
+    # Once a run has read untrusted content, every change needs the user's yes.
+    confirm_after_untrusted: bool = False
     # Tools Groot's own jobs may call but the model is never offered.
     internal_tools: tuple[str, ...] = ()
     # Tools that ask the user for a yes: a reply after one is always spoken.
@@ -87,6 +104,8 @@ class ServerSpec(BaseModel):
     required: bool = False
     # Added by you rather than shipped with Groot.
     added: bool = False
+    # What the morning briefing asks this server, if you added it.
+    briefing: tuple[BriefingEntry, ...] = Field(default=(), max_length=MAX_BRIEFING_ENTRIES)
 
     @model_validator(mode="after")
     def _check(self) -> Self:
@@ -113,6 +132,8 @@ class ServerSpec(BaseModel):
             raise ValueError(f"server {self.name!r} cannot sit behind itself")
         if self.added:
             self._check_added()
+        elif self.briefing:
+            raise ValueError(f"server {self.name!r}: only a server you add has briefing entries")
         return self
 
     def _check_added(self) -> None:
@@ -128,7 +149,9 @@ class ServerSpec(BaseModel):
             raise ValueError(f"server {self.name!r}: a server you add is always untrusted")
         if (
             self.internal_tools
-            or self.clean_run_only
+            or self.asked_only
+            or self.confirm_after_untrusted
+            or self.untrusted_tools
             or self.approval_tools
             or self.behind
             or self.auth
@@ -138,6 +161,10 @@ class ServerSpec(BaseModel):
 
     def permission_for(self, tool_name: str) -> PermissionLevel:
         return self.tool_permissions.get(tool_name, self.permission)
+
+    def untrusted(self, tool_name: str) -> bool:
+        """Whether what this tool returns may be other people's text."""
+        return self.untrusted_content or tool_name in self.untrusted_tools
 
     def stdio_command(self) -> tuple[str, list[str]] | None:
         if self.module:
@@ -285,14 +312,15 @@ def _toml(added: Iterable[ServerSpec], disabled: Iterable[str]) -> str:
             "headers": spec.headers,
             "permission": spec.permission.value,
             "tool_permissions": {k: v.value for k, v in sorted(spec.tool_permissions.items())},
+            "briefing": [entry.model_dump() for entry in spec.briefing],
         }
         lines += [f"{key} = {_value(value)}" for key, value in fields.items() if value]
     return "\n".join(lines) + "\n"
 
 
 def _value(value: object) -> str:
-    """A TOML value: JSON's string escapes are valid TOML basic strings."""
-    if isinstance(value, str):
+    """A TOML value: JSON's strings, numbers, true and false are valid TOML."""
+    if isinstance(value, str | bool | int | float):
         return json.dumps(value, ensure_ascii=False)
     if isinstance(value, list):
         return "[" + ", ".join(_value(v) for v in value) + "]"

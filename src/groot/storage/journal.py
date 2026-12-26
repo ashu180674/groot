@@ -17,6 +17,7 @@ import sqlite3
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import pairwise
 from pathlib import Path
 
 from groot.domain.redact import redact_text
@@ -24,6 +25,8 @@ from groot.domain.text import truncate
 
 SAID_LIMIT = 300
 ANSWERED_LIMIT = 600
+# The shortest run of letters looked for without regard to spaces.
+JOINED_CHARS = 6
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS entries (
@@ -245,6 +248,23 @@ class Journal:
             "WHERE search MATCH ? ORDER BY bm25(search), entries.at DESC LIMIT ?",
             # Quoted, so no word is taken for search syntax.
             (" OR ".join(f'"{word}"' for word in words), limit),
+        )
+
+    def search_joined(self, text: str, limit: int = 10) -> list[Entry]:
+        """The exchanges holding a word of `text`, or two in a row, however the words
+        are spaced ("rule set" for "ruleset", and the other way round), latest first."""
+        words = topic_words(text)
+        joined = [*words, *("".join(pair) for pair in pairwise(words))]
+        # A short run of letters turns up across the words of anything.
+        wanted = [run for run in joined if len(run) >= JOINED_CHARS]
+        if not wanted:
+            return []
+        spaceless = "instr(replace(lower(said || '|' || answered), ' ', ''), ?) > 0"
+        return self._entries(
+            None,
+            f"SELECT * FROM entries WHERE {' OR '.join([spaceless] * len(wanted))} "
+            "ORDER BY at DESC LIMIT ?",
+            (*wanted, limit),
         )
 
     def unlearned(self) -> list[Entry]:

@@ -7,9 +7,9 @@ pause is timed from the last frame that still sounds like a voice: louder
 than the quietest the room has been. Sound that brings no new words for a
 while (a television, music) still ends the turn.
 
-With a recognizer that reports words as they come, the pause also follows what
-was said (`domain/intent.py`): a plain "stop" or a sentence closed with a full
-stop ends sooner, "open the..." waits longer.
+The pause also follows what was said (`domain/intent.py`), once the recognizer
+knows it: as the words come, or early in the pause (`stt/batch.py`). A plain
+"stop" or a whole request ends sooner, "open the..." waits longer.
 
 Time is measured in audio (seconds of frames fed), so it behaves the same on
 a fast Mac and a busy Pi, and in tests.

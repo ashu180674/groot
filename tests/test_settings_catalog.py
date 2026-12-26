@@ -22,8 +22,11 @@ def env(tmp_path: Path) -> Path:
     return path
 
 
-def test_notification_checkboxes_round_trip_through_settings(env: Path) -> None:
+def test_notification_checkboxes_round_trip_through_settings(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # Arrange
+    monkeypatch.setattr("groot.settings_catalog.sys.platform", "darwin")
     with env.open("a") as file:
         file.write("GROOT_DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/1/token\n")
 
@@ -39,8 +42,66 @@ def test_notification_checkboxes_round_trip_through_settings(env: Path) -> None:
     assert row["default"] == "none"
 
 
-def test_clearing_the_last_notification_box_disables_delivery(env: Path) -> None:
+@pytest.mark.parametrize(
+    ("platform", "offered", "hidden"),
+    [("darwin", "macos", "linux"), ("linux", "linux", "macos")],
+)
+def test_each_machine_is_offered_only_its_own_notification_channel(
+    env: Path, monkeypatch: pytest.MonkeyPatch, platform: str, offered: str, hidden: str
+) -> None:
     # Arrange
+    monkeypatch.setattr("groot.settings_catalog.sys.platform", platform)
+
+    # Act
+    rows = {entry["name"]: entry for entry in catalog(Settings(_env_file=env), env)["settings"]}
+
+    # Assert
+    assert offered in rows["notify_channel"]["choices"]
+    assert hidden not in rows["notify_channel"]["choices"]
+
+
+def test_linux_is_never_offered_what_needs_a_mac(
+    settings: Settings, env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    monkeypatch.setattr("groot.settings_catalog.sys.platform", "linux")
+    monkeypatch.setattr("groot.voice.models.mlx_supported", lambda: False)
+
+    # Act
+    rows = {entry["name"]: entry for entry in catalog(settings, env)["settings"]}
+
+    # Assert
+    assert rows["voice_stt"]["choices"] == ["vosk", "whisper"]
+    assert rows["voice_wake"]["choices"] == ["phrase", "vosk"]
+    assert rows["voice_mic"]["choices"] == ["portaudio"]
+    assert rows["voice_chimes"]["choices"] == ["tones", "off"]
+    assert "say" not in rows["voice_tts"]["choices"]
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [("voice_tts", "say"), ("voice_chimes", "system"), ("notify_channel", "telegram,macos")],
+)
+def test_linux_refuses_a_choice_that_needs_a_mac(
+    env: Path, monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    # Arrange
+    monkeypatch.setattr("groot.settings_catalog.sys.platform", "linux")
+    original = env.read_text()
+
+    # Act
+    with pytest.raises(ConfigError, match="must be one of"):
+        change(env, name, value)
+
+    # Assert
+    assert env.read_text() == original
+
+
+def test_clearing_the_last_notification_box_disables_delivery(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    monkeypatch.setattr("groot.settings_catalog.sys.platform", "darwin")
     change(env, "notify_channel", "macos")
 
     # Act
@@ -90,6 +151,18 @@ def test_catalog_describes_every_setting_without_exposing_secrets(
     assert rows["voice_mic"]["choices"] == sorted(MICROPHONES)
     assert rows["voice_stt"]["in_env_file"]
     assert "chatgpt" in rows["llm_provider"]["choices"]
+
+
+def test_catalog_says_whether_chatgpt_is_signed_in(settings: Settings, env: Path) -> None:
+    # Arrange
+    before = catalog(settings, env)["chatgpt_signed_in"]
+    settings.chatgpt_auth_path.write_text("{}")
+
+    # Act
+    after = catalog(settings, env)["chatgpt_signed_in"]
+
+    # Assert
+    assert (before, after) == (False, True)
 
 
 def test_voice_catalog_omits_mlx_engines_on_unsupported_machines(

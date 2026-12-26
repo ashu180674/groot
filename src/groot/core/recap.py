@@ -11,7 +11,7 @@ no model turn:
 An answer from a run that had read other people's text may repeat it. Bringing
 one back taints the new conversation as the first run was, so it is only done
 when the question points back at something, and never for a question about
-Groot's own records (memory, to-dos), which a tainted conversation can't write.
+Groot's own records (memory, to-dos), which a tainted conversation has to check first.
 The model can always look further with `recall__search`.
 """
 

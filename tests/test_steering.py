@@ -54,7 +54,7 @@ class SlowSession(LLMSession):
         self._provider.started += 1
         step = self._provider.steps.pop(0)
         turn: ModelTurn = step if isinstance(step, ModelTurn) else await step()
-        if on_text is not None and not turn.tool_calls:
+        if on_text is not None and (self._provider.says_as_it_goes or not turn.tool_calls):
             on_text(turn.text)
         return turn
 
@@ -66,6 +66,7 @@ class SlowProvider(ScriptedProvider):
         super().__init__(settings, [])
         self.steps = steps
         self.started = 0  # model calls begun
+        self.says_as_it_goes = False  # also streams what it says before a tool call
         self.sessions = 0  # conversations opened
 
     def open_session(
@@ -118,6 +119,8 @@ class Rig:
 async def rig(
     settings: Settings, steps: list[Step], extra: list[tuple[ServerSpec, MCPServer]] | None = None
 ) -> AsyncIterator[Rig]:
+    # Steering needs an active model turn, even for an ordinary open command.
+    settings = settings.model_copy(update={"instant_commands": False})
     helper = TimedHelper()
     store = TaskStore(None)
     provider = SlowProvider(settings, steps)
@@ -338,6 +341,35 @@ async def test_something_for_afterwards_runs_once_the_task_is_done(settings: Set
     assert queued.answer == "Next: open my calendar"
     assert result.answer == "Opened Notes.\nCalendar open."
     assert "open my calendar" in r.provider.user_texts[-1]
+    titles = {t.title: t.status.value for t in r.store.recent(finished=5)}
+    assert titles == {"open notes": "done", "open my calendar": "done"}
+
+
+async def test_a_queued_task_slow_to_reach_the_board_is_still_closed(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    gate = asyncio.Event()
+    steps: list[Step] = [after(gate, text_turn("Opened Notes.")), text_turn("Calendar open.")]
+    open_task = TaskBoard.open
+
+    async def slowly(self: TaskBoard, title: str, *, queued: bool, **more: Any) -> str | None:
+        if queued:
+            await asyncio.sleep(0.1)
+        return await open_task(self, title, queued=queued, **more)
+
+    monkeypatch.setattr(TaskBoard, "open", slowly)
+    async with rig(settings, steps) as r:
+        task = asyncio.ensure_future(r.say("open notes"))
+        await thinking(r)
+
+        # Act
+        await r.say("then open my calendar", steer=True)
+        gate.set()
+        await task
+        await asyncio.sleep(0.15)
+
+    # Assert
     titles = {t.title: t.status.value for t in r.store.recent(finished=5)}
     assert titles == {"open notes": "done", "open my calendar": "done"}
 

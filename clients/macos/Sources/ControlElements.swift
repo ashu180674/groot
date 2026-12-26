@@ -22,7 +22,7 @@ enum Elements {
     /// Places to type into.
     nonisolated static let fields: Set<String> = ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"]
     /// Never read further into a window than this many elements.
-    private static let searchLimit = 4000
+    nonisolated private static let searchLimit = 4000
     /// Apps already asked to expose their web content (Chrome, Electron apps),
     /// and until when its tree may still be on its way.
     private static var opened: [pid_t: ContinuousClock.Instant] = [:]
@@ -156,6 +156,7 @@ enum Elements {
         let frame: CGRect
         /// Lower is better.
         let score: Int
+        var label: String?
 
         /// The control's middle, in screen points.
         var center: CGPoint { CGPoint(x: frame.midX, y: frame.midY) }
@@ -169,13 +170,13 @@ enum Elements {
     /// Every control in the window that `rank` gives a score, breadth first.
     private static func search(
         _ app: AXUIElement, roles: Set<String>, in window: ControlWindow,
+        from roots: [AXUIElement]? = nil, limit: Int = searchLimit, labelsOnly: Bool = false,
         rank: (_ label: String, _ isText: Bool) -> Int?
     ) -> [Candidate] {
-        let windows = AX.value(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
-        var queue = [windows.first(where: { AX.frame($0) == window.frame }) ?? app]
+        var queue = roots ?? [windowElement(app, window)]
         var found: [Candidate] = []
         var seen = 0
-        while seen < queue.count, seen < searchLimit {
+        while seen < queue.count, seen < limit {
             let element = queue[seen]
             seen += 1
             let about = AX.values(element, shape)
@@ -183,15 +184,65 @@ enum Elements {
             // Never a password field, nor anything inside one.
             if role == "AXSecureTextField" || about[1] as? String == kAXSecureTextFieldSubrole { continue }
             if roles.contains(role), let frame = AX.rect(about[2], about[3]), frame.width > 0, frame.height > 0,
-                window.frame.contains(CGPoint(x: frame.midX, y: frame.midY)),
-                let score = names(of: element, role: role)
-                    .compactMap({ rank(normal($0), texts.contains(role)) }).min()
+                window.frame.contains(CGPoint(x: frame.midX, y: frame.midY))
             {
-                found.append(Candidate(element: element, frame: frame, score: score))
+                if labelsOnly {
+                    let attributes = AX.values(element, [kAXTitleAttribute, kAXDescriptionAttribute])
+                    if let text = attributes.compactMap({ $0 as? String }).first(where: {
+                        !$0.isEmpty && $0.utf8.count <= 96 && !$0.contains(where: { $0.isNewline })
+                    }) {
+                        found.append(Candidate(element: element, frame: frame, score: 0, label: text))
+                    }
+                } else if let score = names(of: element, role: role)
+                    .compactMap({ rank(normal($0), texts.contains(role)) }).min() {
+                    found.append(Candidate(element: element, frame: frame, score: score))
+                }
             }
-            queue += about[4] as? [AXUIElement] ?? []
+            if queue.count < limit, let children = about[4] as? [AXUIElement] {
+                queue += children.prefix(limit - queue.count)
+            }
         }
         return found
+    }
+
+    /// The window's own element, or the app's when it can't be told apart.
+    private static func windowElement(_ app: AXUIElement, _ window: ControlWindow) -> AXUIElement {
+        let windows = AX.value(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
+        return windows.first(where: { AX.frame($0) == window.frame }) ?? app
+    }
+
+    /// Most labels a list holds, and how many controls are checked to fill it.
+    private static let labelLimit = 40
+    private static let labelTries = 160
+
+    /// Only short labels of reachable controls in the task window, the page's
+    /// own first (a browser's toolbar and tabs come after). No fields, values,
+    /// static text or descendants of password controls. In Chrome and Electron
+    /// apps, waits for the page's tree, which they build only once asked.
+    static func labels(in window: ControlWindow) async throws -> [String] {
+        let app = AXUIElementCreateApplication(window.pid)
+        let roles: Set<String> = ["AXButton", "AXMenuButton", "AXLink", "AXTab", "AXCheckBox", "AXRadioButton"]
+        let pages = { search(app, roles: ["AXWebArea"], in: window, limit: 1000) { _, _ in 0 }.map(\.element) }
+        var webAreas = pages()
+        if webAreas.isEmpty {
+            let end = expose(window.pid)
+            while webAreas.isEmpty, ContinuousClock.now < end {
+                try await Task.sleep(for: .milliseconds(50))
+                webAreas = pages()
+            }
+        }
+        let inPage = webAreas.isEmpty
+            ? [] : search(app, roles: roles, in: window, from: webAreas, labelsOnly: true) { _, _ in 0 }
+        let rest = search(app, roles: roles, in: window, limit: 400, labelsOnly: true) { _, _ in 0 }
+        let visible = ControlWindow.visible()
+        var labels: [String] = []
+        for candidate in (inPage + rest).prefix(labelTries)
+        where reachable(candidate, in: window, visible: visible, app: app) {
+            guard let label = candidate.label, !labels.contains(label) else { continue }
+            labels.append(label)
+            if labels.count == labelLimit { break }
+        }
+        return labels
     }
 
     private static func names(of element: AXUIElement, role: String) -> [String] {

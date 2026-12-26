@@ -23,6 +23,15 @@ def truncate(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
+def same_words(one: str, other: str) -> bool:
+    """Whether two titles read the same, whatever their case and spacing."""
+    return _plain(one) == _plain(other)
+
+
+def _plain(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
 def is_email(value: str) -> bool:
     """A plain address like ariel@example.com: no name, brackets or lists."""
     return bool(_EMAIL.match(value))

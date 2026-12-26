@@ -1,8 +1,9 @@
-"""Records of what Groot sent on its own: mail alerts and morning briefings."""
+"""Records of what Groot sent on its own: mail alerts, briefings and heads-ups."""
 
+import json
 import sqlite3
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 
 
 @dataclass(frozen=True)
@@ -57,9 +58,41 @@ class ProactiveLog:
         ).fetchone()
         return datetime.fromisoformat(row["created_at"]) if row else None
 
+    def told(self, keys: list[str]) -> set[str]:
+        """Which of these a heads-up or a briefing already told you."""
+        rows = self._conn.execute(
+            "SELECT key FROM told WHERE key IN (SELECT value FROM json_each(?))",
+            (json.dumps(keys),),
+        ).fetchall()
+        return {r["key"] for r in rows}
+
+    def mark_told(self, keys: list[str], now: datetime, *, in_briefing: bool = False) -> None:
+        with self._conn:
+            self._conn.executemany(
+                "INSERT OR REPLACE INTO told (key, told_at, in_briefing) VALUES (?, ?, ?)",
+                [(key, _utc(now), int(in_briefing)) for key in keys],
+            )
+
+    def heads_ups_since(self, moment: datetime) -> list[datetime]:
+        """When each heads-up went out, oldest first. Briefings are not among them."""
+        rows = self._conn.execute(
+            "SELECT DISTINCT told_at FROM told WHERE in_briefing = 0 AND told_at >= ? "
+            "ORDER BY told_at",
+            (_utc(moment),),
+        ).fetchall()
+        return [datetime.fromisoformat(r["told_at"]) for r in rows]
+
+    def purge_told(self, before: datetime) -> None:
+        with self._conn:
+            self._conn.execute("DELETE FROM told WHERE told_at < ?", (_utc(before),))
+
     def purge_mail_derived(self, before: datetime) -> int:
         with self._conn:
             cursor = self._conn.execute(
                 "DELETE FROM alerted_messages WHERE alerted_at < ?", (before.isoformat(),)
             )
         return cursor.rowcount
+
+
+def _utc(moment: datetime) -> str:
+    return moment.astimezone(UTC).isoformat()

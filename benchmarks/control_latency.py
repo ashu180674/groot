@@ -95,7 +95,7 @@ class Session(LLMSession):
     def add_tool_outcomes(self, outcomes: Sequence[ToolOutcome]) -> None:
         self._provider.outcomes.extend(outcomes)
 
-    async def complete(self) -> ModelTurn:
+    async def complete(self, on_text: object = None) -> ModelTurn:
         self._provider.rounds += 1
         await asyncio.sleep(self._provider.latency)
         return self._provider.turns.pop(0)

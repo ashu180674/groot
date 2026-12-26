@@ -64,11 +64,15 @@ class HelperReply:
     timings: dict[str, int] = field(default_factory=dict)
     # What a window holds, for a background step: it is read, never pictured.
     window: str = ""
+    # What the user answered the step's card with, when it was neither a yes nor
+    # a no ("change Friday to Monday"). The step was then not done.
+    said: str = ""
 
 
 class Helper(Protocol):
     async def send(self, command: dict[str, Any]) -> HelperReply:
-        """Run one step on the Mac. Raises ToolError with the helper's reason if refused."""
+        """Run one step on the Mac. Raises ToolError with the helper's reason if
+        refused; a card the user answered in their own words is a reply (`said`)."""
         ...
 
 
@@ -110,7 +114,11 @@ class HttpHelper:
         except (httpx2.HTTPError, ValueError) as exc:
             raise ToolError(f"The Groot helper did not answer: {type(exc).__name__}") from None
         if not body.get("ok"):
-            raise ToolError(str(body.get("error") or "The Groot helper refused that step."))
+            reason = str(body.get("error") or "The Groot helper refused that step.")
+            said = body.get("said")
+            if isinstance(said, str) and said.strip():
+                return HelperReply(reason, timings=_timings(body.get("timing")), said=said.strip())
+            raise ToolError(reason)
         return parse_reply(body)
 
 

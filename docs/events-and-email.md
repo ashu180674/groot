@@ -30,6 +30,8 @@ Proposed moving "1:1 Ariel" to Friday 3 to 3:30. It runs once you confirm.
 
 Proposed action 7c1e…: rules__update_event (reversible_write)
   calendar: you@gmail.com
+  current_start: 2026-12-24T15:00:00
+  current_title: 1:1 Ariel
   event_id: 5k2…
   start: 2026-12-25T15:00:00
 ```
@@ -37,7 +39,9 @@ Proposed action 7c1e…: rules__update_event (reversible_write)
 - **New events** go on the first calendar in `GROOT_GOOGLE_CALENDAR_ID`. Guests
   you name get Google's invitation; an event only you are on sends nothing.
 - **Moving, renaming and cancelling** work only on events from your calendars,
-  using the id and calendar Groot read them with. Guests are told about the change.
+  using the id and calendar Groot read them with. The proposal shows the event's
+  title and start as they are now; if they no longer match when you confirm,
+  nothing is changed. Guests are told about the change.
 - **Email** is plain text from the **assistant account's** address, to plain
   addresses only, at most 20 recipients. Nothing is attached and no signature
   is added.

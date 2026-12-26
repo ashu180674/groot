@@ -1,3 +1,4 @@
+import asyncio
 import json
 from functools import partial
 from pathlib import Path
@@ -43,6 +44,25 @@ def unreachable() -> httpx2.MockTransport:
         raise httpx2.ConnectError(f"cannot connect to {request.url}")
 
     return httpx2.MockTransport(handler)
+
+
+async def test_two_jobs_are_not_heard_at_once() -> None:
+    # Arrange
+    heard: list[str] = []
+
+    class Speaking(Recording):
+        async def _speak(self, text: str) -> None:
+            heard.append(f"{text} begins")
+            await asyncio.sleep(0)
+            heard.append(f"{text} ends")
+
+    notifier = Speaking()
+
+    # Act
+    await asyncio.gather(notifier.announce("One"), notifier.announce("Two"))
+
+    # Assert
+    assert heard == ["One begins", "One ends", "Two begins", "Two ends"]
 
 
 async def test_links_are_stripped_and_length_capped() -> None:

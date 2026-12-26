@@ -34,3 +34,11 @@ docs = "https://github.com/github/github-mcp-server"
 url = "https://api.githubcopilot.com/mcp/"
 headers = ["Authorization"]
 hints = { Authorization = "Bearer github_pat_…" }
+
+# Only its search: a tool that opens any address could carry what Groot has
+# read out in the address itself.
+[presets.web]
+title = "Web search"
+about = "Exa's hosted search. No key needed for everyday use. Your search words go to Exa."
+docs = "https://docs.exa.ai/reference/exa-mcp"
+url = "https://mcp.exa.ai/mcp?tools=web_search_exa"

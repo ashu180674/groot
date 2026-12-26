@@ -12,11 +12,12 @@ import logging
 import shutil
 import signal
 import sys
+import textwrap
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, get_args
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from pydantic import ValidationError
 
@@ -30,12 +31,13 @@ from groot.memory.profile import PROFILE_TEMPLATE
 if TYPE_CHECKING:
     # Imported lazily at run time: it loads the MCP SDK, which most commands never need.
     from groot.tools.manage import Draft
+    from groot.tools.registry import BriefingEntry
     from groot.voice.models import Progress
 
 RULEBOOK_EXAMPLE = REPO_ROOT / "config" / "rulebook.example.toml"
 JOBS = get_args(JobName)
 # How long a stopping service waits for its open connections.
-SHUTDOWN_SECONDS = 5
+SHUTDOWN_SECONDS = 2
 # The helper's Logs window reads these lines back; keep the timestamp first.
 LOG_FORMAT = "%(asctime)s.%(msecs)03d %(levelname)s %(name)s: %(message)s"
 LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
@@ -70,6 +72,19 @@ def log_to_stderr() -> None:
         stream=sys.stderr,
         force=True,
     )
+    # The service's own line for a request, and a client's.
+    for name in ("uvicorn.access", "httpx2"):
+        logging.getLogger(name).addFilter(_worth_logging)
+
+
+def _worth_logging(request: logging.LogRecord) -> bool:
+    """Whether to log a request. A client asks for finished work all day long: only a
+    failure of that is worth a line."""
+    match request.args:
+        case (_, _, path, _, 200) | (_, path, _, 200, _):
+            return "/finished?" not in str(path)
+        case _:
+            return True
 
 
 def cmd_serve(settings: Settings, _: argparse.Namespace) -> None:
@@ -79,13 +94,13 @@ def cmd_serve(settings: Settings, _: argparse.Namespace) -> None:
 
     log_to_stderr()
     # No log config of uvicorn's own: its lines go through the format above.
-    # A task in the background is followed over a connection that stays open: it
-    # is cut off soon after a stop, not waited for.
     uvicorn.run(
         create_app(settings),
         host=settings.host,
         port=settings.port,
         log_config=None,
+        # Neither a client waiting to hear of finished work nor one following a task
+        # on the Mac may hold up a restart.
         timeout_graceful_shutdown=SHUTDOWN_SECONDS,
     )
 
@@ -173,7 +188,10 @@ def cmd_ask(settings: Settings, args: argparse.Namespace) -> None:
         "new_conversation": args.new,
         "in_session": args.session,
         "steer": args.steer,
+        "make_way": args.make_way,
     }
+    if args.background:
+        event["device"] = client.device_id(settings)
     if args.screen:
         event["screen"] = client.take_screen(args.screen)
     body = _ask(settings, event, as_json=args.json)
@@ -248,7 +266,11 @@ def cmd_history(settings: Settings, args: argparse.Namespace) -> None:
         print(f"Groot changed nothing in the last {args.days} day(s).")
     for entry in entries:
         at = datetime.fromisoformat(entry["at"]).astimezone(settings.tz)
-        what = entry["what"] + (" (you confirmed)" if entry["confirmed"] else "")
+        what = entry["what"]
+        if entry.get("failed"):
+            what += " (you confirmed, but it failed)"
+        elif entry["confirmed"]:
+            what += " (you confirmed)"
         detail = f": {entry['detail']}" if entry["detail"] else ""
         print(f"{at:%a %d %b %H:%M}  {what}{detail}")
 
@@ -300,6 +322,11 @@ def cmd_actions(settings: Settings, args: argparse.Namespace) -> None:
 
 
 def cmd_confirm(settings: Settings, args: argparse.Namespace) -> None:
+    if args.json:
+        # For the helper, which has already shown it in full and asked.
+        outcome = client.request(settings, "POST", f"/actions/{args.action_id}/confirm")
+        print(json.dumps(outcome))
+        return
     proposals: list[dict[str, Any]] = client.request(settings, "GET", "/actions")
     proposal = next((p for p in proposals if p["id"] == args.action_id), None)
     if proposal is None:
@@ -332,6 +359,10 @@ def cmd_todos(settings: Settings, args: argparse.Namespace) -> None:
 
 
 def cmd_tasks(settings: Settings, args: argparse.Namespace) -> None:
+    if args.action == "stop":
+        client.request(settings, "POST", f"/tasks/{quote(args.task_id, safe='')}/stop")
+        print("Stopped.")
+        return
     board: dict[str, Any] = client.request(settings, "GET", "/tasks")
     if args.json:
         print(json.dumps(board))
@@ -340,7 +371,7 @@ def cmd_tasks(settings: Settings, args: argparse.Namespace) -> None:
         print("No tasks yet.")
     for task in board["tasks"]:
         where = ", in the background" if task["background"] else ""
-        print(f"[{task['id']}] {task['status']:<8} {task['title']}  ({task['updated']}{where})")
+        print(f"[{task['id']}] {task['status']:<11} {task['title']}  ({task['updated']}{where})")
         if task.get("steps"):
             print(f"    {task['steps']} steps, the latest: {task['latest_step']}")
         for note in task["notes"]:
@@ -386,7 +417,67 @@ def cmd_memory(settings: Settings, args: argparse.Namespace) -> None:
     if not facts:
         print("Groot hasn't learned anything about you yet.")
     for fact in facts:
-        print(f"[{fact['id']}] {fact['fact']}")
+        print(f"[{fact['id']}] {fact['fact']}{_known_since(fact)}")
+
+
+def _known_since(fact: dict[str, str]) -> str:
+    if "since" not in fact:
+        return ""
+    how = {"asked": "you asked, ", "learned": "picked up, "}.get(fact.get("how", ""), "")
+    return f"  ({how}{date.fromisoformat(fact['since']):%d %b %Y})"
+
+
+def cmd_tools(settings: Settings, args: argparse.Namespace) -> None:
+    """The tools Groot made for itself: listed, or one of them changed."""
+    listing = client.request(settings, "GET", "/tools")
+    if args.action == "cancel-timer":
+        client.request(settings, "DELETE", f"/timers/{args.timer_id}")
+        print("Cancelled.")
+        return
+    if args.action is not None:
+        among = listing["deleted"] if args.action == "restore" else listing["tools"]
+        tool = next((t for t in among if args.tool in (t["id"], t["name"])), None)
+        if tool is None:
+            raise GrootError(f"no made tool {args.tool!r}; `groot tools` lists them")
+        _change_tool(settings, args, tool)
+        return
+    if args.json:
+        print(json.dumps(listing))
+        return
+    if listing["why_not"]:
+        print(f"None can run: {listing['why_not']}")
+    if not listing["tools"]:
+        print("Groot hasn't made any tools yet.")
+    for tool in listing["tools"]:
+        print(f"[{tool['id']}] {tool['name']}{'' if tool['on'] else ' (off)'}: {tool['purpose']}")
+        reach = [*tool["sites"], *tool["folders"], *tool["uses"]]
+        print(f"    may read: {', '.join(reach) or 'nothing'}")
+        runs = f"    {tool['runs']} run(s)"
+        if tool["last_run"]:
+            runs += f", last {datetime.fromisoformat(tool['last_run']):%a %d %b %H:%M}"
+        print(runs + (f", failed ({tool['last_error']})" if tool["last_error"] else ""))
+        for timer in tool["timers"]:
+            when = timer.get("repeats") or f"{datetime.fromisoformat(timer['next']):%a %d %b %H:%M}"
+            stopped = " (stopped: it kept failing)" if timer["paused"] else ""
+            print(f"    timer [{timer['id']}] {timer['title']}: {when}{stopped}")
+    for tool in listing["deleted"]:
+        print(f"[{tool['id']}] {tool['name']} (deleted): {tool['purpose']}")
+
+
+def _change_tool(settings: Settings, args: argparse.Namespace, tool: dict[str, Any]) -> None:
+    path = f"/tools/{tool['id']}"
+    match args.action:
+        case "show":
+            print(tool["script"])
+        case "delete":
+            client.request(settings, "DELETE", path)
+            print(f"Deleted {tool['name']}. `groot tools restore {tool['id']}` brings it back.")
+        case "remove-access":
+            client.request(settings, "DELETE", f"{path}/access", {"access": args.access})
+            print(f"{tool['name']} may no longer read {args.access}, and is off.")
+        case action:
+            client.request(settings, "POST", f"{path}/{action}")
+            print(f"{tool['name']}: done.")
 
 
 def cmd_run_job(settings: Settings, args: argparse.Namespace) -> None:
@@ -421,7 +512,7 @@ def cmd_voice(settings: Settings, args: argparse.Namespace) -> None:
 
     previous_term = signal.signal(signal.SIGTERM, _stop_on_term)
     try:
-        # Report missing model downloads to the Mac helper or the Pi's journal.
+        # Report missing model downloads to the Mac helper or, on Linux, the journal.
         setup(settings, lambda progress: emit(progress.event()))
         engines = Engines(
             transcriber=transcriber,
@@ -575,6 +666,8 @@ def cmd_mcp(settings: Settings, args: argparse.Namespace) -> None:
                 print(f"    secrets: {', '.join(secrets)}")
             for tool, level in server["tool_permissions"].items():
                 print(f"    {tool}: {level}")
+            for entry in server["briefing"]:
+                print(f"    in the briefing: {entry['title']} ({entry['tool']})")
         print("\nAdd one with `groot mcp add NAME -- COMMAND ARGS...` or `--url URL`.")
         return
     if action == "presets":
@@ -604,6 +697,10 @@ def cmd_mcp(settings: Settings, args: argparse.Namespace) -> None:
         registry = registry.turned(args.name, on=action == "on")
     elif action == "level":
         registry = manage.set_level(registry, args.name, args.tool, args.level)
+    elif action == "brief":
+        registry = manage.brief(registry, args.name, _briefing_entry(args))
+    elif action == "unbrief":
+        registry = manage.unbrief(registry, args.name, args.title)
     save_registry(registry, settings.added_servers_path)
     print(f"Saved to {settings.added_servers_path}. Restart Groot for it to take effect.")
 
@@ -615,6 +712,29 @@ def _draft(text: str) -> "Draft":
         return Draft.model_validate_json(text)
     except ValidationError as exc:
         raise ConfigError(f"invalid server: {exc.error_count()} error(s)") from None
+
+
+def _briefing_entry(args: argparse.Namespace) -> "BriefingEntry":
+    """`KEY=VALUE` arguments: a value that is a JSON number, true, false or a
+    quoted string is that, and anything else is text as it stands."""
+    from groot.tools.registry import BriefingEntry
+
+    arguments: dict[str, object] = {}
+    for pair in args.arguments:
+        key, sep, value = pair.partition("=")
+        if not sep:
+            raise ConfigError(f"write {pair!r} as KEY=VALUE")
+        try:
+            read = json.loads(value, parse_constant=str)
+        except json.JSONDecodeError:
+            read = value
+        arguments[key] = read if isinstance(read, str | bool | int | float) else value
+    try:
+        return BriefingEntry.model_validate(
+            {"title": args.title, "tool": args.tool, "arguments": arguments}
+        )
+    except ValidationError as exc:
+        raise ConfigError(f"invalid briefing entry: {exc.errors()[0]['msg']}") from None
 
 
 def _draft_from_args(args: argparse.Namespace) -> "Draft":
@@ -682,6 +802,22 @@ def cmd_backlog(settings: Settings, args: argparse.Namespace) -> None:
             time.sleep(900)
         except KeyboardInterrupt:
             return
+
+
+def cmd_tokens(settings: Settings, args: argparse.Namespace) -> None:
+    from dataclasses import asdict
+
+    from groot.storage.database import connect
+    from groot.storage.tokens import token_report
+
+    if not 1 <= args.days <= 365:
+        raise ConfigError("Choose between 1 and 365 days.")
+    conn = connect(settings.db_path)
+    try:
+        report = token_report(conn, datetime.now(settings.tz), args.days)
+    finally:
+        conn.close()
+    print(json.dumps(asdict(report)) if args.json else "\n".join(report.lines()))
 
 
 def cmd_perf(settings: Settings, args: argparse.Namespace) -> None:
@@ -791,12 +927,19 @@ async def _bakeoff(settings: Settings, questions_path: Path, provider_names: str
 
 def _print_proposal(proposal: dict[str, Any]) -> None:
     print(f"Proposed action {proposal['id']}: {proposal['tool']} ({proposal['permission']})")
+    if proposal.get("tainted"):
+        print("Groot had read other people's text before this: check it is what you want.")
     if proposal["tool"] == "workspace__start_run":
-        print("Shares the brief and listed files with the agent provider. Usage may cost money.")
+        print("Shares the brief and listed entries and files with the agent provider.")
+        print("Usage may cost money.")
         print(json.dumps(proposal["arguments"], indent=2, ensure_ascii=False, sort_keys=True))
         return
-    for key, value in sorted(proposal["arguments"].items()):
+    arguments = dict(proposal["arguments"])
+    script = arguments.pop("script", None) if proposal["tool"].startswith("toolbox__") else None
+    for key, value in sorted(arguments.items()):
         print(f"  {key}: {value}")
+    if script is not None:
+        print(f"  script:\n{textwrap.indent(str(script), '    ')}")
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -828,6 +971,16 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="say it to the running task (stop, pause, continue, a correction, then ...)",
     )
+    ask.add_argument(
+        "--make-way",
+        action="store_true",
+        help="with --steer: let the running task go on in the background if it can, else stop it",
+    )
+    ask.add_argument(
+        "--background",
+        action="store_true",
+        help="long work may go on without you: `groot voice` on this machine tells how it ended",
+    )
     ask.add_argument("--new", action="store_true", help="start fresh, not a follow-up")
     ask.add_argument(
         "--session",
@@ -853,12 +1006,18 @@ def _parser() -> argparse.ArgumentParser:
     confirm = sub.add_parser("confirm", help="show a pending write in full, then run it")
     confirm.add_argument("action_id")
     confirm.add_argument("--yes", action="store_true", help="skip the y/N prompt")
+    confirm.add_argument(
+        "--json", action="store_true", help="run it at once and print the outcome, for the helper"
+    )
     reject = sub.add_parser("reject", help="drop a pending write")
     reject.add_argument("action_id")
     todos = sub.add_parser("todos", help="list your open to-dos")
     todos.add_argument("--json", action="store_true", help="machine-readable, for the helper")
     tasks = sub.add_parser("tasks", help="queued, running and recent tasks, with notes")
     tasks.add_argument("--json", action="store_true", help="machine-readable, for the helper")
+    tasks_sub = tasks.add_subparsers(dest="action")
+    tasks_stop = tasks_sub.add_parser("stop", help="stop one that goes on in the background")
+    tasks_stop.add_argument("task_id")
     background = sub.add_parser(
         "background", help="follow a task in the background, as JSON lines (the helper)"
     )
@@ -873,6 +1032,24 @@ def _parser() -> argparse.ArgumentParser:
     memory_add.add_argument("fact", nargs="?")
     memory_forget = memory_sub.add_parser("forget", help="forget one fact, by its id")
     memory_forget.add_argument("fact_id")
+    tools = sub.add_parser("tools", help="the small tools Groot made for itself")
+    tools.add_argument("--json", action="store_true", help="machine-readable")
+    tools_sub = tools.add_subparsers(dest="action")
+    for action, about in (
+        ("show", "print its script"),
+        ("on", "turn it on"),
+        ("off", "turn it off, and its timers"),
+        ("back", "go back to its script before the last change"),
+        ("delete", "delete it and its timers"),
+        ("restore", "bring a deleted one back"),
+        ("remove-access", "take a website or folder away, which turns it off"),
+    ):
+        one = tools_sub.add_parser(action, help=about)
+        one.add_argument("tool", help="its id or name")
+        if action == "remove-access":
+            one.add_argument("access", help="the website or folder, as listed")
+    cancel = tools_sub.add_parser("cancel-timer", help="cancel one of their timers")
+    cancel.add_argument("timer_id")
     run_job = sub.add_parser("run-job", help="run a scheduled job now")
     run_job.add_argument("job", choices=JOBS)
 
@@ -881,8 +1058,10 @@ def _parser() -> argparse.ArgumentParser:
     voice.add_argument("--client", default="voice", help="who is asking, for the request log")
     voice.add_argument("--fill", action="store_true", help="the client can type into a field")
     voice.add_argument("--control", action="store_true", help="the client can do steps on a Mac")
-    voice_ctl = sub.add_parser("voice-ctl", help="arm, disarm or stop the running voice runtime")
-    voice_ctl.add_argument("action", choices=["arm", "disarm", "toggle", "stop", "status"])
+    voice_ctl = sub.add_parser(
+        "voice-ctl", help="ask, arm, disarm or stop the running voice runtime"
+    )
+    voice_ctl.add_argument("action", choices=["talk", "arm", "disarm", "toggle", "stop", "status"])
     sub.add_parser("voice-setup", help="download the speech models your settings name")
     sub.add_parser("voice-devices", help="list microphones and speakers")
     settings_parser = sub.add_parser("settings", help="show or change settings in .env")
@@ -930,11 +1109,24 @@ def _parser() -> argparse.ArgumentParser:
     mcp_level.add_argument(
         "level", choices=["read", "reversible_write", "irreversible_write", "default"]
     )
+    mcp_brief = mcp_sub.add_parser(
+        "brief", help="have the morning briefing ask your server something"
+    )
+    mcp_brief.add_argument("name")
+    mcp_brief.add_argument("tool", help="one you marked read")
+    mcp_brief.add_argument("title", help="what the briefing calls it, such as Weather")
+    mcp_brief.add_argument("arguments", nargs="*", metavar="KEY=VALUE", help="given to the tool")
+    mcp_unbrief = mcp_sub.add_parser("unbrief", help="take an entry out of the briefing")
+    mcp_unbrief.add_argument("name")
+    mcp_unbrief.add_argument("title")
 
     stats = sub.add_parser("stats", help="weekly usage: questions, voice, tokens, speed")
     stats.add_argument("--weeks", type=int, default=4, help="how many weeks to show")
     backlog = sub.add_parser("backlog", help="refresh the external performance backlog")
     backlog.add_argument("--watch", action="store_true", help="refresh every 15 minutes")
+    tokens = sub.add_parser("tokens", help="token usage by day, activity and model")
+    tokens.add_argument("--days", type=int, default=7, help="calendar days including today")
+    tokens.add_argument("--json", action="store_true")
     perf = sub.add_parser("perf", help="where Groot's time goes, stage by stage, and what helps")
     perf.add_argument("--days", type=int, default=7, help="how far back")
     perf.add_argument("--slowest", type=int, default=5, help="how many slow questions to list")
@@ -968,6 +1160,7 @@ COMMANDS: dict[str, Callable[[Settings, argparse.Namespace], None]] = {
     "background": cmd_background,
     "todo-done": cmd_todo_done,
     "memory": cmd_memory,
+    "tools": cmd_tools,
     "run-job": cmd_run_job,
     "voice": cmd_voice,
     "voice-ctl": cmd_voice_ctl,
@@ -976,6 +1169,7 @@ COMMANDS: dict[str, Callable[[Settings, argparse.Namespace], None]] = {
     "settings": cmd_settings,
     "mcp": cmd_mcp,
     "stats": cmd_stats,
+    "tokens": cmd_tokens,
     "perf": cmd_perf,
     "backlog": cmd_backlog,
     "label-mail": cmd_label_mail,

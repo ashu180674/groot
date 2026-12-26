@@ -19,8 +19,16 @@ struct MCPServerRow: Decodable, Identifiable {
     let env, headers: [String]
     let permission: String
     let tool_permissions: [String: String]
+    /// What the morning briefing asks it.
+    let briefing: [MCPBriefing]
 
     var id: String { name }
+}
+
+struct MCPBriefing: Decodable, Identifiable {
+    let title, tool: String
+
+    var id: String { title }
 }
 
 struct MCPPreset: Decodable, Identifiable {
@@ -118,6 +126,8 @@ final class MCPModel: ObservableObject {
     @Published var reports: [String: MCPReport] = [:]
     @Published var testing: String?
     @Published var draft: MCPDraft?
+    /// A question for the morning briefing being written.
+    @Published var briefingDraft: MCPBriefingDraft?
     @Published var busy = false
     @Published var message = ""
     @Published var failed = false
@@ -161,6 +171,21 @@ final class MCPModel: ObservableObject {
         change(["mcp", "save"], input: json, done: "\(draft.name) saved. Test it to choose what runs at once.") {
             [weak self] in self?.draft = nil
         }
+    }
+
+    func brief(_ draft: MCPBriefingDraft) {
+        let given = draft.arguments
+            .map { ($0.key.trimmingCharacters(in: .whitespaces), $0.value) }
+            .filter { !$0.0.isEmpty }
+            .map { "\($0.0)=\($0.1)" }
+        let title = draft.title.trimmingCharacters(in: .whitespaces)
+        change(["mcp", "brief", "--", draft.server, draft.tool, title] + given, done: "\(title) is in the morning briefing.") {
+            [weak self] in self?.briefingDraft = nil
+        }
+    }
+
+    func unbrief(_ server: MCPServerRow, _ entry: MCPBriefing) {
+        change(["mcp", "unbrief", "--", server.name, entry.title], done: "\(entry.title) is out of the morning briefing.")
     }
 
     func test(_ name: String) async {
@@ -245,6 +270,9 @@ struct MCPPane: View {
         .sheet(isPresented: Binding(get: { model.draft != nil }, set: { if !$0 { model.draft = nil } })) {
             if let draft = model.draft { MCPEditor(draft: draft, model: model) }
         }
+        .sheet(isPresented: Binding(get: { model.briefingDraft != nil }, set: { if !$0 { model.briefingDraft = nil } })) {
+            if let draft = model.briefingDraft { MCPBriefingEditor(draft: draft, model: model) }
+        }
     }
 }
 
@@ -304,7 +332,26 @@ private struct MCPServerView: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if server.auth == "google" { signIn.padding(.top, 4) }
+                if server.auth == "google" {
+                    SignInRow(
+                        account: "Google", signedIn: server.signed_in == true, waiting: model.signingIn != nil,
+                        signIn: model.signInWithGoogle, cancel: model.cancelSignIn
+                    )
+                    .padding(.top, 4)
+                }
+                ForEach(server.briefing) { entry in
+                    HStack(spacing: 6) {
+                        Image(systemName: "sunrise").foregroundStyle(Palette.accent)
+                        Text("In the morning briefing: \(entry.title)")
+                        Text(entry.tool).font(Typeface.detail.monospaced())
+                        Spacer()
+                        IconButton(symbol: "minus", help: "Take \(entry.title) out of the briefing") {
+                            model.unbrief(server, entry)
+                        }
+                    }
+                    .font(Typeface.detail)
+                    .foregroundStyle(.secondary)
+                }
             }
             .padding(14)
             if let report = model.reports[server.name] {
@@ -329,24 +376,35 @@ private struct MCPServerView: View {
             .disabled(model.testing != nil)
         }
     }
+}
 
-    /// Whether the Google sign-in is done, and the button to do it.
-    private var signIn: some View {
+/// Whether an account is signed in to, and the button to do it.
+struct SignInRow: View {
+    let account: String
+    let signedIn: Bool
+    /// The browser sign-in is under way.
+    let waiting: Bool
+    let signIn: () -> Void
+    let cancel: () -> Void
+    var signOut: (() -> Void)?
+
+    var body: some View {
         HStack(spacing: 8) {
             Circle()
-                .fill(server.signed_in == true ? Palette.accent : Palette.problem)
+                .fill(signedIn ? Palette.accent : Palette.problem)
                 .frame(width: 7, height: 7)
-            Text(server.signed_in == true ? "Signed in to Google" : "Not signed in")
+            Text(signedIn ? "Signed in to \(account)" : "Not signed in")
                 .font(Typeface.detail)
-                .foregroundStyle(server.signed_in == true ? Color.secondary : Palette.problem)
+                .foregroundStyle(signedIn ? Color.secondary : Palette.problem)
             Spacer()
-            if model.signingIn != nil {
-                Button("Cancel Sign-In") { model.cancelSignIn() }.buttonStyle(.secondary)
+            if waiting {
+                Button("Cancel Sign-In", action: cancel).buttonStyle(.secondary)
             } else {
-                Button(server.signed_in == true ? "Sign In Again" : "Sign in with Google") {
-                    model.signInWithGoogle()
+                if signedIn, let signOut {
+                    Button("Sign Out", action: signOut).buttonStyle(.secondary)
                 }
-                .buttonStyle(server.signed_in == true ? .secondary : .primary)
+                Button(signedIn ? "Sign In Again" : "Sign in with \(account)", action: signIn)
+                    .buttonStyle(signedIn ? .secondary : .primary)
             }
         }
     }
@@ -387,6 +445,12 @@ private struct MCPToolsView: View {
                             .lineLimit(2)
                     }
                     Spacer(minLength: 8)
+                    if server.added, tool.level == "read" {
+                        IconButton(symbol: "sunrise", help: "Ask this in the morning briefing") {
+                            model.failed = false
+                            model.briefingDraft = MCPBriefingDraft(server: server.name, tool: tool.name)
+                        }
+                    }
                     if server.added {
                         Picker(tool.name, selection: Binding(
                             get: { tool.level },
@@ -406,6 +470,91 @@ private struct MCPToolsView: View {
                     .font(Typeface.detail)
                     .foregroundStyle(.secondary)
             }
+        }
+    }
+}
+
+/// A question the morning briefing asks one of your servers.
+struct MCPBriefingDraft {
+    struct Argument: Identifiable {
+        let id = UUID()
+        var key = ""
+        var value = ""
+    }
+
+    let server, tool: String
+    var title = ""
+    var arguments = [Argument()]
+}
+
+private struct MCPBriefingEditor: View {
+    @State var draft: MCPBriefingDraft
+    @ObservedObject var model: MCPModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Ask in the morning briefing").font(Typeface.field)
+                Text("Every morning Groot runs \(draft.tool) on \(draft.server) with exactly this and puts what it says in the briefing.")
+                    .font(Typeface.detail)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Field("What the briefing calls it") {
+                TextField("Weather", text: $draft.title).grootField()
+            }
+            Field("What the tool is given") {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach($draft.arguments) { $argument in
+                        HStack(spacing: 8) {
+                            TextField("name, like query", text: $argument.key)
+                                .font(Typeface.body.monospaced())
+                                .grootField()
+                                .frame(width: 190)
+                            TextField("value", text: $argument.value).grootField()
+                            IconButton(symbol: "minus", help: "Remove this value") {
+                                draft.arguments.removeAll { $0.id == argument.id }
+                            }
+                        }
+                    }
+                    Button {
+                        draft.arguments.append(.init())
+                    } label: {
+                        Label("Add a value", systemImage: "plus")
+                    }
+                    .buttonStyle(.secondary)
+                }
+            }
+            EditorFooter(
+                model: model, complete: !draft.title.trimmingCharacters(in: .whitespaces).isEmpty,
+                dismiss: { dismiss() }, save: { model.brief(draft) })
+        }
+        .padding(24)
+        .frame(width: 580)
+        .tint(Palette.accent)
+    }
+}
+
+/// The end of a form: what went wrong, then Cancel and Save.
+private struct EditorFooter: View {
+    @ObservedObject var model: MCPModel
+    /// Whether everything it needs is filled in.
+    var complete = true
+    let dismiss: () -> Void
+    let save: () -> Void
+
+    var body: some View {
+        if model.failed, !model.message.isEmpty {
+            ProblemLine(message: model.message)
+        }
+        HStack(spacing: 8) {
+            Spacer()
+            if model.busy { ProgressView().controlSize(.small).padding(.trailing, 6) }
+            Button("Cancel", action: dismiss)
+                .buttonStyle(.secondary)
+                .keyboardShortcut(.cancelAction)
+            Button("Save", action: save).buttonStyle(.primary).disabled(model.busy || !complete)
         }
     }
 }
@@ -478,17 +627,7 @@ private struct MCPEditor: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            if model.failed, !model.message.isEmpty {
-                ProblemLine(message: model.message)
-            }
-            HStack(spacing: 8) {
-                Spacer()
-                if model.busy { ProgressView().controlSize(.small).padding(.trailing, 6) }
-                Button("Cancel") { dismiss() }
-                    .buttonStyle(.secondary)
-                    .keyboardShortcut(.cancelAction)
-                Button("Save") { model.save(draft) }.buttonStyle(.primary).disabled(model.busy)
-            }
+            EditorFooter(model: model, dismiss: { dismiss() }, save: { model.save(draft) })
         }
         .padding(24)
         .frame(width: 580)

@@ -39,6 +39,40 @@ without that check. A server the user adds can only be `read`,
 as `irreversible_write`, and its results always count as untrusted. A server's
 `readOnlyHint` is shown to the user when they choose, never used as a level.
 
+### Code Mode Adds A Way, Never A Power
+
+Once the servers the user added have many tools, the model calls them from
+Python it writes with `run_code` (`agent/code.py`), instead of having every
+definition listed. Every call from code goes through `_execute` in the loop like
+a direct one: never give code a function that skips it. `local_control`,
+`local_input` and `internal_tools` are never callable from code. The code runs
+only in `tools/sandbox.py`, the one module that imports Monty: no files,
+network, environment or processes. When the sandbox can't start, the tools are
+listed as before; never fall back to a weaker one. Groot's own tools, the Mac's
+above all, stay listed directly. Before changing what is listed or the
+instructions for code, run `benchmarks/live_model.py`: Mac tasks must not get
+slower (`docs/code-mode.md`).
+
+### Made Tools Are Data, Run In The Sandbox
+
+When Groot is missing something, the model asks for a small script with `make_tool`
+and runs it later with `run_made_tool` (`agent/made.py`, `docs/made-tools.md`). The
+script is written by the model chosen for that (`tool_writer`, `agent/writer.py`), asked
+with no tools and given only the task, never the conversation: what it returns is
+checked like anything a model writes. When a trial has read other people's text, the
+next writing counts as made after it. The toolbox server (`servers/toolbox/`) keeps a
+tool; it never runs one. A script gets only the Groot tools named in its `uses`, each call through `_execute`, and for approved
+websites and folders the gate's `fetch`, `list_files` and `read_file`
+(`servers/toolbox/gate.py`): internal tools, called only by the runner, which adds
+the tool's id outside the script; the server checks what is approved on every call.
+The gate only reads: never add a method but GET, a header of the user's, a write or
+a sign-in to it. A tool with a website or folder is saved only by
+`save_tool_with_access`, always a proposal; `save_tool` must keep refusing one.
+The server is `confirm_after_untrusted`: after other people's text every change is a
+proposal. Turning on, going back and restoring are the user's clicks, so internal.
+On a timer (`core/jobs/made_tools.py`) nobody can say yes: only `read` calls run.
+Prefer teaching Groot nothing new in code when a made tool could do it.
+
 ### The Rules Layer Is The Only Route To Personal Data
 
 The model never calls Google's tools. It calls the rules server, which queries
@@ -54,9 +88,11 @@ The loop depends on `llm/base.py` and never imports a vendor SDK. Vendor code
 lives only in its adapter (`llm/anthropic.py`, `llm/openai.py`, `llm/chatgpt.py` with
 its sign-in in `llm/chatgpt_auth.py` and open connection in
 `llm/chatgpt_connection.py`, `llm/openai_compatible.py` for OCP and other Chat
-Completions servers). A new provider is a new
-adapter plus one line in `llm/registry.py`. Adapters keep the vendor-format
-transcript inside their `LLMSession` and replay assistant turns unchanged.
+Completions servers, `llm/agent_cli.py` for Claude Code and Codex, the only code that
+starts them). A new provider is a new adapter plus one line in `llm/registry.py`.
+Using the same provider with other settings goes through `with_settings`, never a second
+instance: two could renew one sign-in at once and end it. Adapters keep the
+vendor-format transcript inside their `LLMSession` and replay assistant turns unchanged.
 
 ### Every Trigger Is An Event
 
@@ -67,36 +103,66 @@ speech, on the user's Mac; the question then travels like a typed one. The
 helper's screen capture and fill only move text: what to say and type is
 decided by the service.
 
+### The User Never Waits For Groot
+
+Anything that can take long goes on in the background, and the user is told once it is
+done. There is one mechanism for it, never one per feature: a run leaves its `Front`
+(`agent/background.py`), and its answer reaches the client through `core/finished.py`.
+It leaves by itself after `background_after_seconds`; code that knows it will be long
+(as `_make_tool` does) calls `front.leave`. A run may leave only when a client is there to
+tell, and never after it has acted on the Mac. In the background it has the same checks
+and fewer powers: `_may_go` refuses the Mac and fills, so never give it another way to
+them. What the user says to it passes on in their own words only. Something new they say
+makes way (`make_way`); only their stop ends it. Nothing in `handle` or in a client may
+hold up the next question, and no scheduled job another. So calls to a server overlap: one
+of Groot's own that keeps something on disk is a `LocalServer` (`servers/local.py`), whose
+plain functions take turns. Make a tool `async` only when it waits for something elsewhere.
+
+Steps on the Mac are the one thing that mechanism can't do. A task on it that the user
+asks for "in the background" is a run of its own (`core/background.py`), started so and
+never one that left its `Front`: it works behind their windows with the tools of
+`servers/background` only, while the helper follows it. Its rules are under Writes Are
+Proposals.
+
 ### Writes Are Proposals
 
 A tool above `local_control` never runs inside the loop. `private_write` is
 only for changes to Groot's own local data that nobody else sees and one call
 undoes (reminders, to-dos, memory in `profile.md`); memory and to-dos are also
-`clean_run_only`, so they come only from the user's own words. The one exception
-is `memory__remember` with a fact the user said word for word in that
-conversation (`in_own_words` in `domain/intent.py`), whatever else it read. The
+`asked_only`: once a conversation has read other people's text, a change to them
+runs only if the user asked for it in their own words, and is otherwise a
+proposal. Never refuse a request, or ask the user to start over, because of what
+the conversation has read. Who asked is decided by `in_own_words`
+(`domain/intent.py`) for a fact that only repeats them, else by a request with no
+tools (`agent/asked.py`) that is given only what the user said, what was already
+known and the change: never add a tool's result, an answer or the screen to it. The
 learning job (`core/jobs/learn.py`) saves facts too: it is a model session with no tools that
 is given only what the user said, never an answer or a tool's result. `local_input` is
 only text the client types into the field the user had focused: it never
 submits or presses a key, and is offered only when the event says `can_fill`.
-`local_control` is only a step on the user's Mac (click, drag, type, key,
-scroll, hold and release, zoom, focus a window, draw on the overlay, open an app
-or a web address) that the helper does while the user watches a task they asked
-for, offered only when the event says `can_control`. The helper is its guard, in
-Swift (`ControlRules`): it acts only while answering a question it sent, stops
-for good at Esc, refuses terminals, password managers and password fields, and
-asks the user before a Send/Buy/Delete/Shut Down-style click or a Return that
-sends a message. The one exception to "while the user watches" is a task they asked for
-"in the background" (`servers/background`, `ControlBackground.swift`): it may
-only read a window's text and press a control by its name, never type, scroll,
-or move the pointer, and bring a window forward only for the moment a browser or
-Electron app needs to show its page, while the user isn't typing; the helper takes its steps
-only while it follows that task, asks about more kinds of button, and stops when
-the user stops it (menu or "stop the background task"; Esc belongs to the
-question in front). Such a run is offered `background` instead of `computer` and
-`desk`, never both. Anything that reaches another system or other people is at
-least `reversible_write`. Such a tool becomes a `PendingAction`, shown in full,
-and runs only through `core/actions.py` after the user confirms it, exactly as
+`local_control` is only a step on the user's Mac (click, drag, type, key, scroll,
+hold and release, zoom, focus a window, draw on the overlay, open an app or a
+web address) that the helper does while the user watches a
+task they asked for, offered only when the event says `can_control`. The
+helper is its guard, in Swift (`ControlRules`): it acts only while answering a
+question it sent, stops for good at Esc, refuses terminals, password managers
+and password fields, and asks the user before a Send/Buy/Delete/Shut Down-style
+click or a Return that sends a message, unless they have just said yes to that
+step (`Consent`): to the card right before it, or, for sending only, by ordering
+it ("submit it") when nothing has changed since. It holds in one window, and
+anything else the user says ends it. Only a plain yes is a yes
+(`SpokenAnswer`): any other reply means the step isn't done, and goes to the model
+as the user's own words (`HelperReply.said`), never as a tool's result. The one exception to "while the user watches" is a task
+they asked for "in the background" (`servers/background`, `ControlBackground.swift`):
+it may only read a window's text and press a control by its name, never type, scroll or
+move the pointer, and bring a window forward only for the moment a browser or Electron
+app needs to show its page, while the user isn't typing. The helper takes its steps only
+while it follows that task, asks about more kinds of button, each time (no earlier yes
+covers one), and stops when the user stops it (menu or "stop the background task"; Esc
+belongs to the question in front). Such a run is offered `background` instead of
+`computer` and `desk`, never both. Anything that reaches another system or
+other people is at least `reversible_write`. Such a tool becomes a `PendingAction`, shown in full, and
+runs only through `core/actions.py` after the user confirms it, exactly as
 stored.
 
 ### Workspace And Delegation
@@ -106,17 +172,22 @@ in memory, simple commitments in to-dos and timed nudges in reminders. Workspace
 reads and reports are untrusted data. Local edits must remain reversible.
 Starting and cancelling an agent are confirmed actions. Keep worker inputs
 explicit, file reads scoped, web search opt-in and code changes as proposed
-patches. Never execute agent output or let the model select a shell command.
+patches. Never execute agent output or let the model select a shell command. The
+one exception to running what a model writes is the sandbox (`tools/sandbox.py`):
+code for one question, and the made tools kept for next time.
 
 ### Security Invariants
 
 - The service binds to loopback only (enforced in `config.py`) and requires the bearer token.
 - No first-party outbound tool that runs unasked: nothing of Groot's own fetches
-  URLs or calls webhooks. The only first-party tool that sends messages is
+  URLs or calls webhooks, but for one: a made tool may GET from a host the user
+  approved for that tool, through the toolbox gate, and nowhere else. The only first-party tool that sends messages is
   `send_email` (off unless `mail_send_enabled`): `irreversible_write`, so every
   message is a proposal shown in full and sent from the assistant account only
   once the user confirms it. Only jobs use `notify/`, sending link-free text to
   one fixed recipient, and a briefing is written by a model session with no tools.
+  What it asks a server the user added is an entry they wrote (`briefing`), asked by
+  code (`ToolHub.read_text`) and only of a tool that is `read` at that moment.
   A server the user adds may reach other systems, but only a tool they marked
   `read` runs without a confirmation; everything else is a proposal.
 - A server the user adds gets only its own env (never `GROOT_*`), runs from the
@@ -128,6 +199,8 @@ patches. Never execute agent output or let the model select a shell command.
   sending is on. Each is asked for only while its setting is on.
 - Event changes go only to the calendars in `google_calendar_id`, and every one
   is a proposal: create and update `reversible_write`, delete `irreversible_write`.
+  Changing, cancelling or removing one carries its current title and start, and
+  runs only if they still match (`servers/rules/shown.py`).
 - Never `gmail.modify` or `gmail.compose`: Groot never changes, drafts or deletes mail.
 - The request log and the service's log files store counts, ids, names and
   times, never questions, answers, bodies, screen contents or fills.
@@ -144,21 +217,28 @@ patches. Never execute agent output or let the model select a shell command.
   screenshots never; it is owner-only and deleted after `trace_retention_days`.
   Recording only queues: redaction and writing happen on its own thread,
   never on the path of an answer.
-- Nothing read from mail, calendar or the screen is ever written to `profile.md`
-  or the to-do list: the memory and to-dos servers are `clean_run_only`, and the
-  loop's one exception checks the fact against the user's own words.
-- The screen is read only by the helper: when the user presses the screen hotkey
-  (or ticks the box), at the start of a task the user asked for on their Mac
-  that is about what is on the screen (`looks_at_screen`, never a request for
-  Groot's own records), or after each step of such a task. A task in the
-  background reads the text of the windows it works in, never a picture. Getting
-  the model ready while the user is still speaking (`EventHandler.prepare`)
-  sends neither the screen nor anything they said. A run carrying it starts
-  tainted; a step taints it. Screenshots never show Groot's own windows or an
-  off-limits app, and are never stored.
+- Nothing read from mail, calendar or the screen is written to `profile.md` or
+  the to-do list unless the user asked for exactly that or confirmed it on a card
+  that shows it: the memory and to-dos servers are `asked_only`.
+- The screen is read only by the helper: when the user presses the screen
+  hotkey (or ticks the box), at the start of a task the user asked for on their
+  Mac that is about what is on the screen (`looks_at_screen`, never a request
+  for Groot's own records), or after each step of such a task. A task behind the
+  user's windows reads the text of those it works in, never a picture. Getting the model
+  ready while the user is still speaking (`EventHandler.prepare`) sends neither
+  the screen nor anything they said. A run carrying
+  it starts tainted; a step taints it. Screenshots
+  never show Groot's own windows or an off-limits app, and are never stored.
+- Answers of work in the background wait for their client in memory only, never in a
+  file or a log. `GET /finished` gives them to the device that asked: a random id in the
+  data folder (`client.device_id`), which says nothing about the machine or the user.
 - An unfinished task's request is kept in `tasks.db`, redacted and owner-only, so
   it can be picked up again; it is cleared when the task ends or after a day.
 - Mail-derived rows are deleted after `retention_days` (`core/jobs/purge.py`).
+- What a made tool returned on its timer is never kept: a digest tells one result
+  from the next. Logs name a made tool by its id only.
+- Heads-ups (`core/jobs/heads_up.py`) use no model, say each thing once, keep to
+  the daily limit and quiet hours, and store only ids and dates of what they said.
 
 ### Reuse Before Creating, No Patch Fixes
 
@@ -173,8 +253,9 @@ fix the cause. Remove unused code instead of commenting it out.
 - `src/groot/` — the package. Layers and dependency rules: `docs/architecture.md`.
 - `config/` — the server registry, MCP presets, the example rulebook and the offline fixtures.
 - `clients/` — thin clients: the macOS hold-to-talk helper (`clients/macos`).
-- `deploy/` — the launchd user service (laptop) and Docker compose (always-on box).
-- `docs/` — architecture, features, Google setup and one guide per area (mail, voice, always-on, holds, events and email, control, MCP servers).
+- `deploy/` — the launchd user service (laptop), the Linux installer and systemd units (Ubuntu, Raspberry Pi) and Docker compose (always-on box).
+- `docs/` — architecture, features, Google setup and one guide per area (mail, voice, Linux, always-on, holds, events and email, control, MCP servers, code mode, made tools).
+- `benchmarks/` — what Groot itself adds (`control_latency.py`) and the real model's speed, tokens and right answers (`live_model.py`, uses the model account).
 - `tests/` — pytest, async tests via the anyio plugin.
 
 ---

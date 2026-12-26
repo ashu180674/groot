@@ -16,6 +16,7 @@ from groot.servers.rules.event_tools import register_event_tools
 from groot.servers.rules.hold_tools import register_hold_tools
 from groot.servers.rules.mail_tools import register_mail_tools
 from groot.servers.rules.send_tools import register_send_tools
+from groot.servers.rules.watch import register_watch_tool
 
 
 def build_server(
@@ -33,6 +34,7 @@ def build_server(
         instructions="Your calendar and mail, filtered through your rulebook. Times are local.",
     )
     register_calendar_tools(server, calendar, tz)
+    register_watch_tool(server, calendar, tz)
     if mail is not None and rulebook_path is not None:
         register_mail_tools(server, mail, rulebook_path, tz)
     if holds is not None:

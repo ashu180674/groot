@@ -5,11 +5,12 @@ adapters alone, and each adapter keeps its vendor-format transcript inside its
 LLMSession so the loop never sees vendor message shapes.
 """
 
+import copy
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any, ClassVar, Literal
+from typing import Any, ClassVar, Literal, Self
 
 from groot.config import Effort, Settings
 
@@ -133,12 +134,29 @@ class StructuredResult:
     usage: Usage
 
 
-class BaseLLMProvider(ABC):
+class StructuredModel(ABC):
+    """A model asked for one thing, with no tools and no conversation."""
+
     name: ClassVar[str]
-    #: The setting naming this provider's model, so Settings can offer a menu for it.
-    model_setting: ClassVar[str]
     #: Models to offer before the provider has been asked, newest first.
     known_models: ClassVar[tuple[str, ...]] = ()
+    #: The one for work worth waiting for, when none is chosen. Empty: the one that answers.
+    strongest: ClassVar[str] = ""
+
+    @property
+    @abstractmethod
+    def model(self) -> str: ...
+
+    @abstractmethod
+    async def complete_structured(
+        self, *, system: str, prompt: str, schema: dict[str, Any]
+    ) -> StructuredResult:
+        """One request, no tools, whose reply is JSON matching `schema`."""
+
+
+class BaseLLMProvider(StructuredModel):
+    #: The setting naming this provider's model, so Settings can offer a menu for it.
+    model_setting: ClassVar[str]
 
     @classmethod
     async def list_models(cls, settings: Settings) -> list[str]:
@@ -150,10 +168,14 @@ class BaseLLMProvider(ABC):
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
+        self.on_prepared: Callable[[Usage | None], None] | None = None
 
-    @property
-    @abstractmethod
-    def model(self) -> str: ...
+    def with_settings(self, settings: Settings) -> Self:
+        """The same provider, client and sign-in, with another model or effort. Two of
+        their own could renew one sign-in at the same moment and end it."""
+        other = copy.copy(self)
+        other.settings = settings
+        return other
 
     @abstractmethod
     def open_session(
@@ -161,9 +183,3 @@ class BaseLLMProvider(ABC):
     ) -> LLMSession:
         """A conversation; `effort` overrides the setting for it (quicker for a
         spoken conversation)."""
-
-    @abstractmethod
-    async def complete_structured(
-        self, *, system: str, prompt: str, schema: dict[str, Any]
-    ) -> StructuredResult:
-        """One request, no tools, whose reply is JSON matching `schema`."""

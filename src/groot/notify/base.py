@@ -7,6 +7,7 @@ which is stripped of links first, and channels turn previews off as well.
 import asyncio
 import logging
 from abc import ABC, abstractmethod
+from functools import cached_property
 from typing import ClassVar
 
 from groot.domain.text import strip_links, truncate
@@ -31,7 +32,13 @@ class Notifier(ABC):
 
         Channels that cannot speak do nothing: the message was already sent.
         """
-        await self._speak(truncate(strip_links(text), self.body_limit))
+        async with self._one_voice:
+            await self._speak(truncate(strip_links(text), self.body_limit))
+
+    @cached_property
+    def _one_voice(self) -> asyncio.Lock:
+        """Jobs run side by side; what they say comes one after the other."""
+        return asyncio.Lock()
 
     @property
     def enabled(self) -> bool:

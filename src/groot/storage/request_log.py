@@ -27,15 +27,25 @@ class RequestRecord:
     screen: bool = False
     # Whether it followed up on the question before.
     followup: bool = False
+    images: int = 0
+    cold_input: int = 0
     # Where the time went, stage by stage (domain/timing.py).
     timings: Timings = field(default_factory=Timings)
 
 
 TIMER_CLIENT = "timer"
+# A made tool being written: logged beside the question it was for, not as one.
+TOOL_WRITING = "tool_writing"
 # The provider an instant command is logged under: it calls no model.
 INSTANT_PROVIDER = "instant"
 # Time inside the service that no stage accounts for: Groot's own work.
 OTHER = "other"
+
+
+@dataclass(frozen=True)
+class LastRun:
+    at: datetime
+    outcome: str
 
 
 @dataclass(frozen=True)
@@ -92,8 +102,8 @@ class RequestLog:
                 INSERT INTO request_log (
                     id, created_at, client, event_type, provider, model, outcome,
                     tools_called, input_tokens, output_tokens, cache_read_tokens,
-                    cache_write_tokens, latency_ms, screen, followup
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    cache_write_tokens, latency_ms, screen, followup, images, cold_input
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record.id,
@@ -111,6 +121,8 @@ class RequestLog:
                     record.latency_ms,
                     int(record.screen),
                     int(record.followup),
+                    record.images,
+                    record.cold_input,
                 ),
             )
             self._conn.executemany(
@@ -119,6 +131,31 @@ class RequestLog:
                     (record.id, name, round(stage.ms), stage.count)
                     for name, stage in record.timings.stages.items()
                 ],
+            )
+
+    def last_run(self, event_type: str) -> LastRun | None:
+        """When something last ran (a job is `timer:<name>`) and how that went."""
+        row = self._conn.execute(
+            "SELECT created_at, outcome FROM request_log WHERE event_type = ? "
+            "ORDER BY created_at DESC LIMIT 1",
+            (event_type,),
+        ).fetchone()
+        return LastRun(datetime.fromisoformat(row["created_at"]), row["outcome"]) if row else None
+
+    def prepared(self, now: datetime, provider: str, model: str, usage: Usage | None) -> None:
+        """Count even unused preparations. A missing usage report differs from zero."""
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO preparation VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    now.isoformat(),
+                    provider,
+                    model,
+                    usage.input_tokens if usage else None,
+                    usage.cache_read_tokens if usage else None,
+                    usage.cache_write_tokens if usage else None,
+                    usage.output_tokens if usage else None,
+                ),
             )
 
     def performance(self, *, since: datetime, slowest: int = 5) -> Performance:

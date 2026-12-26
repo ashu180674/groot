@@ -33,6 +33,12 @@ class UserMessage(BaseModel):
     # Said while a task was running, to that task: a stop, a pause, a
     # correction or something to do next. Never starts a task of its own.
     steer: bool = False
+    # With `steer`: only because the user has something else to say. The task goes on
+    # in the background if it can, and stops if it can't.
+    make_way: bool = False
+    # Where the user can be told of work that goes on in the background: the device
+    # whose voice runtime asks for it (core/finished.py). Without it, none does.
+    device: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     # A voice turn and its steers share this id. A late stop must never
     # interrupt a different turn, even on the same device.
     voice_turn: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
@@ -42,7 +48,9 @@ class UserMessage(BaseModel):
     timings: dict[VoiceStage, Annotated[int, Field(ge=0, le=600_000)]] = {}
 
 
-JobName = Literal["morning_briefing", "mail_alerts", "purge", "reminders", "learn"]
+JobName = Literal[
+    "morning_briefing", "mail_alerts", "heads_up", "purge", "reminders", "learn", "made_tools"
+]
 
 
 class TimerEvent(BaseModel):
@@ -62,6 +70,8 @@ class Proposal(BaseModel):
     tool: str
     permission: str
     arguments: dict[str, object]
+    # Proposed after reading other people's text: worth a closer look.
+    tainted: bool = False
 
     @classmethod
     def of(cls, action: PendingAction) -> "Proposal":
@@ -70,6 +80,7 @@ class Proposal(BaseModel):
             tool=action.tool,
             permission=action.permission.value,
             arguments=action.arguments,
+            tainted=action.tainted,
         )
 
 

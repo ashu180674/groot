@@ -83,6 +83,7 @@ class AnthropicProvider(BaseLLMProvider):
     name = "anthropic"
     model_setting = "anthropic_model"
     known_models = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2")
+    strongest = "claude-opus-5-6"
 
     @classmethod
     async def list_models(cls, settings: Settings) -> list[str]:

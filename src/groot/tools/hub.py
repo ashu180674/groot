@@ -25,13 +25,15 @@ from groot.tools.connect import ClientTarget, client_target, open_client
 from groot.tools.registry import ServerSpec
 
 # Tool names the model APIs accept.
-TOOL_NAME = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+TOOL_NAME = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 SEPARATOR = "__"
 # A server you added: seconds it may take to answer, and how much of its tool
 # descriptions and results reach the model.
 ADDED_TIMEOUT = 30.0
 ADDED_DESCRIPTION_LIMIT = 1000
 ADDED_RESULT_LIMIT = 20_000
+# The most a tool may return to code that sorts through it outside the model.
+WHOLE_RESULT_LIMIT = 2_000_000
 
 
 @dataclass(frozen=True)
@@ -44,6 +46,8 @@ class RegisteredTool:
     # What the server claims (readOnlyHint): shown to you when you choose a
     # level, never used as one.
     says_read_only: bool = False
+    # What it says it returns, if it does: for code that calls it (agent/code.py).
+    output_schema: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -58,6 +62,9 @@ class CallResult:
     # A Mac step's closing line for the user, when the model said the step ends
     # the task and it visibly worked. Only from Groot's own servers.
     finished: str | None = None
+    # What the user answered a Mac step's card with, in their own words, instead
+    # of yes or no: the step was not done. Only from Groot's own servers.
+    said: str = ""
 
 
 _RUNS_UNASKED = frozenset({PermissionLevel.READ, PermissionLevel.PRIVATE_WRITE})
@@ -121,7 +128,7 @@ class ToolHub:
             page = await client.list_tools(cursor=cursor)
             for tool in page.tools:
                 qualified = f"{spec.name}{SEPARATOR}{tool.name}"
-                if not TOOL_NAME.match(qualified):
+                if not TOOL_NAME.fullmatch(qualified):
                     if spec.added:
                         self.problems[qualified] = "name not accepted by model APIs"
                         continue
@@ -142,10 +149,16 @@ class ToolHub:
                     permission=permission,
                     internal=tool.name in spec.internal_tools,
                     says_read_only=bool(tool.annotations and tool.annotations.read_only_hint),
+                    output_schema=tool.output_schema,
                 )
             cursor = page.next_cursor
             if cursor is None:
                 return
+
+    @property
+    def servers(self) -> list[ServerSpec]:
+        """The servers it was given, also those of yours it had to skip."""
+        return [spec for spec, _ in self._servers]
 
     def specs(self) -> list[ToolSpec]:
         """The tools offered to the model, sorted so the list caches."""
@@ -166,10 +179,17 @@ class ToolHub:
 
     async def read_json(self, qualified_name: str, arguments: dict[str, object]) -> dict[str, Any]:
         """Call a read tool from Groot's own jobs and parse its JSON result."""
+        return await self._call_json(self._readable(qualified_name), arguments)
+
+    async def read_text(self, qualified_name: str, arguments: dict[str, object]) -> str:
+        """Call a read tool from Groot's own jobs, for its result as it is."""
+        return await self._call_text(self._readable(qualified_name), arguments)
+
+    def _readable(self, qualified_name: str) -> RegisteredTool:
         tool = self._registered(qualified_name)
         if tool.permission is not PermissionLevel.READ:
             raise ToolError(f"jobs may only call read tools, not {qualified_name!r}")
-        return await self._call_json(tool, arguments)
+        return tool
 
     async def call_internal_json(
         self, qualified_name: str, arguments: dict[str, object]
@@ -206,17 +226,23 @@ class ToolHub:
     async def _call_json(
         self, tool: RegisteredTool, arguments: dict[str, object]
     ) -> dict[str, Any]:
-        qualified_name = tool.spec.name
-        result = await self.call(tool, arguments)
-        if result.is_error:
-            raise ToolError(f"{qualified_name} failed: {result.content}")
         try:
-            data: dict[str, Any] = json.loads(result.content)
+            data: dict[str, Any] = json.loads(await self._call_text(tool, arguments))
         except json.JSONDecodeError as exc:
-            raise ToolError(f"{qualified_name} did not return JSON") from exc
+            raise ToolError(f"{tool.spec.name} did not return JSON") from exc
         return data
 
-    async def call(self, tool: RegisteredTool, arguments: dict[str, object]) -> CallResult:
+    async def _call_text(self, tool: RegisteredTool, arguments: dict[str, object]) -> str:
+        result = await self.call(tool, arguments)
+        if result.is_error:
+            raise ToolError(f"{tool.spec.name} failed: {result.content}")
+        return result.content
+
+    async def call(
+        self, tool: RegisteredTool, arguments: dict[str, object], *, whole: bool = False
+    ) -> CallResult:
+        """`whole` is for a result the model won't read itself: as JSON when the
+        server gives it so, and never cut short, which would only mislead code."""
         client = self._clients[tool.server.name]
         try:
             result = await client.call_tool(tool.tool_name, arguments)
@@ -234,7 +260,12 @@ class ToolHub:
             else:
                 parts.append(f"[{block.type} content omitted]")
         content = "\n".join(parts)
-        if tool.server.added and len(content) > ADDED_RESULT_LIMIT:
+        if whole:
+            if result.structured_content is not None and not result.is_error:
+                content = json.dumps(result.structured_content, ensure_ascii=False)
+            if len(content) > WHOLE_RESULT_LIMIT:
+                raise ToolError(f"{tool.spec.name} returned too much: ask for less at a time")
+        elif tool.server.added and len(content) > ADDED_RESULT_LIMIT:
             content = content[:ADDED_RESULT_LIMIT] + "\n[result cut short]"
         structured = None if tool.server.added else result.structured_content
         return CallResult(
@@ -242,7 +273,8 @@ class ToolHub:
             is_error=result.is_error,
             image=image,
             timings=_timings(structured),
-            finished=_finished(structured),
+            finished=_line(structured, "finished"),
+            said=_line(structured, "said") or "",
         )
 
 
@@ -260,10 +292,10 @@ def _timings(structured: object) -> dict[str, int]:
     }
 
 
-def _finished(structured: object) -> str | None:
-    """The closing line a Mac step carried, if it ends the task."""
-    finished = structured.get("finished") if isinstance(structured, dict) else None
-    return finished if isinstance(finished, str) and finished else None
+def _line(structured: object, name: str) -> str | None:
+    """A line of text a first-party server put in its structured result."""
+    line = structured.get(name) if isinstance(structured, dict) else None
+    return line if isinstance(line, str) and line else None
 
 
 def _reason(exc: BaseException) -> str:

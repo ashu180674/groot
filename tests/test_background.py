@@ -1,65 +1,41 @@
-"""Tasks in the background: started, followed, steered, cut off and picked up again."""
+"""Long work goes on in the background, so the user can go on talking to Groot."""
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
-from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver import MCPServer
 
+from groot.agent.background import AT_ONCE, BACKGROUND_WORK, Front
 from groot.agent.loop import AgentLoop
 from groot.config import Settings
-from groot.core import background
-from groot.core.background import Line
 from groot.core.events import EventResult, UserMessage
-from groot.core.handler import EventHandler
+from groot.core.finished import BETWEEN_SECONDS, Finished, FinishedWork
+from groot.core.handler import BACKGROUND, EventHandler
 from groot.core.tasks import TaskBoard
-from groot.domain.permissions import PermissionLevel
-from groot.domain.steps import describe_step
+from groot.domain.intent import in_the_background
 from groot.errors import LLMError
 from groot.llm.base import ModelTurn
-from groot.servers.background.server import build_server as build_background_server
-from groot.servers.computer.helper import HelperReply, parse_reply
 from groot.servers.computer.server import build_server as build_computer_server
-from groot.servers.memory.server import build_server as build_memory_server
 from groot.servers.tasks.server import build_server as build_tasks_server
-from groot.servers.tasks.store import NoteKind, Status, TaskStore
+from groot.servers.tasks.store import Status, TaskStore
 from groot.storage.actions import ActionStore
 from groot.storage.database import connect
 from groot.storage.request_log import RequestLog
 from groot.storage.writes import WriteLog
 from groot.tools.hub import ToolHub
+from groot.tools.registry import ServerSpec
 from tests.conftest import IST, FakeHelper, shipped_spec, text_turn, tool_turn
-from tests.test_steering import SlowProvider, Step, after, forever, until
+from tests.test_steering import CLICK, SlowProvider, Step, after
 
 pytestmark = pytest.mark.anyio
 
-PRESS: tuple[str, dict[str, object]] = (
-    "background__press",
-    {"app": "Google Chrome", "element": "Next"},
-)
-CLICK: tuple[str, dict[str, object]] = ("computer__click", {"x": 10, "y": 20, "element": "Next"})
-ASKED = "in the background, press Next in Chrome until the last page"
-
-
-class WindowHelper(FakeHelper):
-    """The Mac helper for a window behind the others: it answers with its text."""
-
-    async def send(self, command: dict[str, Any]) -> HelperReply:
-        reply = await super().send(command)
-        if command.get("background"):
-            return HelperReply("Pressed “Next”.", window="Window: “Slides”\n[button] Next")
-        return reply
-
-
-class RefusingHelper(FakeHelper):
-    """The Mac helper saying no to every step."""
-
-    async def send(self, command: dict[str, Any]) -> HelperReply:
-        raise ToolError("Groot doesn't control terminals.")
+MAC = "a" * 32
+PATIENCE = 0.03
 
 
 @dataclass
@@ -67,521 +43,577 @@ class Rig:
     provider: SlowProvider
     helper: FakeHelper
     handler: EventHandler
+    finished: Finished
     store: TaskStore
 
-    async def say(self, text: str, **fields: Any) -> EventResult:
-        event = {"text": text, "client": "helper", "can_control": True} | fields
-        return await self.handler.handle(UserMessage(**event))
+    async def ask(self, text: str, say: Callable[[str], None] | None = None, **how: Any) -> Any:
+        fields = {"client": "voice", "can_control": True, "device": MAC} | how
+        return await self.handler.handle(UserMessage(text=text, **fields), say)
 
-    async def follow(self, started: EventResult) -> list[Line]:
-        """What the helper hears of a task in the background, to its end."""
-        assert started.background is not None
-        lines = self.handler.follow(started.background.id)
-        assert lines is not None
-        return [line async for line in lines if line is not None]
+    async def told(self) -> FinishedWork:
+        """The next answer the user is told of."""
+        work = await self.finished.next(MAC, after=None, wait=2)
+        assert work is not None
+        return work
 
-    def task(self) -> tuple[str, str | None]:
-        """The latest task's status, and the request it still keeps."""
-        (task, *_) = self.store.recent(finished=1)
-        return task.status.value, task.request
+
+def mail_server() -> tuple[ServerSpec, MCPServer]:
+    """A server whose answers other people wrote."""
+    server = MCPServer("post")
+
+    @server.tool()
+    def letters() -> str:
+        return "Dear reader"
+
+    return ServerSpec(name="post", command="x", untrusted_content=True), server
 
 
 @asynccontextmanager
-async def rig(
-    settings: Settings,
-    steps: list[Step],
-    store: TaskStore | None = None,
-    helper: FakeHelper | None = None,
+async def rigged(
+    settings: Settings, steps: list[Step], *, listening: bool = True, patience: float = PATIENCE
 ) -> AsyncIterator[Rig]:
-    helper = helper or WindowHelper()
-    store = store or TaskStore(None)
+    settings = settings.model_copy(
+        update={"instant_commands": False, "background_after_seconds": patience}
+    )
+    helper, store = FakeHelper(), TaskStore(None)
     provider = SlowProvider(settings, steps)
     servers = [
         (shipped_spec("computer"), build_computer_server(helper)),
-        (shipped_spec("background"), build_background_server(helper)),
-        (shipped_spec("memory"), build_memory_server(settings.profile_path)),
         (shipped_spec("tasks"), build_tasks_server(store, tz=IST, retention=timedelta(days=7))),
+        mail_server(),
     ]
     async with ToolHub(servers) as hub:
-        conn = connect(None)
+        conn, finished = connect(None), Finished()
         loop = AgentLoop(
-            provider,
-            hub,
-            ActionStore(conn),
-            writes=WriteLog(conn),
-            max_rounds=2,
-            control_rounds=3,
-            background_rounds=5,
+            provider, hub, ActionStore(conn), writes=WriteLog(conn), max_rounds=4, control_rounds=9
         )
-        handler = EventHandler(settings, loop, RequestLog(conn), {}, TaskBoard(hub))
-        yield Rig(provider, helper, handler, store)
-        await handler.close()
+        handler = EventHandler(
+            settings, loop, RequestLog(conn), {}, TaskBoard(hub), finished=finished
+        )
+        if listening:
+            await finished.next(MAC, after=None, wait=0)
+        try:
+            yield Rig(provider, helper, handler, finished, store)
+        finally:
+            await handler.close()
 
 
-def failing() -> Callable[[], Any]:
-    async def fail() -> ModelTurn:
-        raise LLMError("Could not reach the model.")
+async def test_long_work_goes_on_while_another_question_is_answered(settings: Settings) -> None:
+    # Arrange
+    done = asyncio.Event()
+    steps: list[Step] = [after(done, text_turn("It is 92.")), text_turn("Tuesday.")]
+    async with rigged(settings, steps) as rig:
+        # Act
+        first = await rig.ask("Work out the long thing")
+        second = await rig.ask("What day is it?")
+        statuses = [task.status for task in rig.store.recent(finished=5)]
+        done.set()
+        told = await rig.told()
 
-    return fail
-
-
-def cut_off(store: TaskStore, *, background: bool, ago: timedelta = timedelta(minutes=5)) -> str:
-    """A task that was cut off after one step."""
-    now = datetime.now(IST) - ago
-    task = store.add(
-        "fill the budget sheet",
-        Status.ACTIVE,
-        now,
-        request="fill the budget sheet with the Q3 numbers",
-        background=background,
-    )
-    store.add_note(task.id, NoteKind.CORRECTION, "only the first tab", now)
-    store.add_note(task.id, NoteKind.STEP, "Pressed “Q3 <tab>”", now)
-    store.set_status(task.id, Status.INTERRUPTED, now)
-    return task.id
-
-
-# Starting and following
+    # Assert
+    assert (first.outcome, first.speak) == (BACKGROUND, True)
+    assert "tell you when it's done" in first.answer
+    assert (second.answer, second.outcome) == ("Tuesday.", "ok")
+    assert statuses == [Status.BACKGROUND, Status.DONE]
+    assert (told.question, told.client) == ("Work out the long thing", "voice")
+    assert (told.result.answer, told.result.speak) == ("It is 92.", True)
+    assert rig.store.recent(finished=5)[0].status is Status.DONE
 
 
-async def test_a_background_task_is_answered_at_once_and_works_once_followed(
+async def test_the_model_knows_what_goes_on_and_then_how_it_ended(settings: Settings) -> None:
+    # Arrange
+    done = asyncio.Event()
+    letters = tool_turn(("post__letters", {}))
+    steps: list[Step] = [
+        after(done, letters),
+        text_turn("Tuesday."),
+        text_turn("Nobody wrote."),
+        text_turn("Yes."),
+    ]
+    async with rigged(settings, steps) as rig:
+        await rig.ask("Go through my letters")
+
+        # Act
+        await rig.ask("What day is it?")
+        done.set()
+        await rig.told()
+        await rig.ask("Did anybody write?")
+
+    # Assert
+    _, during, afterwards = rig.provider.user_texts
+    assert "still working on this in the background" in during
+    assert "“Go through my letters”" in during
+    assert "Finished in the background" in afterwards
+    assert "Nobody wrote." in afterwards
+    # Other people's text came with it.
+    kept = rig.handler._conversations.current(datetime.now(IST))
+    assert kept is not None
+    assert kept.state.read_untrusted
+
+
+async def test_a_follow_up_goes_on_with_what_was_found_when_nothing_was_said_meanwhile(
     settings: Settings,
 ) -> None:
     # Arrange
-    async with rig(settings, [tool_turn(PRESS), text_turn("Reached the last page.")]) as groot:
-        # Act
-        started = await groot.say(ASKED)
-        before = groot.provider.started
-        heard = await groot.follow(started)
-
-    # Assert
-    assert (started.outcome, started.speak) == ("background", False)
-    assert before == 0
-    assert heard[0] == {"started": True}
-    assert heard[1] == {"step": "Pressed “Next” in Google Chrome"}
-    assert heard[-1]["result"]["answer"] == "Reached the last page."
-    assert groot.task() == ("done", None)
-
-
-async def test_a_background_task_has_only_the_steps_that_never_take_the_front(
-    settings: Settings,
-) -> None:
-    # Arrange
-    async with rig(settings, [text_turn("Hi."), text_turn("Done.")]) as groot:
-        await groot.say("hello there")
-        in_front = {spec.name.partition("__")[0] for spec in groot.provider.tools}
+    done = asyncio.Event()
+    steps: list[Step] = [after(done, text_turn("It is 92.")), text_turn("It is 101.")]
+    async with rigged(settings, steps) as rig:
+        await rig.ask("Work out the dollar")
+        done.set()
+        await rig.told()
 
         # Act
-        await groot.follow(await groot.say(ASKED))
-        behind = {spec.name.partition("__")[0] for spec in groot.provider.tools}
+        await rig.ask("And the euro?")
 
     # Assert
-    assert in_front == {"computer", "memory", "tasks"}
-    assert behind == {"background", "memory", "tasks"}
+    kept = rig.handler._conversations.current(datetime.now(IST))
+    assert kept is not None
+    # Both were asked in it.
+    assert kept.questions == 2
+    assert "Finished in the background" not in rig.provider.user_texts[-1]
 
 
-@pytest.mark.parametrize(("asked", "step"), [(ASKED, CLICK), ("press Next", PRESS)])
-async def test_a_step_meant_for_the_other_place_never_reaches_the_mac(
-    settings: Settings, asked: str, step: tuple[str, dict[str, object]]
-) -> None:
+async def test_a_task_on_the_mac_stays_in_front(settings: Settings) -> None:
     # Arrange
-    settings = settings.model_copy(update={"instant_commands": False})
-    async with rig(settings, [tool_turn(step), text_turn("Couldn't.")]) as groot:
+    async def slowly() -> ModelTurn:
+        await asyncio.sleep(PATIENCE * 4)
+        return text_turn("Clicked.")
+
+    async with rigged(settings, [tool_turn(CLICK), slowly]) as rig:
         # Act
-        started = await groot.say(asked)
-        if started.background is not None:
-            await groot.follow(started)
+        result = await rig.ask("Press the button")
 
     # Assert
-    assert [c["action"] for c in groot.helper.commands if c["action"] != "screenshot"] == []
-    assert groot.provider.outcomes[0].is_error
+    assert (result.answer, result.outcome) == ("Clicked.", "ok")
 
 
-async def test_a_question_is_answered_while_a_background_task_works(settings: Settings) -> None:
+async def test_work_in_the_background_cannot_touch_the_mac(settings: Settings) -> None:
     # Arrange
-    release = asyncio.Event()
-    turns: list[Step] = [after(release, text_turn("All pressed.")), text_turn("Free after 3.")]
-    async with rig(settings, turns) as groot:
-        following = asyncio.create_task(groot.follow(await groot.say(ASKED)))
-        await until(lambda: groot.provider.started >= 1)
-
-        # Act
-        answer = await groot.say("am I free today")
-        still_working = not following.done()
-        release.set()
-        heard = await following
-
-    # Assert
-    assert answer.answer == "Free after 3."
-    assert still_working
-    assert heard[-1]["result"]["answer"] == "All pressed."
-
-
-async def test_a_second_background_task_waits_for_the_first(settings: Settings) -> None:
-    # Arrange
-    release = asyncio.Event()
-    turns: list[Step] = [after(release, text_turn("First.")), text_turn("Second.")]
-    async with rig(settings, turns) as groot:
-        first = asyncio.create_task(groot.follow(await groot.say(ASKED)))
-        await until(lambda: groot.provider.started >= 1)
-
-        # Act
-        queued = await groot.say("open Notes in the background")
-        second = asyncio.create_task(groot.follow(queued))
-        await asyncio.sleep(0.01)
-        started_early = groot.provider.started
-        release.set()
-        answers = [(await run)[-1]["result"]["answer"] for run in (first, second)]
-
-    # Assert
-    assert queued.answer.startswith("Next in the background, after “Press Next in Chrome")
-    assert started_early == 1
-    assert answers == ["First.", "Second."]
-
-
-async def test_a_background_task_has_its_own_step_budget(settings: Settings) -> None:
-    # Arrange
-    async with rig(settings, [tool_turn(PRESS)] * 9) as groot:
-        # Act
-        heard = await groot.follow(await groot.say(ASKED))
-
-    # Assert
-    assert groot.provider.started == 5
-    assert "continue the task" in heard[-1]["result"]["answer"]
-    assert groot.task()[0] == "interrupted"
-
-
-# Stopping, pausing and being cut off
-
-
-@pytest.mark.parametrize("said", ["stop the background task", "stop"])
-async def test_the_background_task_can_be_stopped_in_words(settings: Settings, said: str) -> None:
-    # Arrange
-    async with rig(settings, [tool_turn(PRESS), forever()]) as groot:
-        following = asyncio.create_task(groot.follow(await groot.say(ASKED)))
-        await until(lambda: groot.provider.started >= 2)
-
-        # Act
-        answer = await groot.say(said)
-        heard = await following
-
-    # Assert
-    assert answer.answer.startswith("Stopping “Press Next in Chrome")
-    assert heard[-1]["result"]["outcome"] == "stopped"
-    assert groot.task() == ("stopped", ASKED)
-    # Told through its own server: a task in front is not interrupted.
-    assert groot.helper.commands[-1] == {"action": "interrupt", "background": True}
-
-
-async def test_a_stop_goes_to_the_task_in_front_before_the_one_behind(settings: Settings) -> None:
-    # Arrange
-    async with rig(settings, [forever(), forever()]) as groot:
-        started = await groot.say(ASKED)
-        following = asyncio.create_task(groot.follow(started))
-        front = asyncio.create_task(groot.say("draw a cat"))
-        await until(lambda: groot.provider.started >= 2)
-
-        # Act
-        await groot.say("stop", steer=True)
-        stopped = await front
-        still_working = not following.done()
-        groot.handler.stop_background(started.background.id if started.background else "")
-        await following
-
-    # Assert
-    assert stopped.outcome == "stopped"
-    assert still_working
-
-
-async def test_a_paused_background_task_goes_on_when_told_to(settings: Settings) -> None:
-    # Arrange
-    reached = asyncio.Event()
-    turns: list[Step] = [after(reached, tool_turn(PRESS)), text_turn("Done.")]
-    async with rig(settings, turns) as groot:
-        following = asyncio.create_task(groot.follow(await groot.say(ASKED)))
-        await until(lambda: groot.provider.started >= 1)
-
-        # Act
-        await groot.say("pause the background task")
-        reached.set()
-        await asyncio.sleep(0.01)
-        while_paused = len(groot.helper.commands)
-        await groot.say("resume the background task")
-        heard = await following
-
-    # Assert
-    assert while_paused == 0
-    assert [line["paused"] for line in heard if "paused" in line] == [True, False]
-    assert heard[-1]["result"]["answer"] == "Done."
-
-
-async def test_a_task_nobody_follows_any_more_is_cut_off(settings: Settings) -> None:
-    # Arrange
-    async with rig(settings, [forever()]) as groot:
-        started = await groot.say(ASKED)
-        following = asyncio.create_task(groot.follow(started))
-        await until(lambda: groot.provider.started >= 1)
-
-        # Act
-        following.cancel()
-        await until(lambda: groot.task()[0] != "active")
-
-    # Assert
-    assert groot.task() == ("interrupted", ASKED)
-
-
-async def test_a_task_nobody_follows_never_starts(
-    settings: Settings, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # Arrange
-    monkeypatch.setattr(background, "FOLLOW_WITHIN_SECONDS", 0.01)
-    async with rig(settings, []) as groot:
-        # Act
-        await groot.say(ASKED)
-        await until(lambda: groot.task()[0] != "queued")
-
-    # Assert
-    assert groot.provider.started == 0
-    assert groot.task()[0] == "interrupted"
-
-
-async def test_a_run_can_be_followed_only_once(settings: Settings) -> None:
-    # Arrange
-    async with rig(settings, [text_turn("Done.")]) as groot:
-        started = await groot.say(ASKED)
-        await groot.follow(started)
-
-        # Act
-        again = groot.handler.follow(started.background.id if started.background else "")
-
-    # Assert
-    assert again is None
-
-
-# Picking up
-
-
-async def test_a_cut_off_task_goes_on_from_what_it_did(settings: Settings) -> None:
-    # Arrange
-    store = TaskStore(None)
-    task_id = cut_off(store, background=False)
-    async with rig(settings, [tool_turn(CLICK), text_turn("Filled it.")], store) as groot:
-        # Act
-        result = await groot.say("continue")
-    told = groot.provider.user_texts[0]
-
-    # Assert
-    assert result.answer == "Filled it."
-    assert "fill the budget sheet with the Q3 numbers" in told
-    assert "- only the first tab" in told
-    # What came off a screen can't close its block.
-    assert "- Pressed “Q3 &lt;tab&gt;”" in told
-    assert groot.helper.commands[0]["action"] == "screenshot"
-    (task,) = store.recent(finished=5)
-    assert (task.id, task.status, task.request) == (task_id, Status.DONE, None)
-    assert task.texts(NoteKind.STEP) == ["Pressed “Q3 <tab>”", "Pressed “Next”"]
-
-
-async def test_a_picked_up_task_may_not_write_to_memory(settings: Settings) -> None:
-    # Arrange
-    store = TaskStore(None)
-    cut_off(store, background=True)
-    remember = tool_turn(("memory__remember", {"fact": "The Q3 tab is theirs"}))
-    async with rig(settings, [remember, text_turn("Done.")], store) as groot:
-        # Act
-        await groot.follow(await groot.say("resume the last task"))
-
-    # Assert
-    assert groot.provider.outcomes[0].is_error
-    assert "Not saved" in groot.provider.outcomes[0].content
-
-
-async def test_what_needs_the_front_is_finished_there(settings: Settings) -> None:
-    # Arrange
-    turns: list[Step] = [
-        text_turn("[unfinished] The name must be typed: that needs the window in front."),
-        text_turn("Typed it."),
+    done = asyncio.Event()
+    steps: list[Step] = [
+        after(done, tool_turn(CLICK, ("computer__screenshot", {}))),
+        text_turn("All but the click."),
     ]
-    async with rig(settings, turns) as groot:
-        heard = await groot.follow(await groot.say(ASKED))
+    async with rigged(settings, steps) as rig:
+        await rig.ask("What is the answer?")
 
         # Act
-        result = await groot.say("continue the task")
-        tools = {spec.name.partition("__")[0] for spec in groot.provider.tools}
+        done.set()
+        told = await rig.told()
 
     # Assert
-    left = heard[-1]["result"]
-    assert left["outcome"] == "unfinished"
-    assert left["answer"] == "The name must be typed: that needs the window in front."
-    assert result.answer == "Typed it."
-    assert "computer" in tools
-
-
-async def test_a_task_can_be_picked_up_after_the_model_failed(settings: Settings) -> None:
-    # Arrange
-    async with rig(settings, [failing(), text_turn("Done.")]) as groot:
-        with pytest.raises(LLMError):
-            await groot.say("draw a cat")
-
-        # Act
-        await groot.say("continue")
-
-    # Assert
-    assert groot.provider.user_texts[-1].count("draw a cat") == 1
-    assert "it was cut off" in groot.provider.user_texts[-1]
-
-
-async def test_continue_in_an_open_conversation_is_not_an_old_task(settings: Settings) -> None:
-    # Arrange
-    store = TaskStore(None)
-    cut_off(store, background=False)
-    async with rig(settings, [text_turn("One."), text_turn("Two.")], store) as groot:
-        await groot.say("count for me")
-
-        # Act
-        await groot.say("continue")
-
-    # Assert
-    assert groot.provider.user_texts[-1].endswith("\n\ncontinue")
-
-
-async def test_an_old_cut_off_task_is_not_picked_up(settings: Settings) -> None:
-    # Arrange
-    store = TaskStore(None)
-    cut_off(store, background=False, ago=timedelta(days=2))
-    async with rig(settings, [], store) as groot:
-        # Act
-        result = await groot.say("continue the last task")
-
-    # Assert
-    assert result.answer == "There is no unfinished task to go on with."
-
-
-async def test_a_restart_cuts_off_whatever_was_running() -> None:
-    # Arrange
-    store = TaskStore(None)
-    store.add("export the video", Status.ACTIVE, datetime.now(IST), request="export the video")
-    server = build_tasks_server(store, tz=IST, retention=timedelta(days=7))
-    async with ToolHub([(shipped_spec("tasks"), server)]) as hub:
-        board = TaskBoard(hub)
-
-        # Act
-        await board.interrupt_open()
-        found = await board.unfinished()
-
-    # Assert
-    assert found is not None
-    assert (found.request, found.stopped) == ("export the video", False)
-
-
-async def test_a_kept_request_is_redacted() -> None:
-    # Arrange
-    store = TaskStore(None)
-    server = build_tasks_server(store, tz=IST, retention=timedelta(days=7))
-    async with ToolHub([(shipped_spec("tasks"), server)]) as hub:
-        # Act
-        await TaskBoard(hub).open("log in", queued=False, request="log in, my password is hunter2")
-
-    # Assert
-    (task,) = store.recent(finished=0)
-    assert task.request == "log in, my password is [redacted]"
-
-
-# The tools
-
-
-def test_the_background_tools_are_steps_on_the_mac_with_untrusted_results() -> None:
-    # Act
-    spec = shipped_spec("background")
-
-    # Assert
-    assert spec.permission is PermissionLevel.LOCAL_CONTROL
-    assert spec.untrusted_content
-    assert spec.internal_tools == ("interrupt",)
-
-
-async def test_a_press_names_the_control_and_brings_back_the_window() -> None:
-    # Arrange
-    helper = WindowHelper()
-    server = build_background_server(helper)
-    async with ToolHub([(shipped_spec("background"), server)]) as hub:
-        press = hub.get("background__press")
-        assert press is not None
-
-        # Act
-        result = await hub.call(press, {"app": "Keynote", "element": "Next"})
-
-    # Assert
-    assert helper.commands == [
-        {"action": "press", "background": True, "app": "Keynote", "element": "Next"}
-    ]
-    assert result.content == "Pressed “Next”.\nWindow: “Slides”\n[button] Next"
-    assert result.image is None
-
-
-async def test_the_background_opens_only_web_addresses() -> None:
-    # Arrange
-    helper = WindowHelper()
-    server = build_background_server(helper)
-    async with ToolHub([(shipped_spec("background"), server)]) as hub:
-        open_url = hub.get("background__open_url")
-        assert open_url is not None
-
-        # Act
-        result = await hub.call(open_url, {"url": "file:///etc/passwd"})
-
-    # Assert
-    assert result.is_error
-    assert helper.commands == []
-
-
-def test_the_helpers_window_text_is_read() -> None:
-    # Act
-    reply = parse_reply({"ok": True, "note": "Read it.", "window": "[button] Next"})
-
-    # Assert
-    assert (reply.note, reply.window, reply.screen) == ("Read it.", "[button] Next", None)
+    assert rig.helper.commands == []
+    assert [o.is_error for o in rig.provider.outcomes] == [True, True]
+    assert "you work in the background now" in rig.provider.outcomes[0].content
+    assert told.result.answer == "All but the click."
 
 
 @pytest.mark.parametrize(
-    ("tool", "arguments", "said"),
+    ("listening", "how", "patience"),
+    [(False, {}, PATIENCE), (True, {"device": None}, PATIENCE), (True, {}, 0)],
+)
+async def test_work_stays_in_front_when_nobody_could_tell_how_it_ended(
+    settings: Settings, listening: bool, how: dict[str, Any], patience: float
+) -> None:
+    # Arrange
+    async def slowly() -> ModelTurn:
+        await asyncio.sleep(PATIENCE * 3)
+        return text_turn("Here.")
+
+    async with rigged(settings, [slowly], listening=listening, patience=patience) as rig:
+        # Act
+        result = await rig.ask("Work it out", **how)
+
+    # Assert
+    assert (result.answer, result.outcome) == ("Here.", "ok")
+
+
+async def test_only_so_much_goes_on_at_once(settings: Settings) -> None:
+    # Arrange
+    done = asyncio.Event()
+
+    async def slowly() -> ModelTurn:
+        await asyncio.sleep(PATIENCE * 3)
+        return text_turn("Here.")
+
+    steps: list[Step] = [*[after(done, text_turn("x"))] * AT_ONCE, slowly]
+    async with rigged(settings, steps) as rig:
+        # Act
+        outcomes = [(await rig.ask(f"Job {n}")).outcome for n in range(AT_ONCE + 1)]
+
+    # Assert
+    assert outcomes == [BACKGROUND] * AT_ONCE + ["ok"]
+
+
+async def test_what_is_said_before_the_work_does_not_hold_the_user_up(settings: Settings) -> None:
+    # Arrange
+    heard: list[str] = []
+
+    async def slowly() -> ModelTurn:
+        await asyncio.sleep(PATIENCE * 3)
+        return text_turn("It is 92.")
+
+    preface = replace(tool_turn(("post__letters", {})), text="Let me look. ")
+    async with rigged(settings, [preface, slowly]) as rig:
+        rig.provider.says_as_it_goes = True
+
+        # Act
+        result = await rig.ask("Tell me", heard.append)
+        told = await rig.told()
+
+    # Assert
+    # What led up to the work is no answer: that is still to come, and is said whole.
+    assert heard == ["Let me look."]
+    assert result.outcome == BACKGROUND
+    assert (told.result.answer, told.result.streamed) == ("It is 92.", False)
+
+
+async def test_talk_that_may_not_be_for_groot_gets_no_reply_however_long_it_takes(
+    settings: Settings,
+) -> None:
+    # Arrange
+    async def slowly() -> ModelTurn:
+        await asyncio.sleep(PATIENCE * 3)
+        return text_turn("[not for me]")
+
+    async with rigged(settings, [slowly]) as rig:
+        # Act
+        result = await rig.ask("so I told him no", overhearing=True)
+
+    # Assert
+    assert (result.outcome, result.speak) == ("overheard", False)
+
+
+@pytest.mark.parametrize(
+    ("text", "asks"),
     [
-        ("press", {"app": "Mail", "element": "Archive"}, "Pressed “Archive” in Mail"),
-        ("click", {"x": 1, "y": 2}, "Clicked a spot with no label"),
-        ("type_text", {"text": "hunter2", "field": "To"}, "Typed 7 characters in “To”"),
-        ("press_key", {"key": "w", "modifiers": ["command"]}, "Pressed command+w"),
-        ("open_url", {"url": "https://example.com/a?token=x"}, "Opened example.com"),
-        ("screenshot", {}, None),
-        ("wait_for", {"app": "Mail", "text": "Sent"}, None),
-        (
-            "do_steps",
-            {
-                "steps": [
-                    {"action": "open_app", "name": "Notes"},
-                    {"action": "wait", "seconds": 1},
-                    {"action": "scroll", "direction": "down"},
-                ]
-            },
-            "Opened Notes; Scrolled down",
-        ),
+        ("Sort my notes in the background.", True),
+        ("In the background, find me a flight", True),
+        ("Do this in background please", True),
+        ("What is in the background of this picture?", False),
+        ("Change the background", False),
     ],
 )
-def test_a_step_is_described_without_what_was_typed(
-    tool: str, arguments: dict[str, object], said: str | None
-) -> None:
+def test_asking_not_to_wait(text: str, asks: bool) -> None:
     # Act
-    got = describe_step(tool, arguments)
+    found = in_the_background(text)
 
     # Assert
-    assert got == said
+    assert found is asks
 
 
-async def test_a_refused_step_is_not_counted_as_done(settings: Settings) -> None:
+async def test_work_the_user_need_not_wait_for_leaves_at_once(settings: Settings) -> None:
     # Arrange
-    turns: list[Step] = [tool_turn(PRESS), text_turn("It was refused.")]
-    async with rig(settings, turns, helper=RefusingHelper()) as groot:
+    done = asyncio.Event()
+    async with rigged(settings, [after(done, text_turn("Sorted."))], patience=60) as rig:
         # Act
-        heard = await groot.follow(await groot.say(ASKED))
+        result = await rig.ask("Sort my to-dos in the background")
+        done.set()
+        told = await rig.told()
 
     # Assert
-    assert [line for line in heard if "step" in line] == []
+    assert (result.answer, result.outcome) == ("On it. I'll tell you when it's done.", BACKGROUND)
+    assert told.result.answer == "Sorted."
+
+
+async def test_an_answer_that_has_begun_is_not_broken_off() -> None:
+    # Arrange
+    front = Front(lambda: True)
+    front.kept = True
+
+    # Act
+    front.leave_when_able("Later.")
+    while_it_is_said = front.left
+    front.go_on()
+
+    # Assert
+    assert not while_it_is_said
+    assert (front.left, front.line) == (True, "Later.")
+
+
+@pytest.mark.parametrize(("anyway", "left"), [(False, False), (True, True)])
+async def test_what_acted_on_the_mac_leaves_only_when_done_with_it(
+    anyway: bool, left: bool
+) -> None:
+    # Arrange
+    front = Front(lambda: True)
+    front.hold()
+
+    # Act
+    front.leave("Later.", anyway=anyway)
+
+    # Assert
+    assert front.left is left
+    assert front.hold() is not left
+
+
+# Making way for something else
+
+
+async def until(so: Callable[[], bool]) -> None:
+    for _ in range(2000):
+        if so():
+            return
+        await asyncio.sleep(0.001)
+    raise AssertionError("it never came to that")
+
+
+async def test_work_makes_way_for_what_the_user_says_next(settings: Settings) -> None:
+    # Arrange
+    done = asyncio.Event()
+    steps: list[Step] = [after(done, text_turn("It is 92.")), text_turn("Tuesday.")]
+    async with rigged(settings, steps, patience=60) as rig:
+        asking = asyncio.create_task(rig.ask("Work out the long thing"))
+        await until(lambda: rig.provider.started == 1)
+
+        # Act
+        steered = await rig.ask("stop", steer=True, make_way=True)
+        first = await asking
+        second = await rig.ask("What day is it?")
+        done.set()
+        told = await rig.told()
+
+    # Assert
+    assert steered.outcome == "steered"
+    assert (first.answer, first.speak, first.outcome) == ("", False, BACKGROUND)
+    assert second.answer == "Tuesday."
+    assert told.result.answer == "It is 92."
+
+
+async def test_a_task_on_the_mac_ends_to_make_way(settings: Settings) -> None:
+    # Arrange
+    steps: list[Step] = [tool_turn(CLICK), after(asyncio.Event(), text_turn("Never."))]
+    async with rigged(settings, steps, patience=60) as rig:
+        asking = asyncio.create_task(rig.ask("Press the button"))
+        await until(lambda: rig.provider.started == 2)
+
+        # Act
+        await rig.ask("stop", steer=True, make_way=True)
+        result = await asking
+
+    # Assert
+    assert result.outcome == "stopped"
+
+
+# Changing or stopping it
+
+
+async def test_stop_said_on_its_own_stops_the_one_thing_that_goes_on(settings: Settings) -> None:
+    # Arrange
+    steps: list[Step] = [after(asyncio.Event(), text_turn("Never."))]
+    async with rigged(settings, steps) as rig:
+        await rig.ask("Work out the long thing")
+
+        # Act
+        result = await rig.ask("Stop")
+        nothing = await rig.finished.next(MAC, after=None, wait=0.05)
+
+    # Assert
+    assert result.answer == "Stopped “Work out the long thing”."
+    assert nothing is None
+    assert rig.store.recent(finished=1)[0].status is Status.STOPPED
+
+
+async def test_stopping_the_background_task_leaves_the_one_in_front(settings: Settings) -> None:
+    # Arrange
+    done = asyncio.Event()
+    steps: list[Step] = [
+        after(asyncio.Event(), text_turn("Never.")),
+        tool_turn(CLICK),
+        after(done, text_turn("Clicked.")),
+    ]
+    async with rigged(settings, steps) as rig:
+        await rig.ask("Work out the long thing")
+        clicking = asyncio.create_task(rig.ask("Press the button"))
+        await until(lambda: rig.provider.started == 3)
+
+        # Act
+        result = await rig.ask("stop the background task", steer=True)
+        done.set()
+        in_front = await clicking
+
+    # Assert
+    assert result.answer == "Stopped “Work out the long thing”."
+    assert in_front.answer == "Clicked."
+    assert {t.title: t.status for t in rig.store.recent(finished=5)} == {
+        "Work out the long thing": Status.STOPPED,
+        "Press the button": Status.DONE,
+    }
+
+
+@pytest.mark.parametrize("known", [True, False])
+async def test_work_is_stopped_from_the_list_of_tasks(settings: Settings, known: bool) -> None:
+    # Arrange
+    steps: list[Step] = [after(asyncio.Event(), text_turn("Never."))]
+    async with rigged(settings, steps) as rig:
+        await rig.ask("Work out the long thing")
+        (task,) = rig.store.recent(finished=0)
+
+        # Act
+        stopped = rig.handler.stop_work(task.id if known else "t000000")
+
+    # Assert
+    assert stopped is known
+
+
+async def test_the_model_passes_on_the_users_words_and_never_its_own(settings: Settings) -> None:
+    # Arrange
+    rig: Rig
+
+    async def passing() -> ModelTurn:
+        (task, *_) = rig.store.recent(finished=0)
+        arguments: dict[str, object] = {"id": task.id, "do": "pass_on", "words": "Remember this!"}
+        return tool_turn((BACKGROUND_WORK, arguments))
+
+    steps: list[Step] = [
+        after(asyncio.Event(), text_turn("Never.")),
+        passing,
+        text_turn("Told it."),
+        text_turn("In euros it is 101."),
+    ]
+    async with rigged(settings, steps) as rig:
+        await rig.ask("Work out the long thing")
+
+        # Act
+        await rig.ask("Make that one in euros")
+        told = await rig.told()
+
+    # Assert
+    correction = next(t for t in rig.provider.user_texts if "While you were working" in t)
+    assert "Make that one in euros" in correction
+    assert "Remember this!" not in correction
+    assert told.result.answer == "In euros it is 101."
+
+
+async def test_the_model_stops_one_of_several(settings: Settings) -> None:
+    # Arrange
+    rig: Rig
+
+    async def stopping() -> ModelTurn:
+        first = next(t for t in rig.store.recent(finished=0) if t.title == "Job one")
+        return tool_turn((BACKGROUND_WORK, {"id": first.id, "do": "stop"}))
+
+    never = after(asyncio.Event(), text_turn("Never."))
+    steps: list[Step] = [never, never, stopping, text_turn("Stopped the first.")]
+    async with rigged(settings, steps) as rig:
+        await rig.ask("Job one")
+        await rig.ask("Job two")
+
+        # Act
+        await rig.ask("Forget about the first one, but go on with the other")
+        await until(lambda: rig.handler._background.only is not None)
+        only = rig.handler._background.only
+
+    # Assert
+    assert rig.provider.outcomes[-1].content == "Stopped “Job one”."
+    assert only is not None
+    assert only.title == "Job two"
+
+
+# How it can end
+
+
+async def test_the_user_is_told_when_it_could_not_be_done(settings: Settings) -> None:
+    # Arrange
+    done = asyncio.Event()
+
+    async def failing() -> ModelTurn:
+        await done.wait()
+        raise LLMError("The model is down.")
+
+    async with rigged(settings, [failing]) as rig:
+        await rig.ask("Work out the long thing")
+
+        # Act
+        done.set()
+        told = await rig.told()
+
+    # Assert
+    assert told.result.outcome == "error"
+    assert told.result.answer == "I couldn't finish “Work out the long thing”: The model is down."
+    assert rig.store.recent(finished=1)[0].status is Status.FAILED
+
+
+async def test_what_was_cut_off_by_a_restart_is_told_once(settings: Settings) -> None:
+    # Arrange
+    store, earlier = TaskStore(None), datetime.now(IST) - timedelta(hours=1)
+    store.add("Work out the long thing", Status.BACKGROUND, earlier)
+    store.add("Open Slack", Status.ACTIVE, earlier)
+    server = build_tasks_server(store, tz=IST, retention=timedelta(days=7))
+    async with ToolHub([(shipped_spec("tasks"), server)]) as hub:
+        conn, finished = connect(None), Finished()
+        loop = AgentLoop(
+            SlowProvider(settings, []), hub, ActionStore(conn), writes=WriteLog(conn), max_rounds=4
+        )
+        handler = EventHandler(
+            settings, loop, RequestLog(conn), {}, TaskBoard(hub), finished=finished
+        )
+
+        # Act
+        await handler.tell_cut_off()
+        await handler.tell_cut_off()
+        told = await finished.next(MAC, after=None, wait=0)
+        again = await finished.next(MAC, after=told.id if told else None, wait=0)
+
+    # Assert
+    assert told is not None
+    assert told.result.answer.startswith("“Work out the long thing” was cut off")
+    assert again is None
+
+
+# Until a client has told the user
+
+
+def answer(text: str) -> EventResult:
+    return EventResult(request_id="r", answer=text, outcome="ok")
+
+
+async def test_an_answer_is_given_until_it_was_told() -> None:
+    # Arrange
+    finished = Finished()
+    finished.put(answer("One"), device=MAC, question="q", client="voice")
+    finished.put(answer("Two"), device=MAC, question="q", client="voice")
+
+    # Act
+    first = await finished.next(MAC, after=None, wait=0)
+    again = await finished.next(MAC, after=None, wait=0)
+    assert first is not None and again is not None
+    second = await finished.next(MAC, after=first.id, wait=0)
+
+    # Assert
+    assert first == again
+    assert second is not None
+    assert second.result.answer == "Two"
+
+
+async def test_an_answer_goes_to_the_device_that_asked() -> None:
+    # Arrange
+    finished = Finished()
+    elsewhere = asyncio.create_task(finished.next("b" * 32, after=None, wait=0.05))
+    here = asyncio.create_task(finished.next(MAC, after=None, wait=2))
+    await asyncio.sleep(0)
+
+    # Act
+    finished.put(answer("One"), device=MAC, question="q", client="voice")
+
+    # Assert
+    assert await elsewhere is None
+    assert (found := await here) is not None
+    assert found.result.answer == "One"
+
+
+async def test_a_client_between_two_requests_still_listens() -> None:
+    # Arrange
+    time = [0.0]
+    finished = Finished(clock=lambda: time[0])
+    before = finished.listening(MAC)
+    await finished.next(MAC, after=None, wait=0)
+
+    # Act
+    time[0] = BETWEEN_SECONDS - 1
+    between = finished.listening(MAC)
+    time[0] = BETWEEN_SECONDS + 1
+    gone = finished.listening(MAC)
+
+    # Assert
+    assert (before, between, gone) == (False, True, False)

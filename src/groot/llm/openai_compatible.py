@@ -12,6 +12,7 @@ import json
 from collections.abc import Sequence
 from typing import Any
 
+import httpx2
 import openai
 from openai.types.chat import (
     ChatCompletion,
@@ -58,6 +59,24 @@ TOO_LONG = (
 def _client(settings: Settings) -> openai.AsyncOpenAI:
     key = settings.compat_api_key.get_secret_value() or NO_KEY
     return openai.AsyncOpenAI(base_url=settings.compat_base_url, api_key=key)
+
+
+def local_text_provider(settings: Settings) -> "OpenAICompatibleProvider | None":
+    """An opt-in tool-free text editor. Never use a configured vendor key or proxy."""
+    if not settings.local_text_model.strip():
+        return None
+    base = f"http://127.0.0.1:{settings.local_text_port}/v1"
+    local = settings.model_copy(
+        update={"compat_model": settings.local_text_model, "compat_base_url": base}
+    )
+    client = openai.AsyncOpenAI(
+        api_key=NO_KEY,
+        base_url=base,
+        max_retries=0,
+        timeout=20,
+        http_client=httpx2.AsyncClient(trust_env=False, follow_redirects=False),
+    )
+    return OpenAICompatibleProvider(local, client=client)
 
 
 class OpenAICompatibleProvider(BaseLLMProvider):

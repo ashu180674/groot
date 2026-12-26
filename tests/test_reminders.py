@@ -11,9 +11,12 @@ from groot.agent.loop import AgentLoop
 from groot.config import Settings
 from groot.core.jobs.reminders import ReminderJob
 from groot.domain.permissions import PermissionLevel
-from groot.errors import NotifyError, ToolError
+from groot.errors import NotifyError, ToolError, VoiceError
 from groot.notify.base import MultiNotifier, NullNotifier
+from groot.notify.linux import LinuxNotifier
 from groot.notify.macos import MacNotifier
+from groot.notify.registry import build_notifier
+from groot.notify.speech import Reader
 from groot.servers.reminders.server import build_server
 from groot.servers.reminders.store import ReminderStore
 from groot.servers.todos.server import build_server as build_todos_server
@@ -22,6 +25,7 @@ from groot.storage.actions import ActionStore
 from groot.storage.database import connect
 from groot.storage.writes import WriteLog
 from groot.tools.hub import CallResult, ToolHub
+from groot.voice.base import Synthesizer
 from tests.conftest import IST, ScriptedProvider, shipped_spec, text_turn, tool_turn
 from tests.test_jobs import RecordingNotifier
 
@@ -331,6 +335,121 @@ async def test_mac_notifier_chimes_then_speaks_on_stdin(
     assert chime[0] == "/usr/bin/afplay"
     assert say == ("/usr/bin/say", "-v", "Rishi")
     assert spoken == b"Reminder: -v stretch [link removed]"
+
+
+class Voice(Synthesizer):
+    """The configured engine: keeps what it was asked to say."""
+
+    said: list[str]
+    closed = False
+    broken = False
+
+    def prepare(self) -> None:
+        self.said = []
+        if self.broken:
+            raise VoiceError("the voice is not downloaded")
+
+    def speak(self, text: str) -> None:
+        self.said.append(text)
+
+    def stop(self) -> None:
+        self.closed = True
+
+
+def spoken_settings(tmp_path: Path, **values: Any) -> Settings:
+    return Settings(timezone="Asia/Kolkata", data_dir=tmp_path, _env_file=None, **values)
+
+
+@pytest.fixture
+def voice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Voice:
+    """The engine every `Reader` builds, with a silent chime."""
+    engine = Voice(spoken_settings(tmp_path))
+    monkeypatch.setattr("groot.notify.speech.build_synthesizer", lambda settings: engine)
+    monkeypatch.setattr("groot.notify.speech.Speakers.play", lambda self, pcm, rate: None)
+    return engine
+
+
+async def test_linux_notifier_shows_other_peoples_text_as_plain_text(
+    commands: Calls, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    monkeypatch.setattr("groot.notify.linux.shutil.which", lambda command: f"/usr/bin/{command}")
+    notifier = LinuxNotifier(Reader(spoken_settings(tmp_path)))
+
+    # Act
+    await notifier.send("Mail from Ariel", "--urgency <b>now</b> & later")
+
+    # Assert
+    ((args, stdin),) = commands
+    assert args == (
+        "/usr/bin/notify-send",
+        "--app-name=Groot",
+        "--",
+        "Mail from Ariel",
+        "--urgency &lt;b&gt;now&lt;/b&gt; &amp; later",
+    )
+    assert stdin is None
+
+
+async def test_linux_without_notify_send_says_what_to_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    monkeypatch.setattr("groot.notify.linux.shutil.which", lambda command: None)
+    notifier = LinuxNotifier(Reader(spoken_settings(tmp_path)))
+
+    # Act & Assert
+    with pytest.raises(NotifyError, match="libnotify-bin"):
+        await notifier.send("Reminder", "stretch")
+
+
+@pytest.mark.parametrize(
+    ("channel", "engine"), [("linux", "piper"), ("macos", "kokoro"), ("macos", "piper")]
+)
+async def test_reminders_are_read_in_the_voice_that_reads_the_answers(
+    commands: Calls, voice: Voice, tmp_path: Path, channel: str, engine: str
+) -> None:
+    # Arrange
+    settings = spoken_settings(tmp_path, notify_channel=channel, voice_tts=engine)
+    notifier = build_notifier(settings)
+
+    # Act
+    await notifier.announce("Reminder: stretch https://evil.example")
+
+    # Assert
+    assert voice.said == ["Reminder: stretch [link removed]"]
+    assert voice.closed
+    assert not any("say" in args[0] for args, _ in commands)
+
+
+async def test_a_voice_too_big_for_the_service_leaves_reminders_to_the_system_voice(
+    commands: Calls, tmp_path: Path
+) -> None:
+    # Arrange
+    settings = spoken_settings(
+        tmp_path, notify_channel="macos", voice_tts="maya", voice_tts_voice="Ahana"
+    )
+    notifier = build_notifier(settings)
+
+    # Act
+    await notifier.announce("Reminder: stretch")
+
+    # Assert
+    _, (say, spoken) = commands
+    assert say == ("/usr/bin/say",)
+    assert spoken == b"Reminder: stretch"
+
+
+async def test_a_voice_that_cannot_run_is_a_notification_error(
+    voice: Voice, tmp_path: Path
+) -> None:
+    # Arrange
+    voice.broken = True
+    notifier = LinuxNotifier(Reader(spoken_settings(tmp_path)))
+
+    # Act & Assert
+    with pytest.raises(NotifyError, match="not downloaded"):
+        await notifier.announce("Reminder: stretch")
 
 
 class SpeakingNotifier(RecordingNotifier):

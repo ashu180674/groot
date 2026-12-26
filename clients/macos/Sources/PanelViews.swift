@@ -74,6 +74,7 @@ struct PanelView: View {
         case .result(let title, _, _): title
         case .confirm: "Should Groot do this?"
         case .countdown: "Groot is about to do this"
+        case .tasks: "Tasks"
         case .history: "Changes in the last day"
         default: ""
         }
@@ -103,7 +104,7 @@ struct PanelView: View {
         case .problem(let message):
             Gutter { ProblemLine(message: message) }
         case .review(let proposal):
-            Gutter { ReviewBody(proposal: proposal, busy: model.busy, actions: model.actions) }
+            Gutter { ReviewBody(proposal: proposal, actions: model.actions) }
         case .result(_, let text, let failed):
             Gutter {
                 if failed {
@@ -118,6 +119,8 @@ struct PanelView: View {
             Gutter { CountdownBody(what: what, deadline: deadline, answer: model.confirm) }
         case .todos:
             Gutter { TodoList(model: model.todos) }
+        case .tasks:
+            Gutter { TaskList(model: model.tasks) }
         case .history(let entries):
             Gutter { HistoryList(entries: entries) }
         }
@@ -248,13 +251,24 @@ struct ProblemLine: View {
 
 private struct ReviewBody: View {
     let proposal: Proposal
-    let busy: Bool
     let actions: PanelActions
+    @State private var showsScript = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(proposal.title).font(Typeface.lead)
             Text(proposal.consequence).font(Typeface.detail).foregroundStyle(.secondary)
+            if proposal.tainted == true {
+                Text("Groot had read other people's text before this: check it is what you want.")
+                    .font(Typeface.detail)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let warning = proposal.warning {
+                Label(warning, systemImage: "exclamationmark.triangle")
+                    .font(Typeface.detail)
+                    .foregroundStyle(Palette.waiting)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         // Every argument, in full: what runs is exactly what is shown.
         FittedScroll {
@@ -283,14 +297,25 @@ private struct ReviewBody: View {
         }
         .padding(12)
         .background(RoundedRectangle(cornerRadius: Metrics.cardRadius, style: .continuous).fill(Palette.wash))
+        if let script = proposal.script {
+            DisclosureGroup(isExpanded: $showsScript) {
+                ScriptView(script: script).padding(.top, 6)
+            } label: {
+                Text("Script (\(script.split(separator: "\n", omittingEmptySubsequences: false).count) lines)")
+                    .font(Typeface.detail)
+                    .foregroundStyle(.secondary)
+                    .contentShape(Rectangle())
+                    .onTapGesture { showsScript.toggle() }
+            }
+            // Open at once when it could take something of yours to a website.
+            .onAppear { showsScript = proposal.warning != nil }
+        }
         Buttons {
-            if busy { ProgressView().controlSize(.small).padding(.trailing, 6) }
             Button("Later") { actions.close() }.buttonStyle(.secondary)
             Button("Reject") { actions.decide(proposal, false) }.buttonStyle(.secondary)
             // No keyboard shortcut: a write runs only on a deliberate click.
             Button("Run") { actions.decide(proposal, true) }.buttonStyle(.primary)
         }
-        .disabled(busy)
     }
 }
 
@@ -303,7 +328,7 @@ private struct ConfirmBody: View {
         Text(what.prefix(1).uppercased() + what.dropFirst())
             .font(Typeface.lead)
             .fixedSize(horizontal: false, vertical: true)
-        Text(spoken ? "Say yes or no, or click." : "For the task in the background. Click to answer.")
+        Text(spoken ? "Say yes or no, say what to change, or click." : "For the task in the background. Click to answer.")
             .font(Typeface.detail).foregroundStyle(.secondary)
         Buttons {
             Button("Stop") { answer(false) }.buttonStyle(.secondary)
@@ -410,7 +435,7 @@ private struct HistoryRow: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
                 Text(entry.what).font(Typeface.body)
-                if entry.confirmed { Tag("You confirmed") }
+                if entry.failed == true { Tag("Failed") } else if entry.confirmed { Tag("You confirmed") }
             }
             if !entry.detail.isEmpty {
                 Text(entry.detail)

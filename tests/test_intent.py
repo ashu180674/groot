@@ -9,6 +9,7 @@ from groot.domain.intent import (
     Intent,
     PickUp,
     addressed,
+    answers,
     background_word,
     classify,
     in_own_words,
@@ -100,7 +101,12 @@ def test_queue_words_are_dropped_from_the_queued_request() -> None:
         ("search for cats and", UNFINISHED),
         ("open notes", COMPLETE),
         ("search youtube for lofi", COMPLETE),
-        ("open the", UNFINISHED),
+        ("Open the.", UNFINISHED),
+        ("Close that.", 1.0),
+        ("What is this?", 1.0),
+        ("Is it raining?", COMPLETE),
+        ("So I was looking at it yesterday and the second page was wrong I think.", COMPLETE),
+        ("So I was looking at it yesterday and the second page was wrong I think, all of it.", 1.0),
         ("I like cats", 1.0),
         ("", 1.0),
     ],
@@ -117,6 +123,7 @@ def test_the_end_of_turn_pause_follows_the_words(partial: str, scale: float) -> 
     ("said", "meant"),
     [
         ("open Slack", True),
+        ("submit it", True),
         ("search YouTube for lofi beats", True),
         ("can you show me the weather", True),
         # A question over a running task may be anyone's: say "Groot, ..." to ask it.
@@ -130,6 +137,47 @@ def test_the_end_of_turn_pause_follows_the_words(partial: str, scale: float) -> 
 def test_a_new_command_is_told_from_talk_around_the_user(said: str, meant: bool) -> None:
     # Act
     got = addressed(said)
+
+    # Assert
+    assert got is meant
+
+
+CARD = "Should I send 'See you Friday at the office' to Ariel in Slack?"
+
+
+@pytest.mark.parametrize(
+    ("said", "meant"),
+    [
+        ("yes, but change Friday to Monday", True),
+        ("no, send it to Sam instead", True),
+        ("actually make it Monday", True),
+        ("change the day to Monday", True),
+        ("add a smiley at the end", True),
+        ("Ariel is away, use the channel", True),  # names what the card names
+        ("wait, is that the right Ariel?", True),
+        ("what do you want for dinner", False),
+        ("he said he would call later", False),
+        ("the game was great last night", False),
+        ("hmm okay", False),
+        ("", False),
+        ("send " + "and then he told me about it " * 6, False),  # someone's story
+        ("is that the right Ariel?", True),
+        ("can you make it shorter", True),
+        ("don't send it to that channel", True),
+        ("I want it to say Monday", True),
+        # Sharing a word with the card, or being put as a request, isn't enough.
+        ("did you send the invoice to Bob yet", False),
+        ("did you call Ariel back", False),
+        ("Ariel said she would be late so we moved the whole thing to the week after", False),
+        ("he is at the office on Friday", False),
+        ("let's get some lunch", False),
+        ("I need a coffee", False),
+        ("can you believe this weather", False),
+    ],
+)
+def test_an_answer_to_a_card_is_told_from_talk_around_the_user(said: str, meant: bool) -> None:
+    # Act
+    got = answers(said, CARD)
 
     # Assert
     assert got is meant
@@ -188,6 +236,10 @@ def test_a_fact_made_of_the_users_words_is_theirs(fact: str, said: str) -> None:
         ("Ariel is my manager", "is Ariel my manager?"),
         ("Ariel", "remember Ariel"),
         ("", "remember this"),
+        # What someone else says, or a question about it, isn't their word for it.
+        ("I owe Ariel money", "Sam says I owe Ariel money"),
+        ("I owe Ariel money", "the letter claims I owe Ariel money"),
+        ("I owe Ariel money", "I owe Ariel money, is that right?"),
     ],
 )
 def test_a_fact_the_user_never_said_is_not_theirs(fact: str, said: str) -> None:

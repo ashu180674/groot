@@ -16,7 +16,7 @@ from groot.config import REPO_ROOT
 from groot.errors import VoiceError
 from groot.voice.audio import FRAME_SECONDS
 from groot.voice.base import Transcriber, TranscriptStream, language
-from groot.voice.phrases import contains, phrases, tokens, words
+from groot.voice.phrases import contains, phrases, tokens, with_wake, words
 
 HELPER = REPO_ROOT / "clients" / "macos" / "build" / "Groot.app" / "Contents" / "MacOS" / "Groot"
 FINISH_SECONDS = 15
@@ -120,23 +120,19 @@ class _AppleStream(TranscriptStream):
         text = self._text.strip()
         if not self._recent or not self._wake or contains(text, self._wake):
             return text
-        return self._wake_text(text)
+        return self._wake_text(text, self._wake)
 
-    def _wake_text(self, text: str) -> str:
-        # An exact opening "Hey Groot" can turn into "Hey Grove" as Apple
-        # finalizes the question. Other revisions need matching question words
-        # too. Never take the question itself from a tentative transcript.
-        heard = words(text)
-        match = words(self._match)
-        similar = heard[:2] in (["hey", "grove"], ["hey", "groove"])
-        if (
-            match[:2] == ["hey", "groot"]
-            and heard[:1] == ["hey"]
-            and (similar or (len(heard) > 2 and match[2:] == heard[2:]))
-        ):
+    def _wake_text(self, text: str, wake: list[list[str]]) -> str:
+        # An exact "Groot" can turn into "bro" or "group" as Apple finalizes the
+        # question. An opening "Hey Grove" is the name even when the words after
+        # it were revised too. Never take the question itself from a tentative
+        # transcript.
+        similar = words(text)[:2] in (["hey", "grove"], ["hey", "groove"])
+        if similar and words(self._match)[:2] == ["hey", "groot"]:
             name = tokens(text)[1][0]
             return text[: name.start()] + "Groot" + text[name.end() :]
-        return self._verify_name(text) if similar else text
+        restored = with_wake(text, self._match, wake)
+        return self._verify_name(text) if similar and restored == text else restored
 
     def _verify_name(self, original: str) -> str:
         """Dictation sometimes prefers grove or groove even with the name hint.

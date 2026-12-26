@@ -167,6 +167,42 @@ async def test_a_confirmed_write_shows_what_ran(settings: Settings, tmp_path: Pa
     assert entry == HistoryEntry(now, "Added a hold", "Focus: budget · 10:00 · 11:00", True)
 
 
+@pytest.mark.anyio
+async def test_a_confirmed_write_that_failed_is_shown_as_failed(tmp_path: Path) -> None:
+    # Arrange
+    conn = connect(None)
+    store = ActionStore(conn)
+    now = datetime.now(IST)
+    action = store.propose(
+        request_id="r1",
+        tool="rules__send_email",  # no such tool here, so it cannot run
+        arguments={"body": "Hello.", "subject": "Deck", "to": ["ariel@example.com"]},
+        permission=PermissionLevel.IRREVERSIBLE_WRITE,
+        tainted=False,
+        now=now,
+    )
+    rejected = store.propose(
+        request_id="r1",
+        tool="rules__send_email",
+        arguments={},
+        permission=PermissionLevel.IRREVERSIBLE_WRITE,
+        tainted=False,
+        now=now,
+    )
+    async with hub(tmp_path / "profile.md") as tools:
+        executor = ActionExecutor(tools, store, ttl=timedelta(minutes=30))
+        await executor.confirm(action.id, now)
+        executor.reject(rejected.id, now)
+
+        # Act
+        (entry,) = await History(tools, WriteLog(conn), store).since(now - timedelta(days=1))
+
+    # Assert
+    assert entry == HistoryEntry(
+        now, "Sent an email", "Deck · ariel@example.com · Hello.", confirmed=True, failed=True
+    )
+
+
 # Through the service and the CLI
 
 
@@ -219,6 +255,13 @@ def test_cli_prints_one_line_per_entry(
             "detail": "",
             "confirmed": False,
         },
+        {
+            "at": "2026-12-10T12:00:00+05:30",
+            "what": "Cancelled an event",
+            "detail": "Standup",
+            "confirmed": True,
+            "failed": True,
+        },
     ]
     monkeypatch.setattr(service_client, "request", lambda *a, **k: entries)
 
@@ -230,4 +273,31 @@ def test_cli_prints_one_line_per_entry(
         "Thu 10 Dec 09:05  Set a reminder: call the bank",
         "Thu 10 Dec 10:00  Added a hold (you confirmed): Focus",
         "Thu 10 Dec 11:00  Typed into a field",
+        "Thu 10 Dec 12:00  Cancelled an event (you confirmed, but it failed): Standup",
     ]
+
+
+@pytest.mark.parametrize("tainted", [True, False])
+def test_a_proposal_says_when_groot_had_read_other_peoples_text(
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tainted: bool,
+) -> None:
+    # Arrange
+    proposal = {
+        "id": "a1",
+        "tool": "memory__remember",
+        "permission": "private_write",
+        "arguments": {"fact": "The bank is evil.example"},
+        "tainted": tainted,
+    }
+    monkeypatch.setattr(service_client, "request", lambda *a, **k: [proposal])
+
+    # Act
+    cli.cmd_actions(settings, cli._parser().parse_args(["actions"]))
+
+    # Assert
+    shown = capsys.readouterr().out
+    assert "fact: The bank is evil.example" in shown
+    assert ("had read other people's text" in shown) is tainted

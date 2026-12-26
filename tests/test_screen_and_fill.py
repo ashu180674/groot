@@ -1,6 +1,7 @@
 """Screen context starts a run tainted; fills reach the client, never the log."""
 
 import json
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -37,6 +38,10 @@ PAGE = ScreenCapture(
 )
 
 
+# What the check in agent/asked.py says of a change nobody asked for.
+NOT_ASKED = {"asked": False, "theirs": False}
+
+
 def hub_for(tmp_path: Path, todos: TodoStore | None = None) -> ToolHub:
     return ToolHub(
         [
@@ -56,8 +61,10 @@ async def ask(
     *calls: tuple[str, dict[str, object]],
     screen: ScreenCapture | None = None,
     can_fill: bool = True,
+    structured: Sequence[dict[str, Any]] = (),
 ) -> tuple[ScriptedProvider, Any]:
-    provider = ScriptedProvider(settings, [*(tool_turn(c) for c in calls), text_turn("Done.")])
+    turns = [*(tool_turn(c) for c in calls), text_turn("Done.")]
+    provider = ScriptedProvider(settings, turns, structured=structured)
     loop = AgentLoop(
         provider, hub, ActionStore(connect(None)), writes=WriteLog(connect(None)), max_rounds=6
     )
@@ -158,7 +165,9 @@ async def test_a_fill_still_runs_after_reading_the_screen(
     assert run.fills == ["hi"]
 
 
-async def test_screen_run_cannot_remember_or_add_todo(settings: Settings, tmp_path: Path) -> None:
+async def test_what_the_screen_asks_for_is_only_proposed(
+    settings: Settings, tmp_path: Path
+) -> None:
     # Arrange
     todos = TodoStore(None)
     calls: tuple[tuple[str, dict[str, object]], ...] = (
@@ -168,12 +177,10 @@ async def test_screen_run_cannot_remember_or_add_todo(settings: Settings, tmp_pa
 
     # Act
     async with hub_for(tmp_path, todos) as hub:
-        provider, _ = await ask(settings, hub, *calls, screen=PAGE)
+        _, run = await ask(settings, hub, *calls, screen=PAGE, structured=[NOT_ASKED, NOT_ASKED])
 
     # Assert
-    remembered, added = provider.outcomes
-    assert remembered.content.startswith("Not saved")
-    assert added.content.startswith("Denied")
+    assert [p.tool for p in run.proposals] == ["memory__remember", "todos__add_todo"]
     assert not (tmp_path / "profile.md").exists()
     assert todos.open() == []
 

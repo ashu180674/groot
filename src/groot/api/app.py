@@ -6,7 +6,7 @@ import json
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import datetime, timedelta
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
@@ -17,6 +17,7 @@ from groot.bootstrap import Services, open_services
 from groot.config import Settings
 from groot.core.actions import ActionError, ActionResult
 from groot.core.events import EventResult, JobName, Proposal, TimerEvent, UserMessage
+from groot.core.finished import FinishedWork
 from groot.core.history import HistoryEntry
 from groot.core.scheduler import Scheduler, schedules_from
 from groot.errors import GrootError, ToolError
@@ -38,6 +39,12 @@ class NewFact(BaseModel):
     fact: str
 
 
+class Access(BaseModel):
+    """A website or folder, as a made tool lists it."""
+
+    access: str
+
+
 class ComingQuestion(BaseModel):
     """Said when the user starts speaking: that a question is coming, never its words."""
 
@@ -49,10 +56,17 @@ class HistoryItem(BaseModel):
     what: str
     detail: str
     confirmed: bool
+    failed: bool
 
     @classmethod
     def of(cls, entry: HistoryEntry) -> "HistoryItem":
-        return cls(at=entry.at, what=entry.what, detail=entry.detail, confirmed=entry.confirmed)
+        return cls(
+            at=entry.at,
+            what=entry.what,
+            detail=entry.detail,
+            confirmed=entry.confirmed,
+            failed=entry.failed,
+        )
 
 
 def create_app(settings: Settings, services_factory: ServicesFactory = open_services) -> FastAPI:
@@ -61,9 +75,6 @@ def create_app(settings: Settings, services_factory: ServicesFactory = open_serv
         app.state.api_token = read_token(settings.api_token_path)
         async with services_factory(settings) as services:
             app.state.services = services
-            with contextlib.suppress(GrootError):
-                # Whatever the last service was doing was cut off with it.
-                await services.tasks.interrupt_open()
             timer: asyncio.Task[None] | None = None
             if settings.scheduler_enabled:
                 scheduler = Scheduler(
@@ -77,7 +88,6 @@ def create_app(settings: Settings, services_factory: ServicesFactory = open_serv
                     timer.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
                         await timer
-                await services.handler.close()
 
     app = FastAPI(title="groot", lifespan=lifespan, docs_url=None, redoc_url=None)
     protected = [Depends(require_token)]
@@ -154,16 +164,20 @@ def create_app(settings: Settings, services_factory: ServicesFactory = open_serv
     @app.post("/actions/{action_id}/confirm", dependencies=protected)
     async def confirm_action(action_id: str, svc: Svc) -> ActionOutcome:
         try:
-            return ActionOutcome.of(await svc.actions.confirm(action_id, now()))
+            result = await svc.actions.confirm(action_id, now())
         except ActionError as exc:
             raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+        svc.handler.decided(result, now())
+        return ActionOutcome.of(result)
 
     @app.post("/actions/{action_id}/reject", dependencies=protected)
     async def reject_action(action_id: str, svc: Svc) -> ActionOutcome:
         try:
-            return ActionOutcome.of(svc.actions.reject(action_id, now()))
+            result = svc.actions.reject(action_id, now())
         except ActionError as exc:
             raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+        svc.handler.decided(result, now())
+        return ActionOutcome.of(result)
 
     @app.get("/history", dependencies=protected)
     async def history(
@@ -206,6 +220,25 @@ def create_app(settings: Settings, services_factory: ServicesFactory = open_serv
             raise HTTPException(status.HTTP_404_NOT_FOUND, "no such task in the background")
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
+    @app.post(
+        "/tasks/{task_id}/stop", dependencies=protected, status_code=status.HTTP_204_NO_CONTENT
+    )
+    async def stop_task(task_id: str, svc: Svc) -> Response:
+        """Stop work that goes on in the background."""
+        if not svc.handler.stop_work(task_id):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "nothing by that id is running")
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @app.get("/finished", dependencies=protected)
+    async def next_finished(
+        svc: Svc,
+        device: Annotated[str, Query(pattern=r"^[0-9a-f]{32}$")],
+        after: str | None = None,
+        wait: Annotated[float, Query(ge=0, le=60)] = 0,
+    ) -> FinishedWork | None:
+        """The next answer to tell the user, once work in the background has one."""
+        return await svc.finished.next(device, after=after, wait=wait)
+
     @app.get("/todos", dependencies=protected)
     async def list_todos(svc: Svc) -> list[dict[str, Any]]:
         return await svc.todos.open()
@@ -237,6 +270,60 @@ def create_app(settings: Settings, services_factory: ServicesFactory = open_serv
     async def forget(fact_id: str, svc: Svc) -> Response:
         try:
             await svc.memories.forget(fact_id)
+        except ToolError as exc:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @app.get("/tools", dependencies=protected)
+    async def list_tools(svc: Svc) -> dict[str, Any]:
+        """The tools Groot made: what each may reach, its script, timers and last run."""
+        return await svc.toolbox.listing()
+
+    @app.post(
+        "/tools/{tool_id}/{action}", dependencies=protected, status_code=status.HTTP_204_NO_CONTENT
+    )
+    async def change_tool(
+        tool_id: str, action: Literal["on", "off", "back", "restore"], svc: Svc
+    ) -> Response:
+        """Turn a made tool on or off, go back to its script before, or undelete it."""
+        try:
+            match action:
+                case "on" | "off":
+                    await svc.toolbox.turn(tool_id, on=action == "on")
+                case "back":
+                    await svc.toolbox.go_back(tool_id)
+                case "restore":
+                    await svc.toolbox.restore(tool_id)
+        except ToolError as exc:
+            raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @app.delete(
+        "/tools/{tool_id}/access", dependencies=protected, status_code=status.HTTP_204_NO_CONTENT
+    )
+    async def remove_access(tool_id: str, body: Access, svc: Svc) -> Response:
+        """Take a website or folder away from a made tool, which turns it off."""
+        try:
+            await svc.toolbox.remove_access(tool_id, body.access)
+        except ToolError as exc:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @app.delete("/tools/{tool_id}", dependencies=protected, status_code=status.HTTP_204_NO_CONTENT)
+    async def delete_tool(tool_id: str, svc: Svc) -> Response:
+        try:
+            await svc.toolbox.delete(tool_id)
+        except ToolError as exc:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @app.delete(
+        "/timers/{timer_id}", dependencies=protected, status_code=status.HTTP_204_NO_CONTENT
+    )
+    async def cancel_timer(timer_id: str, svc: Svc) -> Response:
+        """Cancel a made tool's timer."""
+        try:
+            await svc.toolbox.cancel_timer(timer_id)
         except ToolError as exc:
             raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
         return Response(status_code=status.HTTP_204_NO_CONTENT)

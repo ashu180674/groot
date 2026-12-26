@@ -13,6 +13,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from groot.domain.calendar import HoldCalendar
 from groot.domain.text import strip_links, truncate
+from groot.servers.rules.shown import require_shown
 from groot.servers.timeutil import window
 
 MAX_HOLD = timedelta(hours=12)
@@ -39,8 +40,13 @@ def register_hold_tools(server: MCPServer, holds: HoldCalendar, tz: ZoneInfo) ->
         return {"created": {"id": event.id, **event.for_model()}}
 
     @server.tool()
-    async def remove_hold(hold_id: str) -> dict[str, Any]:
-        """Remove a hold Groot created. Needs the user's confirmation."""
+    async def remove_hold(hold_id: str, current_title: str, current_start: str) -> dict[str, Any]:
+        """Remove a hold Groot created. Needs the user's confirmation.
+
+        All three come from list_holds; `current_title` and `current_start`
+        (local ISO 8601) show the user which hold it is.
+        """
+        require_shown(await holds.get_hold(hold_id), current_title, current_start, tz)
         await holds.delete_hold(hold_id)
         return {"removed": hold_id}
 

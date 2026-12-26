@@ -12,6 +12,7 @@ from groot.llm.base import ImageInput, StopReason, ToolOutcome, ToolSpec, Usage
 from groot.llm.openai import OpenAIProvider
 from tests.conftest import openai_message as message
 from tests.conftest import openai_response as response
+from tests.conftest import sse
 
 pytestmark = pytest.mark.anyio
 
@@ -119,6 +120,83 @@ async def test_api_errors_become_llm_errors(tmp_path: Path) -> None:
     # Act & Assert
     with pytest.raises(LLMError, match="credentials"):
         await llm.complete()
+
+
+def written(text: str, *, phase: str | None) -> list[dict[str, Any]]:
+    """The events of one message, word by word."""
+    item = message("") | {"phase": phase, "content": []}
+    place = {"output_index": 0, "content_index": 0, "item_id": item["id"], "logprobs": []}
+    return [
+        {"type": "response.output_item.added", "output_index": 0, "item": item},
+        *(
+            {"type": "response.output_text.delta", "delta": f"{word} ", **place}
+            for word in text.split()
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("phase", "spoken"), [("final_answer", ["Standup ", "at ", "10. "]), ("commentary", [])]
+)
+async def test_only_the_answer_is_passed_on_as_it_is_written(
+    tmp_path: Path, phase: str, spoken: list[str]
+) -> None:
+    # Arrange
+    sent: list[dict[str, Any]] = []
+    done = response([message("Standup at 10.")], rid="resp_1")
+    reply = sse(
+        *written("Standup at 10.", phase=phase), {"type": "response.completed", "response": done}
+    )
+    llm = provider(tmp_path, [reply], sent).open_session(system="s", tools=[])
+    llm.add_user_text("tomorrow?")
+    heard: list[str] = []
+
+    # Act
+    turn = await llm.complete(heard.append)
+
+    # Assert
+    assert heard == spoken
+    assert turn.text == "Standup at 10."
+    assert sent[0]["stream"] is True
+
+
+async def test_an_account_that_may_not_stream_gets_the_whole_answer(tmp_path: Path) -> None:
+    # Arrange
+    sent: list[dict[str, Any]] = []
+    refused = {
+        "error": {
+            "message": "Your organization must be verified to stream this model.",
+            "type": "invalid_request_error",
+            "param": "stream",
+            "code": "unsupported_value",
+        }
+    }
+    whole = [response([message(text)], rid=text) for text in ("One.", "Two.")]
+    replies = [httpx2.Response(400, json=refused), *(httpx2.Response(200, json=w) for w in whole)]
+    llm = provider(tmp_path, replies, sent).open_session(system="s", tools=[])
+    heard: list[str] = []
+
+    # Act
+    llm.add_user_text("one?")
+    first = await llm.complete(heard.append)
+    llm.add_user_text("two?")
+    second = await llm.complete(heard.append)
+
+    # Assert
+    assert (first.text, second.text, heard) == ("One.", "Two.", [])
+    # Asked to stream once, and not again after the refusal.
+    assert [bool(request.get("stream")) for request in sent] == [True, False, False]
+
+
+async def test_a_stream_that_breaks_is_an_llm_error(tmp_path: Path) -> None:
+    # Arrange
+    reply = sse(*written("Standup at", phase="final_answer"))
+    llm = provider(tmp_path, [reply], []).open_session(system="s", tools=[])
+    llm.add_user_text("tomorrow?")
+
+    # Act & Assert
+    with pytest.raises(LLMError, match="cut off"):
+        await llm.complete(lambda text: None)
 
 
 def test_needs_a_model_name(settings: Settings) -> None:

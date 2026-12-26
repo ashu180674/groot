@@ -16,7 +16,14 @@ from groot.domain.permissions import PermissionLevel
 from groot.errors import ConfigError
 from groot.tools.connect import client_target
 from groot.tools.hub import ToolHub
-from groot.tools.registry import ADDED_DEFAULT, ADDED_LEVELS, Registry, ServerSpec
+from groot.tools.registry import (
+    ADDED_DEFAULT,
+    ADDED_LEVELS,
+    MAX_BRIEFING_ENTRIES,
+    BriefingEntry,
+    Registry,
+    ServerSpec,
+)
 
 PRESETS_PATH = REPO_ROOT / "config" / "mcp_presets.toml"
 
@@ -76,13 +83,15 @@ def listing(registry: Registry, *, google_signed_in: bool = False) -> list[dict[
             "headers": sorted(spec.headers),
             "permission": spec.permission.value,
             "tool_permissions": {k: v.value for k, v in sorted(spec.tool_permissions.items())},
+            "briefing": [entry.model_dump() for entry in spec.briefing],
         }
         for spec in (*registry.builtin, *registry.added)
     ]
 
 
 def save(registry: Registry, draft: Draft) -> Registry:
-    """Adds your server, or edits it keeping its tool levels and unchanged secrets."""
+    """Adds your server, or edits it keeping its tool levels, briefing entries and
+    unchanged secrets."""
     old = registry.find(draft.name)
     if old is not None and not old.added:
         raise ConfigError(f"{draft.name!r} is one of Groot's own servers; pick another name")
@@ -96,6 +105,7 @@ def save(registry: Registry, draft: Draft) -> Registry:
             headers=_secrets(draft.headers, old.headers if old else {}),
             permission=old.permission if old else ADDED_DEFAULT,
             tool_permissions=dict(old.tool_permissions) if old else {},
+            briefing=old.briefing if old else (),
             untrusted_content=True,
             added=True,
         )
@@ -106,11 +116,7 @@ def save(registry: Registry, draft: Draft) -> Registry:
 
 def set_level(registry: Registry, name: str, tool: str, level: str) -> Registry:
     """Sets one tool's level on your server; `default` returns it to asking first."""
-    spec = registry.find(name)
-    if spec is None:
-        raise ConfigError(f"no server named {name!r}")
-    if not spec.added:
-        raise ConfigError(f"{name!r} is one of Groot's own servers: its levels are in servers.toml")
+    spec = _yours(registry, name, "its levels are in servers.toml")
     levels = dict(spec.tool_permissions)
     if level == "default":
         levels.pop(tool, None)
@@ -123,6 +129,39 @@ def set_level(registry: Registry, name: str, tool: str, level: str) -> Registry:
             raise ConfigError("choose read, reversible_write, irreversible_write or default")
         levels[tool] = chosen
     return registry.with_added(spec.model_copy(update={"tool_permissions": levels}))
+
+
+def brief(registry: Registry, name: str, entry: BriefingEntry) -> Registry:
+    """Has the morning briefing ask your server something, replacing the entry
+    with the same title. The tool must be one you marked `read`: a briefing is
+    written while nobody is there to confirm anything."""
+    spec = _yours(registry, name, "the briefing asks those by itself")
+    if spec.permission_for(entry.tool) is not PermissionLevel.READ:
+        raise ConfigError(
+            f"mark it as only reading first: groot mcp level {name} {entry.tool} read"
+        )
+    kept = [e for e in spec.briefing if e.title != entry.title]
+    if len(kept) == MAX_BRIEFING_ENTRIES:
+        raise ConfigError(f"a server has at most {MAX_BRIEFING_ENTRIES} briefing entries")
+    return registry.with_added(spec.model_copy(update={"briefing": (*kept, entry)}))
+
+
+def unbrief(registry: Registry, name: str, title: str) -> Registry:
+    """Takes one entry of your server out of the morning briefing."""
+    spec = _yours(registry, name, "the briefing asks those by itself")
+    kept = tuple(e for e in spec.briefing if e.title != title)
+    if len(kept) == len(spec.briefing):
+        raise ConfigError(f"{name!r} has no briefing entry {title!r}")
+    return registry.with_added(spec.model_copy(update={"briefing": kept}))
+
+
+def _yours(registry: Registry, name: str, otherwise: str) -> ServerSpec:
+    spec = registry.find(name)
+    if spec is None:
+        raise ConfigError(f"no server named {name!r}")
+    if not spec.added:
+        raise ConfigError(f"{name!r} is one of Groot's own servers: {otherwise}")
+    return spec
 
 
 async def inspect(spec: ServerSpec) -> dict[str, Any]:

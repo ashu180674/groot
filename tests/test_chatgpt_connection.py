@@ -26,6 +26,7 @@ from groot.llm.base import (
     LLMSession,
     ToolOutcome,
     ToolSpec,
+    Usage,
 )
 from groot.llm.chatgpt import ChatGPTProvider
 from groot.llm.chatgpt_auth import ChatGPTTokens
@@ -138,12 +139,18 @@ class Plan:
 
 @asynccontextmanager
 async def signed_in(
-    plan: Plan, tmp_path: Path, *, keep: bool = True, token_seconds: float = 3600
+    plan: Plan,
+    tmp_path: Path,
+    *,
+    keep: bool = True,
+    fast: bool = False,
+    token_seconds: float = 3600,
 ) -> AsyncIterator[ChatGPTProvider]:
     settings = Settings(
         timezone="Asia/Kolkata",
         data_dir=tmp_path,
         chatgpt_keep_connection=keep,
+        chatgpt_fast_mode=fast,
         _env_file=None,
     )
     settings.chatgpt_auth_path.write_text(
@@ -179,6 +186,23 @@ def conversation(provider: ChatGPTProvider) -> LLMSession:
     session = provider.open_session(system="be brief", tools=TOOLS)
     session.add_user_text("click it")
     return session
+
+
+async def test_fast_mode_holds_over_the_connection_and_without_it(tmp_path: Path) -> None:
+    # Arrange
+    plan = Plan([CLICK], CLOSES)
+
+    async with signed_in(plan, tmp_path, fast=True) as provider:
+        session = conversation(provider)
+
+        # Act
+        await session.complete()
+        session.add_tool_outcomes([ToolOutcome("call_1", "Done.")])
+        await session.complete()
+
+    # Assert
+    assert [event["service_tier"] for event in plan.events] == ["priority", "priority"]
+    assert [request["service_tier"] for request in plan.requests] == ["priority"]
 
 
 async def test_a_later_round_sends_only_what_is_new(tmp_path: Path) -> None:
@@ -274,6 +298,8 @@ async def test_getting_ready_sends_the_instructions_before_the_question(tmp_path
     plan = Plan([openai_message("Clicked.")])
 
     async with signed_in(plan, tmp_path) as provider:
+        reports: list[Usage | None] = []
+        provider.on_prepared = reports.append
         session = provider.open_session(system="be brief", tools=TOOLS)
 
         # Act
@@ -284,6 +310,7 @@ async def test_getting_ready_sends_the_instructions_before_the_question(tmp_path
 
     # Assert
     assert turn.text == "Clicked."
+    assert reports == [Usage(input_tokens=40, cache_read_tokens=60, output_tokens=20)]
     ready, asked = plan.events
     assert (ready["generate"], ready["input"], ready["instructions"]) == (False, [], "be brief")
     assert asked["previous_response_id"] == "r1"

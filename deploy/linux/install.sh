@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
+# Installs Groot on Ubuntu, Debian or Raspberry Pi OS (64-bit ARM or x86).
 # Run as the account which owns the microphone and the systemd user session.
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/../.."
-if [[ $(uname -s) != Linux || $(uname -m) != aarch64 || $EUID == 0 ]]; then
-    echo "Use a normal user on 64-bit Raspberry Pi OS. See docs/raspberry-pi.md." >&2
+if [[ $(uname -s) != Linux || ! $(uname -m) =~ ^(aarch64|x86_64)$ || $EUID == 0 ]]; then
+    echo "Use a normal user on 64-bit Linux (ARM or x86). See docs/linux.md." >&2
     exit 1
 fi
+# A Pi is a device you talk to across the room, so it listens for its name from
+# the start. A computer you work at opens its microphone only when you say so.
+arm=false
+if grep -qa "Raspberry Pi" /proc/device-tree/model 2>/dev/null; then arm=true; fi
 systemctl --user show-environment >/dev/null
 if ! command -v uv >/dev/null; then
     python3 -m venv "$HOME/.local/share/groot-uv"
@@ -19,15 +24,22 @@ if [[ ! -e .env ]]; then
     zone=$(timedatectl show --property=Timezone --value)
     .venv/bin/groot settings set timezone "$zone"
     .venv/bin/groot settings set scheduler_enabled true
+    # A desktop can show briefings and reminders itself; without one, choose
+    # Telegram or Discord (docs/always-on.md).
+    if [[ -n ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]] && command -v notify-send >/dev/null; then
+        .venv/bin/groot settings set notify_channel linux
+    fi
 fi
 
 # Preserve explicit user choices on subsequent installs, including disarming.
-.venv/bin/python - <<'PY'
+ARM_AT_START=$arm .venv/bin/python - <<'PY'
+import os
+
 from groot import envfile
 from groot.settings_catalog import change, env_file, env_name
 
 path = env_file()
-defaults = dict(voice_arm_at_start="true", voice_stt="whisper", voice_tts="piper",
+defaults = dict(voice_arm_at_start=os.environ["ARM_AT_START"], voice_stt="whisper", voice_tts="piper",
                 voice_wake="vosk", voice_chimes="tones")
 for name, value in defaults.items():
     if not envfile.has(path, env_name(name)):
@@ -43,7 +55,7 @@ print("remote" if s.service_url else "ocp" if _ocp_health_url(s) else "local")
 PY
 )
 if [[ $mode == remote ]]; then
-    .venv/bin/python -c 'from groot.config import Settings; import sys; sys.exit(0 if Settings().api_token_path.is_file() else "Install the remote service token first. See docs/raspberry-pi.md.")'
+    .venv/bin/python -c 'from groot.config import Settings; import sys; sys.exit(0 if Settings().api_token_path.is_file() else "Install the remote service token first. See docs/linux.md.")'
 else
     .venv/bin/groot init
 fi

@@ -9,6 +9,8 @@ the front. The helper is the guard, in code the model cannot talk past: it
 acts only during a question it sent, refuses
 terminals, password managers and password fields, asks the user before a
 Send/Buy/Delete-style click or a Return that sends a message, and stops at Esc.
+A card can be answered in the user's own words ("change Friday to Monday"): the
+step is then not done, and the loop hands the model what they said.
 
 `do_steps` runs several steps in one call, looking at the screen only after
 the last (or the first that fails): one model round instead of one per step.
@@ -32,7 +34,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, ImageContent, TextContent
 from pydantic import BaseModel, ConfigDict, Field
 
-from groot.domain.screen import NO_WINDOW, NOT_SHOWN, UNCHANGED
+from groot.domain.screen import CLOSING_LIMIT, NO_WINDOW, NOT_SHOWN, UNCHANGED
 from groot.domain.timing import HELPER, HELPER_STAGES
 from groot.servers.computer.helper import Helper, HelperReply
 
@@ -87,11 +89,17 @@ Done = Annotated[
     str,
     Field(
         min_length=1,
-        max_length=200,
+        max_length=CLOSING_LIMIT,
         description="Only on the task's last step: the closing line, such as "
         '"Opened Notes." If the step works, the task ends with it.',
     ),
 ]
+
+
+# Steps that are over once the screen has answered: when one ends the task,
+# nobody looks at what the screen does next. The others still have something to
+# check then (the text in the field, a window that has yet to open).
+_OVER_ON_CHANGE = frozenset({"click", "drag", "key", "move_window", "open_url", "scroll"})
 
 
 class _Step(BaseModel):
@@ -163,10 +171,15 @@ class WaitStep(_Step):
     seconds: Annotated[float, Field(ge=0.1, le=10)] = 1
 
 
+# A control that comes at all comes in well under a second once the page has
+# settled. Waiting longer only delays seeing what is there instead.
+WAIT_FOR_SECONDS = 5
+
+
 class WaitForStep(_Step):
     action: Literal["wait_for"]
     element: Name
-    seconds: Annotated[float, Field(ge=0.5, le=30)] = 10
+    seconds: Annotated[float, Field(ge=0.5, le=30)] = WAIT_FOR_SECONDS
 
 
 class OpenAppStep(_Step):
@@ -218,20 +231,25 @@ def build_server(helper: Helper) -> MCPServer:
     )
 
     async def step(command: dict[str, Any], done: str | None = None) -> CallToolResult:
-        return as_result(await helper.send(command), done=done)
+        return as_result(await helper.send(ending(command, done)), done=done)
 
     async def note(command: dict[str, Any]) -> CallToolResult:
         """A step that needs no screenshot back: the overlay, focus, the window list."""
         return as_result(await helper.send(command | {"observe": False}))
 
     @server.tool()
-    async def screenshot(display: DisplayNumber | None = None) -> CallToolResult:
+    async def screenshot(
+        display: DisplayNumber | None = None, controls: bool = False
+    ) -> CallToolResult:
         """See the display the app you work in is on. Start a task with this unless
         opening an app or a site is enough to begin. With several displays, `display`
-        (1 is the main one) sees another; clicking there works in that display's pixels."""
+        (1 is the main one) sees another. For labels alone, controls=true asks for
+        visible buttons and links instead of an image when available."""
         command: dict[str, Any] = {"action": "screenshot"}
         if display is not None:
             command["display"] = display
+        elif controls:
+            command["controls"] = True
         return await step(command)
 
     @server.tool()
@@ -430,6 +448,7 @@ def build_server(helper: Helper) -> MCPServer:
         notes: list[str] = []
         timings: dict[str, int] = {}
         reply: HelperReply | None = None
+        commands[-1] = ending(commands[-1], done)
         for number, command in enumerate(commands, start=1):
             unseen = {} if number == len(commands) else {"observe": False}
             try:
@@ -448,6 +467,10 @@ def build_server(helper: Helper) -> MCPServer:
                     is_error=True,
                 )
             _add(timings, reply.timings)
+            if reply.said:
+                worked = f"Steps 1-{number - 1} worked. " if number > 1 else ""
+                note = f"{worked}Step {number} ({steps[number - 1].action}): {reply.note}"
+                return as_result(HelperReply(note, timings=timings, said=reply.said))
             notes.append(f"{number}. {reply.note or 'Done.'}")
         if reply is None:
             raise ToolError("give at least one step")
@@ -474,7 +497,8 @@ def build_server(helper: Helper) -> MCPServer:
         display: DisplayNumber | Literal["next"], done: Done | None = None
     ) -> CallToolResult:
         """Move the task app's front window to another display: its number (1 is the
-        main one) or "next". It is centred there and shrunk to fit."""
+        main one) or "next". It is centred there and shrunk to fit. A full-screen
+        window can't move: leave full screen first (control+command+f)."""
         return await step({"action": "move_window", "display": display}, done)
 
     @server.tool()
@@ -509,7 +533,7 @@ def build_server(helper: Helper) -> MCPServer:
 
     @server.tool()
     async def wait_for(
-        element: Name, seconds: Annotated[float, Field(ge=0.5, le=30)] = 10
+        element: Name, seconds: Annotated[float, Field(ge=0.5, le=30)] = WAIT_FOR_SECONDS
     ) -> CallToolResult:
         """Wait until a control labelled `element` appears in the task app's window
         (up to `seconds`), then see the screen. Quicker and surer than a fixed wait."""
@@ -581,24 +605,27 @@ def build_server(helper: Helper) -> MCPServer:
     async def review(
         action: Annotated[str, Field(min_length=1, max_length=300)],
         seconds: Annotated[int, Field(ge=1, le=30)] = 5,
-    ) -> str:
+    ) -> CallToolResult:
         """Show the user what you are about to do with a countdown of `seconds`,
         when they asked to see it first or to have time to stop you. `action` is a
         verb phrase, read as "In 5 seconds I'll <action>" ("rename the file to
         Q3 budget"). If they stop it, don't do it. It never replaces confirm for
         sending, buying or deleting."""
-        reply = await helper.send(
+        return await note(
             {"action": "review", "text": " ".join(action.split()), "seconds": seconds}
         )
-        return reply.note
 
     @server.tool()
-    async def confirm(action: Annotated[str, Field(min_length=1, max_length=300)]) -> str:
+    async def confirm(
+        action: Annotated[str, Field(min_length=1, max_length=300)],
+    ) -> CallToolResult:
         """Ask the user before anything that sends, posts, submits, buys, books,
         deletes or shares. `action` says exactly what will happen, such as
-        "Send the message 'On my way' to Ariel in WhatsApp". Stop if they say no."""
-        reply = await helper.send({"action": "confirm", "text": " ".join(action.split())})
-        return reply.note
+        "Send the message 'On my way' to Ariel in WhatsApp". Call it with everything
+        filled in, right before the step itself: their yes covers that one step, so
+        Groot doesn't ask again. They may answer in their own words: do what they
+        say. Stop if they say no."""
+        return as_result(await helper.send({"action": "confirm", "text": " ".join(action.split())}))
 
     return server
 
@@ -719,6 +746,14 @@ def batch_command(step: BatchStep) -> dict[str, Any]:
             return window_command(step)
 
 
+def ending(command: dict[str, Any], done: str | None) -> dict[str, Any]:
+    """The task's last step: the helper waits until the screen has changed, and
+    no longer for it to hold still."""
+    if done is None or command["action"] not in _OVER_ON_CHANGE:
+        return command
+    return command | {"until": "change"}
+
+
 def _add(total: dict[str, int], more: dict[str, int]) -> None:
     for name, ms in more.items():
         total[name] = total.get(name, 0) + ms
@@ -728,14 +763,19 @@ def as_result(
     reply: HelperReply, *, done: str | None = None, is_error: bool = False
 ) -> CallToolResult:
     """The step's note and screen for the model, and what only Groot reads in the
-    structured part: the helper's timings, for `groot perf`, and the task's
-    closing line, passed on only when the step visibly worked."""
+    structured part: the helper's timings, for `groot perf`, the task's closing
+    line, passed on only when the step visibly worked, and what the user answered
+    the step's card with, which is theirs and not the screen's."""
     timings = {HELPER + name: ms for name, ms in reply.timings.items() if name in HELPER_STAGES}
     structured: dict[str, Any] = {"timings": timings}
     if done is not None and not any(n in reply.note for n in (UNCHANGED, NOT_SHOWN, NO_WINDOW)):
         structured["finished"] = one_line(done)
+    if reply.said:
+        structured["said"] = reply.said
     return CallToolResult(
-        content=list(as_content(reply)), structured_content=structured, is_error=is_error
+        content=list(as_content(reply)),
+        structured_content=structured,
+        is_error=is_error or bool(reply.said),
     )
 
 
@@ -788,4 +828,6 @@ def checked_url(url: str) -> str:
     parts = urlsplit(url.strip())
     if parts.scheme not in ("http", "https") or not parts.netloc:
         raise ToolError("only http and https addresses can be opened")
-    return parts.geturl()
+    if re.search(r"\s", parts.netloc):
+        raise ToolError(f"“{parts.netloc}” has a space in it: write the site's name without one")
+    return re.sub(r"\s", "%20", parts.geturl())

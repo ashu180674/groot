@@ -1,6 +1,6 @@
 // The Groot panel: the one surface everything Groot shows appears in. A typed
-// question and its answer, a write to review, a step to confirm, the to-dos and
-// the history are modes of it, never windows of their own. It drops in at the
+// question and its answer, a write to review, a step to confirm, the to-dos,
+// the tasks and the history are modes of it, never windows of their own. It drops in at the
 // top of the screen the pointer is on, like Spotlight, and it never activates
 // the helper: the app you were in stays in front, so a fill or a step on your
 // Mac still lands there. Its look is in PanelViews.swift and Theme.swift.
@@ -27,6 +27,7 @@ enum PanelMode {
     /// A step that goes ahead at the deadline unless the user stops it (Confirm.swift).
     case countdown(String, until: Date)
     case todos
+    case tasks
     /// The last day's changes; nil while they load.
     case history([HistoryEntry]?)
 
@@ -80,12 +81,11 @@ final class PanelModel: ObservableObject {
     @Published var includeWindow = false
     /// The app whose window a typed question can include; nil when there is none.
     @Published var frontApp: String?
-    /// A write is running: its buttons wait.
-    @Published var busy = false
     /// Bumped to put the cursor in the field.
     @Published var focusRequest = 0
     let seedling: SeedlingModel
     let todos = TodoModel()
+    let tasks = TaskModel()
     var actions = PanelActions()
     /// Answers the confirmation on screen (Confirm.swift).
     var confirm: (Bool) -> Void = { _ in }
@@ -170,6 +170,25 @@ final class Panel: NSObject, NSWindowDelegate {
 
     var isVisible: Bool { window.isVisible }
 
+    /// The user is typing in it, or it waits for them: nothing else may take its place.
+    var isInUse: Bool {
+        guard window.isVisible else { return false }
+        switch model.mode {
+        case .thinking, .problem, .result: return window.isKeyWindow
+        case .answer(let answer): return !answer.waiting.isEmpty || window.isKeyWindow
+        default: return true
+        }
+    }
+
+    /// What came while the panel was in use, oldest first.
+    private var later: [() -> Void] = []
+
+    /// Runs `show` now, or once the user is done with what the panel shows. For what
+    /// arrives by itself, such as how work in the background ended.
+    func whenFree(_ show: @escaping () -> Void) {
+        if isInUse { later.append(show) } else { show() }
+    }
+
     /// Shows `mode`, dropping the panel in if it was away. `focus` gives it the
     /// keyboard (still without bringing the helper to the front).
     func show(_ mode: PanelMode, focus: Bool = true) {
@@ -221,8 +240,14 @@ final class Panel: NSObject, NSWindowDelegate {
 
     func hide() {
         shown += 1
-        model.busy = false
         window.orderOut(nil)
+        // After whoever hid it has shown what comes next, if anything.
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, !self.window.isVisible, !self.later.isEmpty else { return }
+                self.later.removeFirst()()
+            }
+        }
     }
 
     /// Stays on screen but hands the keyboard back to the app in front, so a

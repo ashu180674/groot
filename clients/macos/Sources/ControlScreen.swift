@@ -95,6 +95,12 @@ struct Patience: Equatable {
     /// Opening an app or a site, which can take a while to draw.
     static let opening = Patience(
         react: .seconds(3), quiet: .milliseconds(500), limit: .seconds(4), afterChange: .milliseconds(1500))
+
+    /// For the step that ends a task: over as soon as the screen has changed.
+    /// One that changes nothing is still given as long to do something.
+    var untilChange: Patience {
+        Patience(react: react, quiet: .zero, limit: limit, afterChange: .zero)
+    }
 }
 
 /// Watches the screen from just before a step until it has answered.

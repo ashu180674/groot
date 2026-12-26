@@ -10,12 +10,26 @@ from mcp.server.mcpserver import MCPServer
 from pydantic import Field
 
 from groot.domain import backlog
-from groot.domain.workspace import WorkspaceRef
-from groot.servers.workspace.agents import Agent, Runs
+from groot.domain.workspace import Attached, WorkspaceRef
+from groot.llm.agent_cli import Agent
+from groot.servers.workspace.agents import Runs
 from groot.servers.workspace.store import Kind, Label, Notebook, View
 
 Offset = Annotated[int, Field(ge=0, le=10_000_000)]
 Page = Annotated[int, Field(ge=1, le=25)]
+
+START_RUN = """\
+Propose a potentially billable background run. The agent sees nothing else than what you
+give it here: not the notebook, this conversation, the screen, a repository or a pull
+request, and it can't ask. So give it everything the brief relies on: `entries`, the
+notebook entries, sections or reports to work from, each by id with its current title
+(only that entry's own text is sent, whole), and `files`. {files} At most 256 KB in all.
+Set web for public search only. No repository edits, returns a report or patch in the
+given space id. Name the goal, evidence, constraints and deliverable. To take up a run
+that was cut off, pass its id as resumes with the inputs that runs(run_id) gives,
+unchanged: it starts again from the beginning."""
+FILES_ON = "Files are UTF-8, named relative to directory under GROOT_AGENT_ROOT."
+FILES_OFF = "Files are off until the user sets GROOT_AGENT_ROOT to a folder in Settings."
 
 
 def build_server(book: Notebook, root: Path | None = None) -> MCPServer:
@@ -135,7 +149,7 @@ def build_server(book: Notebook, root: Path | None = None) -> MCPServer:
             changes, ref, append=append, restore=restore, expected_revision=expected_revision
         )
 
-    @server.tool()
+    @server.tool(description=START_RUN.format(files=FILES_ON if root else FILES_OFF))
     async def start_run(
         agent: Agent,
         title: Label,
@@ -144,13 +158,12 @@ def build_server(book: Notebook, root: Path | None = None) -> MCPServer:
         web: bool = False,
         directory: str = ".",
         files: Annotated[list[str], Field(max_length=40)] | None = None,
+        entries: Annotated[list[Attached], Field(max_length=40)] | None = None,
+        resumes: WorkspaceRef | None = None,
     ) -> dict[str, str]:
-        """Propose a potentially billable background run. Confirmation sends the brief and
-        named UTF-8 files (256 KB total, relative to directory under GROOT_AGENT_ROOT) to
-        the agent. Set web for public search only. No repository edits, returns a report
-        or patch in the given space id. Name the goal, evidence, constraints and deliverable.
-        """
-        return await workers.start(agent, title, space, brief, web, directory, files or [])
+        return await workers.start(
+            agent, title, space, brief, web, directory, files or [], entries or [], resumes
+        )
 
     @server.tool()
     async def runs(
@@ -159,8 +172,22 @@ def build_server(book: Notebook, root: Path | None = None) -> MCPServer:
         limit: Page = 10,
         offset: Offset = 0,
     ) -> dict[str, Any]:
-        """List recent runs or check one by id. Use read(ref=report) for completed output."""
+        """List recent runs or check one by id. Use read(ref=report) for completed output.
+        A running one says how many minutes it has taken of its limit. One that was cut
+        off, asked for by id, comes with the inputs to start it again.
+        """
         return workers.list(run_id, space, limit, offset)
+
+    @server.tool()
+    async def untold_runs() -> dict[str, Any]:
+        """Internal: runs that ended since the user last heard about them."""
+        return {"runs": workers.untold()}
+
+    @server.tool()
+    async def mark_runs_told(run_ids: list[str]) -> dict[str, Any]:
+        """Internal: record that the user was told how these runs ended."""
+        workers.mark_told(run_ids)
+        return {"told": run_ids}
 
     @server.tool()
     async def cancel_run(run_id: WorkspaceRef) -> dict[str, str]:

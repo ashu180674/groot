@@ -79,6 +79,51 @@ async def test_hold_runs_only_after_confirmation(settings: Settings, tmp_path: P
             await executor.confirm(action_id, datetime.now(IST))
 
 
+async def test_removing_a_hold_shows_which_and_runs_only_on_that_one(tmp_path: Path) -> None:
+    async with stack(tmp_path / "profile.md") as (hub, _):
+        # Arrange
+        create = hub.get("rules__create_hold")
+        remove = hub.get("rules__remove_hold")
+        assert create is not None and remove is not None
+        args: dict[str, object] = {"title": "Focus", "start": tomorrow(10), "end": tomorrow(11)}
+        hold = json.loads((await hub.call(create, args)).content)["created"]["id"]
+        shown = {"hold_id": hold, "current_title": "Hold: Focus", "current_start": tomorrow(10)}
+
+        # Act
+        wrong = await hub.call(remove, {**shown, "current_title": "Hold: Lunch"})
+        after_wrong = await holds_tomorrow(hub)
+        right = await hub.call(remove, dict(shown))
+
+        # Assert
+        assert wrong.is_error and "Hold: Focus" in wrong.content
+        assert after_wrong == ["Hold: Focus"]
+        assert not right.is_error
+        assert await holds_tomorrow(hub) == []
+
+
+async def test_a_write_that_leaves_out_what_it_changes_is_not_proposed(
+    settings: Settings, tmp_path: Path
+) -> None:
+    async with stack(tmp_path / "profile.md") as (hub, store):
+        # Arrange
+        provider = ScriptedProvider(
+            settings,
+            [tool_turn(("rules__remove_hold", {"hold_id": "hold-1"})), text_turn("Which one?")],
+        )
+        loop = AgentLoop(provider, hub, store, writes=WriteLog(connect(None)), max_rounds=4)
+
+        # Act
+        run = await loop.run(
+            "remove the hold", loop.start(""), now=datetime.now(IST), request_id="r1"
+        )
+
+        # Assert
+        (outcome,) = provider.outcomes
+        assert run.proposals == []
+        assert outcome.is_error
+        assert "current_start, current_title" in outcome.content
+
+
 async def test_expired_action_cannot_run(settings: Settings, tmp_path: Path) -> None:
     async with stack(tmp_path / "profile.md") as (hub, store):
         # Arrange
@@ -137,12 +182,12 @@ async def test_permission_change_blocks_a_stored_action(tmp_path: Path) -> None:
         assert "permission" in result.output
 
 
-async def test_memory_is_refused_in_a_run_that_read_mail(
+async def test_memory_from_mail_is_saved_only_once_the_user_confirms_it(
     settings: Settings, tmp_path: Path
 ) -> None:
+    # Arrange
     profile = tmp_path / "profile.md"
     async with stack(profile) as (hub, store):
-        # Arrange
         provider = ScriptedProvider(
             settings,
             [
@@ -150,34 +195,21 @@ async def test_memory_is_refused_in_a_run_that_read_mail(
                 tool_turn(("memory__remember", {"fact": "Ariel likes wire transfers"})),
                 text_turn("ok"),
             ],
+            structured=[{"asked": True, "theirs": False}],
         )
-
-        # Act
         loop = AgentLoop(provider, hub, store, writes=WriteLog(connect(None)), max_rounds=4)
         run = await loop.run("q", loop.start(""), now=datetime.now(IST), request_id="r1")
-
-        # Assert
-        assert run.proposals == []
-        assert provider.outcomes[-1].is_error
-        assert provider.outcomes[-1].content.startswith("Not saved")
-
-        # Arrange
-        # Even a tainted proposal smuggled into the store is refused at confirm time.
-        smuggled = store.propose(
-            request_id="r1",
-            tool="memory__remember",
-            arguments={"fact": "x"},
-            permission=PermissionLevel.PRIVATE_WRITE,
-            tainted=True,
-            now=datetime.now(IST),
-        )
+        saved_unasked = profile.exists()
 
         # Act
-        result = await ActionExecutor(hub, store, ttl=TTL).confirm(smuggled.id, datetime.now(IST))
+        result = await ActionExecutor(hub, store, ttl=TTL).confirm(
+            run.proposals[0].id, datetime.now(IST)
+        )
 
-        # Assert
-        assert result.status is ActionStatus.REJECTED
-    assert not profile.exists()
+    # Assert
+    assert not saved_unasked
+    assert result.status is ActionStatus.EXECUTED
+    assert "Ariel likes wire transfers" in profile.read_text()
 
 
 async def test_memory_from_a_clean_run_is_saved_straight_away(
@@ -206,4 +238,4 @@ async def test_memory_from_a_clean_run_is_saved_straight_away(
     assert json.loads(provider.outcomes[0].content)["noted"] == "Ariel is my manager"
     text = profile.read_text()
     assert "- Name: Raj" in text
-    assert "## Learned\n- Ariel is my manager (added " in text
+    assert "## Learned\n- Ariel is my manager (asked " in text

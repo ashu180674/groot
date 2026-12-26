@@ -8,9 +8,9 @@ those.
 ```
  helper / CLI / phone ─HTTP + bearer──▶ api/app.py ──▶ core/handler.py  handle(event)
  core/scheduler.py ───────TimerEvent────────────────────▶      │      │
-                                                               │      └─▶ core/jobs/  briefing, alerts, reminders, purge
+                                                               │      └─▶ core/jobs/  briefing, alerts, heads-ups, reminders, made tools, learning, purge
                                                                ▼                  │         │
-                                                        agent/loop.py             │         └─▶ notify/ (macOS, Telegram, Discord)
+                                                        agent/loop.py             │         └─▶ notify/ (macOS, Linux, Telegram, Discord)
                                                          │        │               │
                                      llm/base.py ◀───────┘        └──▶ tools/hub.py ◀┘
                                       │      │                          │ MCP (stdio)
@@ -23,6 +23,9 @@ those.
                                                                         ├──▶ servers/workspace/ → workspace.db, confirmed CLI agents
                                                                         ├──▶ servers/desk/   (fill text, typed by the helper)
                                                                         └──▶ servers/computer/ ──loopback──▶ the helper (steps on the Mac)
+
+ Code the model writes:  agent/loop.py ──▶ agent/code.py ──▶ tools/sandbox.py ──each tool call──▶ back to agent/loop.py
+ A tool Groot made:      agent/loop.py ──▶ agent/made.py ──▶ tools/sandbox.py ──each tool call──▶ back to agent/loop.py ──▶ servers/toolbox/ (the gate)
 ```
 
 ## Packages and what they own
@@ -31,17 +34,17 @@ those.
 | --- | --- | --- |
 | `config.py`, `errors.py` | Settings and the error hierarchy | nothing |
 | `domain/` | Shared concepts: `CalendarEvent`, `MailMessage`, verdicts, permission levels and the policy, text hygiene, request timings | config, errors |
-| `llm/` | The neutral model interface, the Anthropic, ChatGPT-plan, OpenAI and OpenAI-compatible (OCP) adapters, the ChatGPT sign-in, the registry | config, errors, domain |
-| `notify/` | Jobs deliver to each selected channel with one fixed destination per channel | config, errors, domain |
-| `tools/` | The server registry (Groot's own `config/servers.toml` and yours in `~/.groot/servers.toml`), managing it (`manage.py`, for `groot mcp` and Settings), the one MCP connection (`connect.py`) and the hub | config, domain, llm |
-| `storage/` | SQLite schema and repositories: request log with stage timings, pending actions, the write log, alerts, briefings, the journal of what was asked and answered (its own `journal.db`), the conversation trace (its own `trace.db`, written on a background thread) | domain, llm |
+| `llm/` | The neutral model interface, the Anthropic, ChatGPT-plan, OpenAI and OpenAI-compatible (OCP) adapters, the ChatGPT sign-in, Claude Code and Codex run from their command lines (`agent_cli.py`), the registry | config, errors, domain |
+| `tools/` | The server registry (Groot's own `config/servers.toml` and yours in `~/.groot/servers.toml`), managing it (`manage.py`, for `groot mcp` and Settings), the one MCP connection (`connect.py`), the hub, and the sandbox for code the model writes (`sandbox.py`) | config, domain, llm |
+| `storage/` | SQLite schema and repositories: request log with stage timings, pending actions, the write log, alerts, briefings, what heads-ups told, the journal of what was asked and answered (its own `journal.db`), the conversation trace (its own `trace.db`, written on a background thread) | domain, llm |
 | `memory/` | Reading `profile.md`, what you wrote apart from what was learned | config |
-| `agent/` | The loop, prompts, instant commands, mail triage | domain, llm, tools, storage |
-| `core/` | Events, `handle(event)`, jobs, the scheduler, action confirmation, evals, the `groot perf` report, what a new conversation is told of earlier ones (`recap.py`), the conversation timeline's wording (`timeline.py`) | agent and everything below it |
+| `agent/` | The loop, what may go on in the background (`background.py`), prompts, instant commands, code mode (`code.py`, `code_run.py`, `signatures.py`), the tools Groot makes for itself (`made.py`) and who writes them (`writer.py`), mail triage | domain, llm, tools, storage |
+| `core/` | Events, `handle(event)`, answers of work in the background until a client has told them (`finished.py`), jobs, the scheduler, action confirmation, evals, the `groot perf` report, what is due (`deadlines.py`), what a new conversation is told of earlier ones (`recap.py`), the conversation timeline's wording (`timeline.py`) | agent and everything below it |
 | `integrations/` | Vendor clients: Google OAuth, Calendar MCP, Gmail MCP | domain, errors, tools.connect |
-| `servers/` | First-party MCP servers (`rules`, `memory`, `recall`, `reminders`, `todos`, `tasks`, `workspace`, `computer`, `background`, `desk`), each runnable as `python -m` | domain, integrations, memory, storage.journal, tools.registry |
+| `servers/` | First-party MCP servers (`rules`, `memory`, `recall`, `reminders`, `todos`, `tasks`, `workspace`, `computer`, `background`, `desk`), each runnable as `python -m` | domain, integrations, llm.agent_cli, memory, storage.journal, tools.registry |
 | `voice/` | Shared microphone, wake detection, endpointing, transcription, speech engines, steering a running task, client commands | client, config, domain, errors |
 | `client.py` | Authenticated service requests for CLI and voice | api.auth, config, domain, errors |
+| `notify/` | Jobs deliver to each selected channel with one fixed destination per channel | config, errors, domain, voice (the engines that read a reminder aloud) |
 | `settings_catalog.py`, `envfile.py` | Settings schema and validated atomic edits for CLI and Mac | config, registries, errors |
 | `bootstrap.py` | Wiring everything together: the only composition root | everything above |
 | `api/` | HTTP routes and bearer auth | core, bootstrap |
@@ -55,10 +58,37 @@ loop never imports a server or an integration.
 
 1. Typed questions use `groot ask`. Voice hotkeys reach `groot voice --stdio` over a private pipe. Both use `client.py`, which POSTs `{"text": ...}` to `/events` with the bearer token.
 2. `handle(event)` stamps the current time in your zone. If the last answer came less than `GROOT_CONVERSATION_MINUTES` ago, or the question comes from a conversation session (`in_session`, the helper's ⌥⇧/), it takes that conversation from `core/conversations.py` (in memory only) to follow up on; otherwise it loads `profile.md`, the loop starts a new one and `core/recap.py` adds what the journal holds that this question needs.
-3. A new conversation opens a model session with a cacheable system prompt (instructions + profile) and the sorted tool list. The loop sends the question with the date, time, zone and whether a field can be filled. A follow-up adds it to the same session, which keeps its transcript and its taint.
+3. A new conversation opens a model session with a cacheable system prompt and a sorted tool list. Smart context gives a clear calendar or workspace question a smaller set (`agent/routing.py`) with the learned facts for that set (`core/context.py`, the same for every question, so the prompt cache holds); anything that can be about the Mac gets every tool, so a Mac conversation stays in one session. The loop sends the question with the date, time, zone and whether a field can be filled. Related follow-ups share that session, and its set only ever widens. When the model asks for more tools, at any point, or at the token budget, a compact session keeps the last three redacted exchanges and the same permission state.
 4. For each tool call the loop asks `domain/permissions.decide`: reads run, writes become **proposals**, and some tools are denied outright after untrusted content.
+   Tools of servers you added are, past about ten, called from code instead: the model calls `run_code`, `agent/code.py` runs it in `tools/sandbox.py`, and each call the code makes comes back to the loop for the same decision ([code-mode.md](code-mode.md)).
+   When no tool fits, the model may ask for one: `make_tool` has a script written by the model chosen for that (`agent/writer.py`), checks and tries it, saves it through the same decision, and `run_made_tool` runs it from then on ([made-tools.md](made-tools.md)).
 5. The rules server queries its source (fixture or Google), maps results to narrow domain models (no descriptions, bodies or links), applies your rulebook and returns what passes.
 6. An answer that finished is kept with its conversation for follow-ups; anything else drops it. The answer comes back as plain text, with any proposals listed in full. The request is logged with tools, tokens and latency, never the question or answer.
+
+## Work in the background, end to end
+
+1. Every run starts with a `Front` (`agent/background.py`): a client waits for its answer. The run
+   leaves it when it makes a tool, when `GROOT_BACKGROUND_AFTER_SECONDS` have passed, when the user
+   asks something else (`make_way`), or when they said "in the background". It stays if it has
+   acted on the Mac, if `AT_ONCE` are already going, or if no client on that device asks for
+   finished work: nobody could be told.
+2. The client gets a reply at once, with the outcome `background`, and the lane is free. The run
+   goes on in the same loop with the same checks, and with less: steps on the Mac and fills are
+   refused from then on (`_may_go`).
+3. The next question follows up on what was said before the run. How the run ended reaches it as a
+   note, tainted if the run was; if nothing else was asked meanwhile, the run's own conversation
+   carries on instead. With `background_work` the model can stop one, or pass on what the user
+   just said, in their words only.
+4. The answer waits in `core/finished.py`, in memory only. The voice runtime of the device that
+   asked (a random id, `client.device_id`) keeps a `GET /finished` open, hands the answer to the
+   helper, and says it when nobody is talking, if it was asked aloud.
+5. When the service stops, so does the work. The task list remembers which, and the user is told.
+
+Calls to one server can overlap, so Groot's own servers that keep something on disk take them
+one at a time (`servers/local.py`): two changes at the same moment are both kept.
+
+Scheduled jobs run side by side as well (`core/scheduler.py`): a slow briefing doesn't hold up a
+reminder, and a job that is still running isn't started twice.
 
 ## Screen and fill, end to end
 
@@ -67,8 +97,8 @@ loop never imports a server or an integration.
    screenshot through ScreenCaptureKit, into a file only the user can read.
 2. It runs `groot ask --screen <file> --fill --json`. The CLI reads the file,
    deletes it and posts `screen` and `can_fill` with the question.
-3. The loop starts the run tainted (`RunState(read_untrusted=True)`): to-dos are
-   refused, and memory takes only a fact in the user's own words. The screenshot
+3. The loop starts the run tainted (`RunState(read_untrusted=True)`): a change to
+   memory or to-dos runs only if the user asked for it. The screenshot
    goes to the model as an image and the text in an escaped `<screen>` block.
 4. A `local_input` tool (`desk__fill_field`) runs without asking, only when
    `can_fill` is set. Its cleaned text comes back in `EventResult.client_actions`.
@@ -122,22 +152,24 @@ valid); and before each tool call, where a step planned before a pause or
 correction is not run and the model is told to look again. A step already
 sent to the helper always finishes; afterwards the loop calls
 `computer__release_all` through `_execute`, so nothing stays held. Tasks on
-the Mac take turns through one lane; "then …" runs in the same conversation
+the Mac take turns through one lane, which a run in the background has left; "then …" runs in the same conversation
 once the task is done. Every request is a task on the board (`core/tasks.py`),
 kept by the `tasks` server's internal tools.
 
-## A task in the background, end to end
+## A task behind the user's windows, end to end
 
 1. A question that says "in the background" (`wants_background` in
-   `domain/intent.py`) from the helper is answered at once, with
-   `background: {id, title}` in the result, and handed to `BackgroundRuns`
-   (`core/background.py`), which has a lane of its own.
+   `domain/intent.py`) from the helper is answered at once, with the outcome `behind`
+   and `background: {id, title}` in the result, and handed to `BackgroundRuns`
+   (`core/background.py`), which has a lane of its own. One about the notebook, research
+   or Groot's own records needs no window: it leaves as
+   [above](#work-in-the-background-end-to-end) (`_may_be_on_the_mac` in `core/handler.py`).
 2. The helper runs `groot background <id>`, which reads `GET /background/{id}`: a
    line when the task starts, for each step and pause, and the result. The run
    starts only once it is followed, and is cut off when the follower leaves,
    because the helper takes background steps only between those two moments.
 3. The run is a conversation of its own with its own prompt. It is offered
-   `servers/background` instead of `computer` and `desk` (`_offered` in
+   `servers/background` instead of `computer` and `desk` (`_not_for` in
    `agent/loop.py`), and a call to a tool of the other place is refused. It may
    take `GROOT_BACKGROUND_MAX_STEPS` rounds.
 4. The helper (`ControlBackground.swift`) reads a window through Accessibility
@@ -169,8 +201,9 @@ only when it came with the turn's last call, nothing failed and the user is
 not steering, waiting to confirm something or asking to be told something.
 
 When the user starts speaking, the voice runtime calls
-`/conversation/prepare`, which carries no words: `EventHandler.prepare` starts
-the conversation the question will use, or takes the one it will continue, and
+`/conversation/prepare`, which carries no words. `EventHandler.prepare`
+prepares the current conversation below budget, or a new one with every tool,
+which then serves the first question whatever its scope.
 `LLMSession.prepare` lets the adapter get ready. Only the ChatGPT adapter
 does something with it, over the connection each of its conversations keeps
 open (`llm/chatgpt_connection.py`).
@@ -207,9 +240,20 @@ The model calls `rules__create_hold`. The registry says `reversible_write`, so
 the loop stores a `PendingAction` with the exact arguments and tells the model
 it has not run. You see it in full (`groot actions`) and run `groot confirm
 <id>`. `core/actions.py` re-checks that the tool and its permission level are
-unchanged, that a run tainted by mail isn't asking for a `clean_run_only` or
-physical tool, and then runs exactly what was stored. Proposals expire after 30
+unchanged, and then runs exactly what was stored. A proposal made after reading
+other people's text says so wherever it is shown. Proposals expire after 30
 minutes.
+
+Changes to memory and to-dos run without asking, as long as they are the user's.
+Until a conversation has read other people's text, everything in it is. After
+that, `agent/loop.py` checks each one: a fact that only repeats the user's own
+words passes in code (`in_own_words`), and for anything else `agent/asked.py` puts
+two questions to the model, apart from the conversation: did the user ask for
+this, and does everything it writes come from them? It sees only the user's
+words, the profile and the change, so nothing a stranger wrote can answer.
+Two yeses run it. Anything else becomes a proposal, never a refusal. If the
+check can't be made, a fact to remember is left for the learning job and
+anything else is proposed.
 
 A write that runs without asking (`private_write`, `local_input`) goes into the
 write log (`storage/writes.py`) as its tool, time and the id of what it changed,
@@ -227,7 +271,7 @@ module = "groot.servers.notes"     # or command = "...", or url = "https://..."
 permission = "read"
 tool_permissions = { add_note = "reversible_write" }
 untrusted_content = false          # true if results carry text others wrote
-clean_run_only = false             # true to refuse it after untrusted content
+asked_only = false                 # true to run it after untrusted content only if the user asked
 internal_tools = []                # tools for Groot's jobs, hidden from the model
 ```
 
@@ -260,14 +304,17 @@ Never edit one that has shipped.
 | Loopback only, bearer token | `config.py` (`_loopback_only`), `api/auth.py` |
 | Permission levels enforced before every call | `domain/permissions.py`, `agent/loop.py` |
 | Writes become proposals; confirmed actions run exactly as stored | `storage/actions.py`, `core/actions.py` |
+| A change to an event runs only on the event the proposal showed | `servers/rules/shown.py` |
 | An earlier answer that may repeat other people's text taints the conversation it comes back into | `core/recap.py`, `core/handler.py` (`_look_back`) |
 | Learning is given only the user's words, and has no tools | `core/jobs/learn.py` |
-| Memory, to-dos and physical tools refused after untrusted content | `RunState.read_untrusted`, `clean_run_only` in the registry |
-| The one exception: a fact the user said word for word is still remembered | `in_own_words` in `domain/intent.py`, `RunState.said`, `agent/loop.py` |
+| After untrusted content, memory and to-dos change only if the user asked, else they are proposed | `RunState.read_untrusted`, `asked_only` in the registry, `agent/asked.py` |
+| A fact in the user's own words needs no such check | `in_own_words` in `domain/intent.py`, `RunState.said`, `agent/loop.py` |
+| Only a plain yes does a step on the Mac; other replies come back as the user's words | `clients/macos/Sources/SpokenAnswer.swift`, `HelperReply.said`, `agent/loop.py` |
+| A yes covers one step of its kind, in its window, until anything changes or the user says anything else | `clients/macos/Sources/Consent.swift` |
 | A run carrying the screen starts tainted; screen text cannot close its block | `agent/loop.py`, `agent/prompt.py` (`build_user_turn`) |
 | Fills offered only to clients that can type, one per answer, never submitted | `local_input` in `domain/permissions.py`, `agent/loop.py`, `clients/macos/Sources/Fill.swift` |
 | Steps on the Mac only from the helper, only while it answers, stopped by Esc, instant commands included | `local_control`, `can_control` in `agent/loop.py` (`_execute`, `run_instant`); `Controller` in `clients/macos/Sources/Control.swift` |
-| Background steps only while the helper follows the task, never with tools that take the front | `core/background.py`, `_offered` in `agent/loop.py`; `BackgroundController` in `clients/macos/Sources/ControlBackground.swift` |
+| Background steps only while the helper follows the task, never with tools that take the front | `core/background.py`, `_not_for` in `agent/loop.py`; `BackgroundController` in `clients/macos/Sources/ControlBackground.swift` |
 | Off-limits apps, password fields, and a yes before sending, buying or deleting, in code | `clients/macos/Sources/ControlRules.swift` (checked by `Groot --self-test`) |
 | The control endpoint is loopback only, with a per-launch token only the user can read | `ControlServer` in `Control.swift`, `servers/computer/helper.py` |
 | No raw fields reach the model | `domain/calendar.py`, `domain/mail.py` (`for_model`), `domain/text.py` |
@@ -278,6 +325,10 @@ Never edit one that has shipped.
 | Google token held only by the rules server | the rules server runs as a child process |
 | Groot's own child servers get only `GROOT_*` env vars; servers you add get only their own env, a time limit, and are skipped if they fail | `tools/hub.py` (`client_target`, `_connect_added`) |
 | Servers you add: only read, reversible or irreversible levels; unmarked tools ask first; always untrusted; secrets never listed | `tools/registry.py` (`_check_added`), `tools/manage.py` (`listing`) |
+| Code the model writes calls tools only through the loop's own checks, never a step on the Mac or a fill | `agent/loop.py` (`_from_code`, `_execute`), `agent/code.py`, `agent/code_run.py` |
+| A made tool reaches only the websites and folders you approved for it, checked on every call; reading only | `servers/toolbox/gate.py`, `servers/toolbox/server.py` (`reaching`) |
+| A made tool with access is kept only after your yes, and runs exactly as shown; on a timer nothing is changed | `config/servers.toml` (`toolbox`), `agent/loop.py` (`_make_tool`, `_from_code`), `core/toolbox.py` |
+| That code has no files, network, environment or processes: an interpreter without them, in a fresh process, jailed by macOS; if it can't start, there is no code mode | `tools/sandbox.py`, `bootstrap.py` (`open_sandbox`) |
 | The ChatGPT plan's tokens are read by the model adapter alone, never from the environment | `llm/chatgpt_auth.py` (`ChatGPTTokens`), owner-only `chatgpt-auth.json` |
 | Nothing first-party goes out unasked (`send_email` is `irreversible_write`); tools from servers you add run unasked only if you marked them read; briefings written without tools | `core/jobs/briefing.py`, `notify/`, `tools/registry.py` |
 | No questions, answers or bodies in logs; mail-derived rows purged | `storage/database.py`, `core/jobs/purge.py` |

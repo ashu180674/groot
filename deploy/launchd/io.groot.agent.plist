@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
   Runs `groot serve` as a user service that starts at login and restarts if it
-  exits. Replace __HOME__ and __REPO__, then see README "Run it in the background".
+  exits. Replace __HOME__ and __REPO__, as docs/setup.md shows.
 -->
 <plist version="1.0">
 <dict>

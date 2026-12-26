@@ -14,6 +14,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from groot.domain.text import strip_links, truncate
 from groot.domain.workspace import WorkspaceRef
+from groot.servers.local import LocalServer
 from groot.servers.reminders.recurrence import describe_repeat, next_occurrence, parse_repeat
 from groot.servers.reminders.store import Reminder, ReminderStore
 from groot.servers.timeutil import parse_local
@@ -24,7 +25,7 @@ GRACE = timedelta(minutes=1)
 
 
 def build_server(store: ReminderStore, *, tz: ZoneInfo, retention: timedelta) -> MCPServer:
-    server = MCPServer("reminders", instructions="Reminders the user asked for.")
+    server = LocalServer("reminders", instructions="Reminders the user asked for.")
 
     def shown(reminder: Reminder) -> dict[str, Any]:
         item: dict[str, Any] = {

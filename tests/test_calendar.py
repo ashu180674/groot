@@ -1,13 +1,20 @@
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
+import anyio
 import pytest
+from mcp import Client
 from mcp.server.mcpserver import MCPServer
 
+from groot.errors import ToolError
+from groot.integrations.google import mcp as google
 from groot.integrations.google.calendar import GoogleCalendarSource, parse_event
 from groot.servers.rules.rulebook.calendar import apply_rules
+from groot.tools.connect import ClientTarget, open_client
 from tests.conftest import FIXTURE, IST, google_mcp
 
 
@@ -171,3 +178,23 @@ async def test_an_event_on_two_calendars_appears_once(tmp_path: Path) -> None:
 
     # Assert
     assert [e.id for e in events] == ["same"]
+
+
+@pytest.mark.anyio
+async def test_a_calendar_google_refuses_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    @asynccontextmanager
+    async def over_http(target: ClientTarget, **options: Any) -> AsyncIterator[Client]:
+        """Task groups around the session, as the HTTP transport has."""
+        async with anyio.create_task_group(), open_client(target) as client:
+            yield client
+
+    monkeypatch.setattr(google, "open_client", over_http)
+    calendars = {"you@example.com": [timed("a", 9, "Standup")]}
+    events_source = source(tmp_path, calendars, ["you@example.com", "gone@example.com"])
+
+    # Act & Assert
+    with pytest.raises(ToolError, match=r"gone@example\.com"):
+        await events_source.list_events(DAY_START, DAY_END)

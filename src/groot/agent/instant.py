@@ -20,11 +20,13 @@ the helper does nothing and the question goes to the model. So does anything
 that needs a look at the screen ("click the second link") or isn't plainly the
 words to type ("type a reply to Ariel").
 
-In a conversation (armed, ⌥⇧/), where Groot should act the moment it is
-asked, a few more run without the model too:
+A direct question can also ask for the local time or date, or:
 
     open | switch to | go to <app or site>      (Chrome, Notes, YouTube, github.com)
     search YouTube for <x>, google <x>, search the web for <x>
+
+In an armed conversation (⌥⇧/) these also run without the model:
+
     show <place> on the map, directions to <place>, pictures of <x>
     press enter | escape | tab | space | delete | an arrow
     close this tab (a web browser only), zoom in, zoom out
@@ -39,6 +41,7 @@ the final full stop a dictated sentence ends with.
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote_plus
 
@@ -345,8 +348,36 @@ def _url(address: str, done: str) -> Instant:
     return Instant((Step("open_url", {"url": address}),), done)
 
 
+def clock_answer(text: str, now: datetime) -> str | None:
+    """Format the same service clock already included with every question."""
+    said = phrase(text).rstrip("?")
+    if said in {"what time is it", "what's the time", "what is the time", "current time"}:
+        return now.strftime("%H:%M")
+    if said in {
+        "what's today's date",
+        "what is today's date",
+        "what day is it today",
+        "today's date",
+    }:
+        return now.strftime("%A, %d %B %Y")
+    return None
+
+
+def navigation(text: str) -> Instant | None:
+    """A single direct open/search, including outside an armed conversation."""
+    said = phrase(text)
+    if search := re.fullmatch(r"open (youtube|google) and (?:then )?search for (.+)", said):
+        said = f"search {search[1]} for {search[2]}"
+        text = said
+    if re.search(r"\b(?:and|then|also|after|before|while|followed by)\b|[,;?]", said):
+        return None
+    if _OPEN.match(said) or _YOUTUBE.match(said) or _GOOGLE.match(said):
+        return match_session(text)
+    return None
+
+
 def match_session(text: str) -> Instant | None:
-    """The commands only a conversation runs without the model, or None."""
+    """All navigation and key commands available in an armed conversation."""
     said = phrase(text)
     if m := _YOUTUBE.match(said):
         query = m[1].strip()

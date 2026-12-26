@@ -157,7 +157,7 @@ final class BackgroundController {
     private func press(_ name: String, in window: Window) async throws -> JSON {
         let before = try await read(window)
         var control = try before.control(named: name)
-        if case .confirm(let what) = try Self.decision(control, as: name, in: window) {
+        if case .confirm(let what, _) = try Self.decision(control, as: name, in: window) {
             switch try await ask(what) {
             case .yes: break
             case .no: throw HelperError("The user said no to: \(what). Stop and tell them.")

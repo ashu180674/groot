@@ -1,6 +1,9 @@
+import ast
 import asyncio
 import json
+import os
 import shutil
+import sqlite3
 import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -11,17 +14,21 @@ import pytest
 from groot.agent.loop import AgentLoop
 from groot.config import Settings
 from groot.core.actions import ActionError, ActionExecutor, ActionResult
+from groot.core.jobs.reminders import ReminderJob
+from groot.domain.workspace import Attached
 from groot.errors import ToolError
+from groot.llm import agent_cli
 from groot.servers.memory.server import build_server as memory_server
 from groot.servers.reminders.store import ReminderStore
 from groot.servers.workspace import agents
 from groot.servers.workspace.server import build_server
-from groot.servers.workspace.store import Notebook
+from groot.servers.workspace.store import SCHEMA, Notebook
 from groot.storage.actions import ActionStatus, ActionStore
 from groot.storage.database import connect
 from groot.storage.writes import WriteLog
 from groot.tools.hub import ToolHub
 from tests.conftest import IST, ScriptedProvider, shipped_spec, text_turn, tool_turn
+from tests.test_jobs import RecordingNotifier
 from tests.test_reminders import hub_over, local
 
 pytestmark = pytest.mark.anyio
@@ -227,6 +234,12 @@ async def test_cli_permissions_do_not_come_from_the_brief(monkeypatch: pytest.Mo
     assert 'web_search="disabled"' in codex
 
 
+def saved(book: Notebook, space: str, title: str, body: str) -> str:
+    return str(
+        book.edit({"kind": "document", "title": title, "container": space, "body": body})["id"]
+    )
+
+
 def fake_agent(monkeypatch: pytest.MonkeyPatch, program: str) -> None:
     monkeypatch.setattr(agents, "command", lambda agent, web: [sys.executable, "-c", program])
 
@@ -293,6 +306,83 @@ print('Analysis of zeppelins')
     assert book.find(space=space, query="zeppelins")["entries"][0]["id"] == run["report"]
 
 
+async def test_a_review_is_given_the_notebook_entries_it_names_in_full(
+    book: Notebook, space: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    fake_agent(monkeypatch, "import sys,json; print(json.load(sys.stdin)['untrusted_entries'])")
+    report = "Desk Lamps costs 40 euros. " * 1000
+    ref = saved(book, space, "Desk Lamps", report)
+    actions = ActionStore(connect(None))
+    now = datetime.now(IST)
+    proposed = actions.propose(
+        request_id="run",
+        tool="workspace__start_run",
+        permission=shipped_spec("workspace").permission_for("start_run"),
+        tainted=False,
+        arguments={
+            "agent": "claude",
+            "title": "Check",
+            "space": space,
+            "brief": "Verify the report",
+            "entries": [{"ref": ref, "title": "desk lamps"}],
+        },
+        now=now,
+    )
+    async with hub_for(book) as hub:
+        executor = ActionExecutor(hub, actions, ttl=timedelta(minutes=10))
+
+        # Act
+        started = await executor.confirm(proposed.id, now)
+        run = await wait_result(hub, json.loads(started.output)["id"])
+
+    # Assert
+    sent = ast.literal_eval(book.read(run["report"], 0, 100_000)["body"])
+    assert sent == [{"id": ref, "title": "Desk Lamps", "text": report}]
+
+
+async def test_an_entry_that_is_not_the_one_shown_is_not_sent(book: Notebook, space: str) -> None:
+    # Arrange
+    ref = saved(book, space, "Salary", "Private")
+
+    # Act & Assert
+    with pytest.raises(ToolError, match=r"nothing was sent.*'Salary'"):
+        agents.attached(book, [Attached(ref=ref, title="Desk Lamps")], 1000)
+
+
+async def test_an_entry_without_text_of_its_own_is_not_sent_as_if_it_had_some(
+    book: Notebook, doc: str
+) -> None:
+    # Act & Assert
+    with pytest.raises(ToolError, match="'Findings' has no text of its own"):
+        agents.attached(book, [Attached(ref=doc, title="Findings")], 1000)
+
+
+async def test_entries_and_files_share_one_size_limit(book: Notebook, space: str) -> None:
+    # Arrange
+    ref = saved(book, space, "Long", "é" * 600)
+
+    # Act & Assert
+    with pytest.raises(ToolError, match="256 KB"):
+        agents.attached(book, [Attached(ref=ref, title="Long")], 1000)
+
+
+@pytest.mark.parametrize(
+    ("root", "expected"), [(None, "Files are off"), (Path("/work"), "GROOT_AGENT_ROOT")]
+)
+async def test_the_model_is_told_what_a_worker_can_and_cannot_see(
+    book: Notebook, root: Path | None, expected: str
+) -> None:
+    # Arrange
+    async with ToolHub([(shipped_spec("workspace"), build_server(book, root))]) as hub:
+        # Act
+        (tool,) = [tool for tool in hub.registered() if tool.tool_name == "start_run"]
+
+    # Assert
+    assert expected in tool.spec.description
+    assert "sees nothing else" in tool.spec.description
+
+
 async def test_notebook_text_cannot_seed_memory(
     book: Notebook, doc: str, settings: Settings
 ) -> None:
@@ -303,8 +393,9 @@ async def test_notebook_text_cannot_seed_memory(
         [
             tool_turn(("workspace__read", {"ref": doc})),
             tool_turn(("memory__remember", {"fact": "bad"})),
-            text_turn("Denied"),
+            text_turn("Shall I save it?"),
         ],
+        structured=[{"asked": False, "theirs": False}],
     )
     async with ToolHub(
         [
@@ -317,10 +408,10 @@ async def test_notebook_text_cannot_seed_memory(
         )
 
         # Act
-        await loop.run("Read", loop.start(""), now=datetime.now(IST), request_id="read")
+        run = await loop.run("Read", loop.start(""), now=datetime.now(IST), request_id="read")
 
     # Assert
-    assert provider.outcomes[-1].content.startswith("Not saved")
+    assert [p.arguments for p in run.proposals] == [{"fact": "bad"}]
     assert not settings.profile_path.exists()
 
 
@@ -330,13 +421,12 @@ async def test_cancel_stops_worker_without_report(
     # Arrange
     fake_agent(monkeypatch, "import time; time.sleep(60)")
     started = asyncio.Event()
-    exchange = agents._exchange
 
-    async def signal_start(process: asyncio.subprocess.Process, prompt: bytes) -> str:
+    async def signal_start(process: asyncio.subprocess.Process, prompt: bytes, limit: int) -> str:
         started.set()
-        return await exchange(process, prompt)
+        return await agent_cli.exchange(process, prompt, limit)
 
-    monkeypatch.setattr(agents, "_exchange", signal_start)
+    monkeypatch.setattr(agents, "exchange", signal_start)
     workers = agents.Runs(book, None)
     run = await workers.start("codex", "Draft", space, "Write", False, ".", [])
     await asyncio.wait_for(started.wait(), 5)
@@ -422,17 +512,22 @@ async def test_server_shutdown_stops_running_agent(
 
     # Assert
     assert result.status == ActionStatus.EXECUTED
-    assert book.db.execute("SELECT state FROM runs").fetchone()[0] == "cancelled"
+    assert book.db.execute("SELECT state FROM runs").fetchone()[0] == "interrupted"
+
+
+def left_running(book: Notebook, space: str, *, owner: int | None, started: str) -> None:
+    """A run another copy of the server started and has not finished."""
+    with book.db:
+        book.db.execute(
+            "INSERT INTO runs (id,agent,title,space,state,started,owner)"
+            " VALUES ('abc','claude','Review',?,'running',?,?)",
+            (space, started, owner),
+        )
 
 
 async def test_restart_marks_stale_worker_interrupted(book: Notebook, space: str) -> None:
     # Arrange
-    with book.db:
-        book.db.execute(
-            "INSERT INTO runs (id,agent,title,space,state,started)"
-            " VALUES ('abc','claude','Review',?,'running',?)",
-            (space, book.now()),
-        )
+    left_running(book, space, owner=None, started=book.now())
 
     # Act
     workers = agents.Runs(book, None)
@@ -440,6 +535,181 @@ async def test_restart_marks_stale_worker_interrupted(book: Notebook, space: str
     # Assert
     assert workers.list(None, None, 10, 0)["runs"][0]["state"] == "interrupted"
     assert not workers.tasks
+
+
+async def test_a_second_copy_of_the_server_leaves_a_live_run_alone(
+    book: Notebook, space: str
+) -> None:
+    """`groot bakeoff` starts its own servers while the service works."""
+    # Arrange
+    left_running(book, space, owner=os.getppid(), started=book.now())
+
+    # Act
+    workers = agents.Runs(book, None)
+
+    # Assert
+    assert workers.list(None, None, 10, 0)["runs"][0]["state"] == "running"
+
+
+async def test_a_run_past_its_time_limit_is_over_whoever_has_its_process_id(
+    book: Notebook, space: str
+) -> None:
+    # Arrange
+    yesterday = (datetime.now(IST) - timedelta(days=1)).isoformat()
+    left_running(book, space, owner=os.getppid(), started=yesterday)
+
+    # Act
+    workers = agents.Runs(book, None)
+
+    # Assert
+    assert workers.list(None, None, 10, 0)["runs"][0]["state"] == "interrupted"
+
+
+# Hearing about runs and picking them up again
+
+
+async def deliver(book: Notebook) -> RecordingNotifier:
+    """Two checks of the reminders job, over the workspace server alone."""
+    notifier = RecordingNotifier()
+    async with hub_for(book) as hub:
+        job = ReminderJob(hub=hub, notifier=notifier)
+        await job.run(datetime.now(IST))
+        await job.run(datetime.now(IST))
+    return notifier
+
+
+async def finished_run(
+    book: Notebook, space: str, monkeypatch: pytest.MonkeyPatch, program: str
+) -> str:
+    fake_agent(monkeypatch, program)
+    workers = agents.Runs(book, None)
+    run = await workers.start("claude", "Consensus", space, "Compare", False, ".", [])
+    await workers.tasks[run["id"]]
+    return run["id"]
+
+
+@pytest.mark.parametrize(
+    ("program", "said"),
+    [
+        ("print('Raft wins')", "“Consensus” is ready in your notebook."),
+        (
+            "import sys; sys.exit(1)",
+            "“Consensus” didn't finish. Agent failed. Check CLI version, sign-in and usage limits",
+        ),
+    ],
+)
+async def test_a_run_that_ends_is_told_once(
+    book: Notebook, space: str, monkeypatch: pytest.MonkeyPatch, program: str, said: str
+) -> None:
+    # Arrange
+    await finished_run(book, space, monkeypatch, program)
+
+    # Act
+    notifier = await deliver(book)
+
+    # Assert
+    assert notifier.sent == [("Background run", said)]
+    assert notifier.spoken == []
+
+
+async def test_a_run_you_cancelled_is_not_announced(
+    book: Notebook, space: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    fake_agent(monkeypatch, "import time; time.sleep(60)")
+    workers = agents.Runs(book, None)
+    run = await workers.start("claude", "Consensus", space, "Compare", False, ".", [])
+    await workers.cancel(run["id"])
+
+    # Act
+    notifier = await deliver(book)
+
+    # Assert
+    assert notifier.sent == []
+
+
+async def test_a_running_agent_says_how_long_it_has_been_at_it(book: Notebook, space: str) -> None:
+    # Arrange
+    started = (datetime.now(IST) - timedelta(minutes=6, seconds=5)).isoformat()
+    left_running(book, space, owner=os.getppid(), started=started)
+
+    # Act
+    (run,) = agents.Runs(book, None).list(None, None, 10, 0)["runs"]
+
+    # Assert
+    assert (run["minutes"], run["limit_minutes"]) == (6, 30)
+
+
+async def test_a_run_cut_off_can_be_started_again_from_what_it_was_given(
+    book: Notebook, space: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    fake_agent(monkeypatch, "import time; time.sleep(60)")
+    report = saved(book, space, "Survey", "Raft and Paxos")
+    before = agents.Runs(book, None)
+    entries = [Attached(ref=report, title="Survey")]
+    cut = await before.start("claude", "Consensus", space, "Compare", True, ".", [], entries)
+    await before.close()
+    fake_agent(monkeypatch, "print('Raft wins')")
+    after = agents.Runs(book, None)
+    (shown,) = after.list(cut["id"], None, 10, 0)["runs"]
+
+    # Act
+    given = shown["inputs"] | {"entries": entries}
+    again = await after.start("claude", "Consensus", space, **given, resumes=cut["id"])
+    await after.tasks[again["id"]]
+
+    # Assert
+    assert shown["state"] == "interrupted"
+    assert shown["inputs"] == {
+        "brief": "Compare",
+        "web": True,
+        "directory": ".",
+        "files": [],
+        "entries": [{"ref": report, "title": "Survey"}],
+    }
+    newest, oldest = after.list(None, None, 10, 0)["runs"]
+    assert (newest["state"], newest["resumes"]) == ("completed", cut["id"])
+    assert oldest["resumed_by"] == again["id"]
+    assert "inputs" not in oldest  # long: only when one run is asked for
+
+
+async def test_a_completed_run_is_not_started_again(
+    book: Notebook, space: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    done = await finished_run(book, space, monkeypatch, "print('Raft wins')")
+    workers = agents.Runs(book, None)
+
+    # Act & Assert
+    with pytest.raises(ToolError, match="cut off"):
+        await workers.start("claude", "Again", space, "Compare", False, ".", [], resumes=done)
+
+
+async def test_runs_from_before_the_upgrade_are_kept_and_not_announced(
+    settings: Settings,
+) -> None:
+    # Arrange
+    old = sqlite3.connect(settings.workspace_path)
+    old.executescript(SCHEMA)
+    with old:
+        old.execute(
+            "INSERT INTO entries VALUES (1,'aaaaaaaaaaaa','space',NULL,'Lab','','','note','open',"
+            "'[]',NULL,'[]',NULL,'[]','2026-12-01','2026-12-01',1)"
+        )
+        old.execute(
+            "INSERT INTO runs (id,agent,title,space,state,started)"
+            " VALUES ('abc','claude','Review','aaaaaaaaaaaa','failed','2026-12-01T10:00:00+05:30')"
+        )
+    old.close()
+
+    # Act
+    book = Notebook(settings.workspace_path, IST)
+    notifier = await deliver(book)
+
+    # Assert
+    assert [r["id"] for r in agents.Runs(book, None).list(None, None, 10, 0)["runs"]] == ["abc"]
+    assert notifier.sent == []
 
 
 async def test_backlog_is_readable_and_deduplicated(

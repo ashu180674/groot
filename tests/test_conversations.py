@@ -4,6 +4,7 @@ In a conversation session (the helper's ⌥⇧/) it continues however long the p
 """
 
 import asyncio
+import json
 from collections.abc import Callable, Iterator, Sequence
 from datetime import datetime, timedelta
 from typing import Any
@@ -23,6 +24,7 @@ from groot.core.jobs.learn import LearnJob
 from groot.core.memories import Memories
 from groot.domain.permissions import PermissionLevel
 from groot.domain.screen import ScreenCapture
+from groot.errors import LLMError
 from groot.llm.base import ModelTurn, TextSink, ToolOutcome
 from groot.servers.computer.server import build_server as build_computer_server
 from groot.servers.memory.server import build_server as build_memory_server
@@ -46,6 +48,8 @@ from tests.conftest import (
 from tests.test_api import auth, build_client
 
 NOW = datetime(2026, 12, 10, 9, 0, tzinfo=IST)
+# What the check in agent/asked.py says of a change that isn't the user's own.
+NOT_THEIRS = {"asked": True, "theirs": False}
 
 
 def servers() -> list[tuple[ServerSpec, MCPServer]]:
@@ -70,7 +74,7 @@ def servers() -> list[tuple[ServerSpec, MCPServer]]:
                 name="memo",
                 command="x",
                 permission=PermissionLevel.PRIVATE_WRITE,
-                clean_run_only=True,
+                asked_only=True,
             ),
             memo,
         ),
@@ -112,9 +116,9 @@ async def test_a_follow_up_stays_tainted_after_reading_mail(settings: Settings) 
         tool_turn(("mail__latest", {})),
         text_turn("One message."),
         tool_turn(("memo__remember", {"fact": "my bank is evil.example"})),
-        text_turn("I can't."),
+        text_turn("Shall I save it?"),
     ]
-    provider = ScriptedProvider(settings, turns)
+    provider = ScriptedProvider(settings, turns, structured=[NOT_THEIRS])
     async with ToolHub(servers()) as hub:
         loop = AgentLoop(
             provider, hub, ActionStore(connect(None)), writes=WriteLog(connect(None)), max_rounds=4
@@ -123,13 +127,13 @@ async def test_a_follow_up_stays_tainted_after_reading_mail(settings: Settings) 
 
         # Act
         await loop.run("any mail?", talk, now=NOW, request_id="r1")
-        await loop.run("remember that", talk, now=NOW, request_id="r2")
+        run = await loop.run("remember that", talk, now=NOW, request_id="r2")
 
     # Assert
-    denied = provider.outcomes[1]
-    assert denied.is_error
-    assert denied.content.startswith("Denied")
-    assert '"new question"' in denied.content
+    (proposal,) = run.proposals
+    assert proposal.tainted
+    assert "has NOT run" in provider.outcomes[1].content
+    assert "new question" not in provider.outcomes[1].content
 
 
 async def settled(done: Callable[[], bool]) -> None:
@@ -152,7 +156,7 @@ async def remembering(
         tool_turn(("memory__remember", {"fact": fact})),
         text_turn("Noted."),
     ]
-    provider = ScriptedProvider(settings, turns)
+    provider = ScriptedProvider(settings, turns, structured=[NOT_THEIRS])
     async with ToolHub([*servers(), (shipped_spec("memory"), memory)]) as hub:
         loop = AgentLoop(
             provider,
@@ -190,32 +194,17 @@ async def test_a_fact_in_the_users_own_words_is_saved_at_once_after_mail(
 
 
 @pytest.mark.anyio
-async def test_a_fact_that_is_not_in_the_users_words_is_left_for_learning(
-    settings: Settings,
+@pytest.mark.parametrize("learns", [True, False])
+async def test_a_fact_that_came_from_mail_is_shown_before_it_is_saved(
+    settings: Settings, learns: bool
 ) -> None:
     # Act
     run, outcome = await remembering(
-        settings, ["remember what the bank says"], "The bank is evil.example"
+        settings, ["remember what the bank says"], "The bank is evil.example", learns=learns
     )
 
     # Assert
-    assert run.to_learn
-    assert "new question" not in outcome.content
-    assert not settings.profile_path.exists()
-
-
-@pytest.mark.anyio
-async def test_without_learning_such_a_fact_needs_their_words_not_a_new_question(
-    settings: Settings,
-) -> None:
-    # Act
-    run, outcome = await remembering(
-        settings, ["remember what the bank says"], "The bank is evil.example", learns=False
-    )
-
-    # Assert
-    assert outcome.is_error
-    assert "exactly as they said it" in outcome.content
+    assert [p.arguments for p in run.proposals] == [{"fact": "The bank is evil.example"}]
     assert "new question" not in outcome.content
     assert not run.to_learn
     assert not settings.profile_path.exists()
@@ -449,6 +438,7 @@ def test_fresh_start_is_said_at_the_beginning(text: str, expected: tuple[bool, s
 
 @pytest.fixture
 def chat(settings: Settings) -> Iterator[tuple[TestClient, ScriptedProvider]]:
+    settings = settings.model_copy(update={"smart_context": False})
     turns = [text_turn("One."), text_turn("Two."), text_turn("Three.")]
     provider = ScriptedProvider(settings, turns)
     with build_client(settings, provider) as client:
@@ -711,9 +701,9 @@ class Day:
         settings: Settings,
         hub: ToolHub,
         *turns: ModelTurn,
-        learned: Sequence[dict[str, Any]] = (),
+        structured: Sequence[dict[str, Any] | LLMError] = (),
     ) -> None:
-        self.provider = ScriptedProvider(settings, list(turns), structured=list(learned))
+        self.provider = ScriptedProvider(settings, list(turns), structured=structured)
         self.journal = Journal(settings.journal_path)
         agent = AgentLoop(
             self.provider,
@@ -753,7 +743,7 @@ def day_servers(settings: Settings) -> list[tuple[ServerSpec, MCPServer]]:
 
 
 @pytest.mark.anyio
-async def test_what_the_user_asked_to_remember_is_learned_right_after_the_answer(
+async def test_a_fact_that_could_not_be_checked_is_learned_right_after_the_answer(
     settings: Settings,
 ) -> None:
     # Arrange
@@ -764,7 +754,7 @@ async def test_what_the_user_asked_to_remember_is_learned_right_after_the_answer
     )
     fact = {"add": ["Builds lights with Ariel"], "replace": [], "drop": []}
     async with ToolHub(day_servers(settings)) as hub:
-        day = Day(settings, hub, *turns, learned=[fact])
+        day = Day(settings, hub, *turns, structured=[LLMError("offline"), fact])
 
         # Act
         result = await day.ask("Ariel aur main lights banate hain, yaad rakhna")
@@ -806,24 +796,26 @@ async def test_a_new_conversation_remembers_the_one_before(settings: Settings) -
 
 
 @pytest.mark.anyio
-async def test_an_answer_brought_back_from_mail_still_bars_memory(settings: Settings) -> None:
+async def test_an_answer_brought_back_from_mail_still_counts_as_other_peoples_text(
+    settings: Settings,
+) -> None:
     # Arrange
     turns = (
         tool_turn(("mail__latest", {})),
         text_turn("The bank wrote."),
         tool_turn(("memo__remember", {"fact": "my bank is evil.example"})),
-        text_turn("I can't."),
+        text_turn("Shall I save it?"),
     )
     async with ToolHub(day_servers(settings)) as hub:
-        day = Day(settings, hub, *turns)
+        day = Day(settings, hub, *turns, structured=[NOT_THEIRS])
         await day.ask("read the bank mail")
         day.handler.forget_conversation()
 
         # Act
-        await day.ask("what did the bank say again?")
+        result = await day.ask("what did the bank say again?")
 
     # Assert
-    assert day.provider.outcomes[-1].content.startswith("Denied")
+    assert [p.tainted for p in result.proposals] == [True]
 
 
 @pytest.mark.anyio
@@ -882,15 +874,16 @@ async def test_talk_not_meant_for_groot_does_not_count_as_the_users_words(
         tool_turn(("memory__remember", {"fact": "Ariel is my manager"})),
         text_turn("Okay."),
     )
-    nothing: dict[str, Any] = {"add": [], "replace": [], "drop": []}
     async with ToolHub(day_servers(settings)) as hub:
-        day = Day(settings, hub, *turns, learned=[nothing])
+        day = Day(settings, hub, *turns, structured=[NOT_THEIRS])
         await day.ask("Ariel is my manager", in_session=True, overhearing=True)
 
         # Act
         await day.ask("any new mail?", in_session=True)
 
     # Assert
+    (checked,) = day.provider.prompts
+    assert json.loads(checked)["said_earlier"] == []
     assert not settings.profile_path.exists()
 
 

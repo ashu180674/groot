@@ -13,6 +13,7 @@ from groot.tools.hub import ToolHub
 
 LIST_TOOL = "memory__list_memories"
 REMEMBER_TOOL = "memory__remember"
+LEARN_TOOL = "memory__learn"
 FORGET_TOOL = "memory__forget"
 
 
@@ -21,7 +22,7 @@ class Memories:
         self._hub = hub
 
     async def learned(self) -> list[dict[str, str]]:
-        """Each learned fact with its id, in the order it was learned."""
+        """Each learned fact with its id, since when and how it is known, oldest first."""
         facts: list[dict[str, str]] = (await self._hub.call_user_json(LIST_TOOL, {}))["facts"]
         return facts
 
@@ -31,6 +32,10 @@ class Memories:
         Raises ToolError when it is empty or too long, or memory is full.
         """
         return await self._hub.call_user_json(REMEMBER_TOOL, {"fact": fact})
+
+    async def learn(self, fact: str) -> dict[str, Any]:
+        """Save one fact the learning job picked up from what the user said."""
+        return await self._hub.call_internal_json(LEARN_TOOL, {"fact": fact})
 
     async def forget(self, fact_id: str) -> None:
         """Forget exactly the fact with this id. Raises ToolError when there is none.

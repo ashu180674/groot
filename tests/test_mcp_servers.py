@@ -1,5 +1,6 @@
 """MCP servers you add: the registry, managing it, and how the hub and loop treat them."""
 
+import argparse
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -8,8 +9,10 @@ import pytest
 from mcp import StdioServerParameters
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
+from pydantic import ValidationError
 
 from groot.agent.loop import AgentLoop
+from groot.cli import cmd_mcp
 from groot.config import REPO_ROOT, Settings
 from groot.domain.permissions import PermissionLevel
 from groot.errors import ConfigError
@@ -23,6 +26,8 @@ from groot.tools.connect import client_target
 from groot.tools.hub import ADDED_RESULT_LIMIT, ToolHub
 from groot.tools.registry import (
     ADDED_DEFAULT,
+    MAX_BRIEFING_ENTRIES,
+    BriefingEntry,
     Registry,
     ServerSpec,
     load_registry,
@@ -56,6 +61,9 @@ def found(registry: Registry, name: str) -> ServerSpec:
 def write(path: Path, text: str) -> Path:
     path.write_text(text)
     return path
+
+
+LOGINS = BriefingEntry(title="Logins", tool="search", arguments={"query": "login"})
 
 
 def tickets_server() -> MCPServer:
@@ -148,7 +156,10 @@ def test_saving_round_trips_odd_values_owner_only(tmp_path: Path) -> None:
     # Arrange
     path = tmp_path / "servers.toml"
     secret = 'tok"en\\with ünïcode # and = signs'
-    spec = added(env={"TOKEN": secret}, args=("--flag", 'quote"d'))
+    weather = BriefingEntry(
+        title="Weather", tool="search", arguments={"query": 'the "sky"', "n": 3, "live": True}
+    )
+    spec = added(env={"TOKEN": secret}, args=("--flag", 'quote"d'), briefing=(weather,))
     registry = Registry(tuple(load_servers(BUILTIN))).with_added(spec).turned("computer", on=False)
 
     # Act
@@ -235,7 +246,9 @@ async def test_the_hub_never_connects_to_a_server_behind_another() -> None:
 
 def test_editing_keeps_saved_secrets_and_tool_levels() -> None:
     # Arrange
-    spec = added(env={"TOKEN": "old"}, tool_permissions={"search": PermissionLevel.READ})
+    spec = added(
+        env={"TOKEN": "old"}, tool_permissions={"search": PermissionLevel.READ}, briefing=(LOGINS,)
+    )
     registry = Registry(()).with_added(spec)
     draft = manage.Draft(name="tickets", command="tickets-mcp", env={"TOKEN": None, "SITE": "x"})
 
@@ -245,6 +258,7 @@ def test_editing_keeps_saved_secrets_and_tool_levels() -> None:
     # Assert
     assert edited.env == {"TOKEN": "old", "SITE": "x"}
     assert edited.permission_for("search") is PermissionLevel.READ
+    assert edited.briefing == (LOGINS,)
 
 
 def test_a_new_secret_left_blank_is_asked_for() -> None:
@@ -284,6 +298,86 @@ def test_marking_a_tool_read_and_back_to_default() -> None:
     # Assert
     assert found(marked, "tickets").permission_for("search") is PermissionLevel.READ
     assert found(reset, "tickets").tool_permissions == {}
+
+
+def test_a_briefing_entry_is_replaced_by_title_and_removed() -> None:
+    # Arrange
+    spec = added(tool_permissions={"search": PermissionLevel.READ})
+    registry = manage.brief(Registry(()).with_added(spec), "tickets", LOGINS)
+    newer = LOGINS.model_copy(update={"arguments": {"query": "sign-in"}})
+
+    # Act
+    replaced = manage.brief(registry, "tickets", newer)
+    removed = manage.unbrief(replaced, "tickets", "Logins")
+
+    # Assert
+    assert found(replaced, "tickets").briefing == (newer,)
+    assert found(removed, "tickets").briefing == ()
+
+
+@pytest.mark.parametrize(
+    ("name", "marked", "message"),
+    [
+        ("tickets", False, "groot mcp level tickets search read"),
+        ("rules", True, "Groot's own"),
+        ("nowhere", True, "no server named"),
+    ],
+)
+def test_the_briefing_asks_only_your_servers_tools_that_read(
+    name: str, marked: bool, message: str
+) -> None:
+    # Arrange
+    levels = {"search": PermissionLevel.READ} if marked else {}
+    registry = Registry((shipped_spec("rules"),)).with_added(added(tool_permissions=levels))
+
+    # Act & Assert
+    with pytest.raises(ConfigError, match=message):
+        manage.brief(registry, name, LOGINS)
+
+
+def test_a_server_fills_only_so_much_of_the_briefing() -> None:
+    # Arrange
+    entries = tuple(
+        LOGINS.model_copy(update={"title": f"Logins {n}"}) for n in range(MAX_BRIEFING_ENTRIES)
+    )
+    spec = added(tool_permissions={"search": PermissionLevel.READ}, briefing=entries)
+
+    # Act & Assert
+    with pytest.raises(ConfigError, match="at most"):
+        manage.brief(Registry(()).with_added(spec), "tickets", LOGINS)
+
+
+def test_only_a_server_you_added_has_briefing_entries() -> None:
+    # Act & Assert
+    with pytest.raises(ValidationError, match="only a server you add"):
+        ServerSpec(name="own", module="groot.servers.own", briefing=(LOGINS,))
+
+
+def test_the_command_line_reads_a_briefing_entry(tmp_path: Path) -> None:
+    # Arrange
+    settings = Settings(timezone="Asia/Kolkata", data_dir=tmp_path, _env_file=None)
+    spec = added(tool_permissions={"search": PermissionLevel.READ})
+    save_registry(Registry(()).with_added(spec), settings.added_servers_path)
+    args = argparse.Namespace(
+        action="brief",
+        name="tickets",
+        tool="search",
+        title="Logins",
+        arguments=["query=is:open a=b", "n=3", "live=true", 'year="2026"'],
+    )
+
+    # Act
+    cmd_mcp(settings, args)
+
+    # Assert
+    (saved,) = load_servers(settings.added_servers_path, added=True)
+    assert saved.briefing == (
+        BriefingEntry(
+            title="Logins",
+            tool="search",
+            arguments={"query": "is:open a=b", "n": 3, "live": True, "year": "2026"},
+        ),
+    )
 
 
 def test_a_listing_names_secrets_but_never_shows_them() -> None:
@@ -341,7 +435,7 @@ def test_every_preset_makes_a_valid_server_once_filled() -> None:
     ]
 
     # Assert
-    assert {s.name for s in specs} >= {"jira", "slack", "github"}
+    assert {s.name for s in specs} >= {"jira", "slack", "github", "web"}
 
 
 # The hub and the loop

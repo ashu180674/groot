@@ -17,7 +17,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 
-NOTIFY_CHANNELS = ("macos", "telegram", "discord")
+NOTIFY_CHANNELS = ("macos", "linux", "telegram", "discord")
 
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
 
@@ -63,6 +63,17 @@ def setting(
 def _on_mac(mac: str, other: str) -> Callable[[], str]:
     """A default that differs on a Mac: Apple's engines there, open ones elsewhere."""
     return lambda: mac if sys.platform == "darwin" else other
+
+
+def _clock_window(text: str) -> tuple[time, time]:
+    begin, _, end = text.partition("-")
+    try:
+        window = time.fromisoformat(begin.strip()), time.fromisoformat(end.strip())
+    except ValueError:
+        raise ValueError(f"use two local times, HH:MM-HH:MM, not {text!r}") from None
+    if window[0] == window[1]:
+        raise ValueError("HH:MM-HH:MM needs two different times")
+    return window
 
 
 class Settings(BaseSettings):
@@ -116,6 +127,12 @@ class Settings(BaseSettings):
         True,
         group="Model",
         help="Keep a connection open during a conversation, so each step answers sooner.",
+        provider="chatgpt",
+    )
+    chatgpt_fast_mode: bool = setting(
+        False,
+        group="Model",
+        help="Answer your questions sooner. Uses up your plan's allowance faster.",
         provider="chatgpt",
     )
     # Any OpenAI-compatible Chat Completions server, such as OCP on your Claude
@@ -174,8 +191,39 @@ class Settings(BaseSettings):
         group="General",
         help="Scroll, switch tabs, go back and move a window at once, without the model.",
     )
-    # A question within this many minutes of the last answer follows up on it.
-    # 0 makes every question start fresh.
+    smart_context: bool = setting(
+        True,
+        group="Model",
+        help="A smaller prompt for clear calendar and workspace questions.",
+    )
+    context_token_budget: int = setting(
+        0,
+        group="Model",
+        ge=0,
+        help="Compact context between questions above this token count. Zero turns it off.",
+    )
+    local_text_model: str = setting(
+        "",
+        group="Model",
+        help="Local model for short text edits. Leave blank to use the main model.",
+    )
+    local_text_port: int = setting(
+        11434,
+        ge=1,
+        le=65535,
+        group="Model",
+        help="Local Chat Completions port on 127.0.0.1 for text edits.",
+    )
+    # Work that isn't on the Mac by then goes on by itself (agent/background.py). Nearly
+    # every answer is there sooner, and every task on the Mac has begun.
+    background_after_seconds: int = setting(
+        10,
+        group="General",
+        help="Work that takes longer goes on in the background, and you hear when it is done. "
+        "0: only work known to be long, such as making a tool.",
+        ge=0,
+        le=600,
+    )
     conversation_minutes: int = setting(
         5,
         group="General",
@@ -196,6 +244,35 @@ class Settings(BaseSettings):
     )
     servers_file: Path = setting(
         REPO_ROOT / "config" / "servers.toml", group="Advanced", help="The tool server registry."
+    )
+    code_mode: bool = setting(
+        True,
+        group="Advanced",
+        help="Reach the tools of MCP servers you add from sandboxed code, so many of them "
+        "don't slow Groot down.",
+    )
+    # Small tools Groot writes for itself (servers/toolbox/, agent/made.py).
+    make_tools: bool = setting(
+        True,
+        group="Made by Groot",
+        help="Let Groot write small tools for what it can't do yet, and use them again.",
+    )
+    # A tool is written once and used for months: worth a stronger model than the one
+    # that answers in a second (llm/registry.py, `build_writer`).
+    tool_writer: str = setting(
+        "same",
+        group="Made by Groot",
+        help="Who writes them. Claude Code and Codex use their own sign-in on this machine.",
+    )
+    tool_writer_model: str = setting(
+        "",
+        group="Made by Groot",
+        help="The model that writes them. Empty: the strongest one Groot knows there.",
+    )
+    tool_writer_effort: Effort = setting(
+        "high",
+        group="Made by Groot",
+        help="How hard it thinks while writing. Only making a tool gets slower.",
     )
     # The journal (storage/journal.py): each question and its answer in two short,
     # redacted lines, so a new conversation knows what came before it.
@@ -260,9 +337,23 @@ class Settings(BaseSettings):
     reminders_aloud: bool = setting(
         True, group="Notifications", help="With the macos channel, read due reminders aloud."
     )
+    # Deadlines coming up, meetings that clash and things that failed (core/jobs/heads_up.py).
+    heads_ups_per_day: int = setting(
+        3,
+        group="Notifications",
+        help="Heads-ups a day about deadlines, clashes and problems, each said once. 0: none.",
+        ge=0,
+        le=20,
+    )
+    quiet_hours: str = setting(
+        "22:00-08:00",
+        group="Notifications",
+        help="No heads-ups between these local times, HH:MM-HH:MM. Empty: any time. "
+        "Reminders you set still arrive.",
+    )
 
-    # Voice: the runtime (`groot voice`) every client uses: the Mac helper and
-    # the Raspberry Pi. Each engine is chosen here; any engine that runs on a
+    # Voice: the runtime (`groot voice`) every client uses: the Mac helper,
+    # a Raspberry Pi and an Ubuntu machine. Each engine is chosen here; any engine that runs on a
     # machine can be used there (docs/voice.md).
     voice_locale: str = setting(
         "en-IN",
@@ -309,7 +400,8 @@ class Settings(BaseSettings):
         scope="client",
     )
     voice_sleep_phrases: str = setting(
-        "that's all, thanks groot, thank you groot, go to sleep",
+        "that's all, thanks groot, thank you groot, go to sleep, stop listening, "
+        "stop listening now, stop listening to me, stop listening to me now",
         group="Voice",
         section="Conversation",
         help="What puts Groot back to sleep, comma separated.",
@@ -354,7 +446,7 @@ class Settings(BaseSettings):
         False,
         group="Voice",
         section="Conversation",
-        help="Listen for wake phrases as soon as the voice runtime starts (the Pi).",
+        help="Listen for wake phrases as soon as the voice runtime starts (a Pi, say).",
         scope="client",
     )
     voice_chimes: Literal["system", "tones", "off"] = setting(
@@ -524,9 +616,20 @@ class Settings(BaseSettings):
             time.fromisoformat(value)
         return value
 
+    @field_validator("quiet_hours")
+    @classmethod
+    def _daily_window(cls, value: str) -> str:
+        if value.strip():
+            _clock_window(value)
+        return value.strip()
+
     @cached_property
     def tz(self) -> ZoneInfo:
         return ZoneInfo(self.timezone)
+
+    @property
+    def quiet_window(self) -> tuple[time, time] | None:
+        return _clock_window(self.quiet_hours) if self.quiet_hours else None
 
     @property
     def google_calendar_ids(self) -> list[str]:
@@ -572,6 +675,11 @@ class Settings(BaseSettings):
         return self.data_dir / "servers.toml"
 
     @property
+    def sandbox_path(self) -> Path:
+        """What starts the interpreter code mode runs in (tools/sandbox.py)."""
+        return self.data_dir / "sandbox"
+
+    @property
     def rulebook_path(self) -> Path:
         return self.data_dir / "rulebook.toml"
 
@@ -590,6 +698,11 @@ class Settings(BaseSettings):
     @property
     def workspace_path(self) -> Path:
         return self.data_dir / "workspace.db"
+
+    @property
+    def toolbox_path(self) -> Path:
+        """The tools Groot made for itself (owner-only)."""
+        return self.data_dir / "toolbox.db"
 
     @property
     def mail_labels_path(self) -> Path:

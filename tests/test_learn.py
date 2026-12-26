@@ -72,8 +72,9 @@ async def test_a_fact_said_in_passing_is_remembered(settings: Settings) -> None:
     assert not result.quiet
     assert again.quiet  # nothing is read twice
     assert [(w.tool, w.ref) for w in it.writes.since(HOUR_AGO)] == [
-        ("memory__remember", fact_id("Doesn't take meetings before 11"))
+        ("memory__learn", fact_id("Doesn't take meetings before 11"))
     ]
+    assert f"before 11 (learned {date.today()})" in settings.profile_path.read_text()
 
 
 async def test_only_the_users_own_words_are_learned_from(settings: Settings) -> None:

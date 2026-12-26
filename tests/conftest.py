@@ -1,16 +1,19 @@
 import json
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+import httpx2
 import pytest
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from groot.config import REPO_ROOT, Effort, Settings
 from groot.domain.calendar import HoldCalendar
+from groot.errors import LLMError
 from groot.integrations.google.mcp import GoogleMCP
 from groot.integrations.google.oauth import GoogleTokenStore, OAuthClient
 from groot.llm.base import (
@@ -29,6 +32,9 @@ from groot.llm.base import (
 from groot.servers.computer.helper import HelperReply, Screenshot
 from groot.servers.rules.server import build_server
 from groot.servers.rules.sources import FixtureCalendarSource, FixtureMailSource
+from groot.servers.toolbox.gate import Gate
+from groot.servers.toolbox.server import build_server as build_toolbox_server
+from groot.servers.toolbox.store import ToolboxStore
 from groot.tools.registry import ServerSpec, load_servers
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -61,6 +67,32 @@ def rules_server(holds: HoldCalendar | None = None) -> MCPServer:
         mail=FixtureMailSource(MAIL_FIXTURE, IST),
         rulebook_path=RULEBOOK_EXAMPLE,
         holds=holds,
+    )
+
+
+PUBLIC_ADDRESS = "93.184.215.14"
+
+
+def web(
+    answer: Callable[[httpx2.Request], httpx2.Response], *addresses: str, home: Path, data: Path
+) -> Gate:
+    """The gate over a stand-in for the web, where every name leads to `addresses`."""
+
+    async def resolve(host: str) -> Sequence[str]:
+        return addresses or (PUBLIC_ADDRESS,)
+
+    return Gate(data_dir=data, home=home, transport=httpx2.MockTransport(answer), resolve=resolve)
+
+
+def toolbox_server(
+    settings: Settings, store: ToolboxStore | None = None, gate: Gate | None = None
+) -> MCPServer:
+    """The toolbox server, in-process, in memory unless given a store."""
+    return build_toolbox_server(
+        store or ToolboxStore(None),
+        gate or Gate(data_dir=settings.data_dir),
+        tz=IST,
+        retention=timedelta(days=30),
     )
 
 
@@ -111,6 +143,17 @@ def openai_message(text: str) -> dict[str, Any]:
         "status": "completed",
         "content": [{"type": "output_text", "text": text, "annotations": []}],
     }
+
+
+def sse(*events: dict[str, Any]) -> httpx2.Response:
+    """A Responses API stream of these events."""
+    body = "".join(
+        f"event: {event['type']}\ndata: {json.dumps(event | {'sequence_number': n})}\n\n"
+        for n, event in enumerate(events)
+    )
+    return httpx2.Response(
+        200, content=body.encode(), headers={"content-type": "text/event-stream"}
+    )
 
 
 def text_turn(text: str) -> ModelTurn:
@@ -166,11 +209,12 @@ class ScriptedProvider(BaseLLMProvider):
         self,
         settings: Settings,
         turns: list[ModelTurn],
-        structured: list[dict[str, Any]] | None = None,
+        structured: Sequence[dict[str, Any] | LLMError] = (),
     ) -> None:
         super().__init__(settings)
         self.turns = turns
-        self.structured = structured or []
+        # Answers to structured requests; an error in the list is raised.
+        self.structured = list(structured)
         # Whether turns stream their text to the loop, as the ChatGPT adapter does.
         self.streams = False
         self.prompts: list[str] = []
@@ -200,25 +244,39 @@ class ScriptedProvider(BaseLLMProvider):
     ) -> StructuredResult:
         self.systems.append(system)
         self.prompts.append(prompt)
-        return StructuredResult(data=self.structured.pop(0), usage=Usage(50, 10))
+        answer = self.structured.pop(0)
+        if isinstance(answer, LLMError):
+            raise answer
+        return StructuredResult(data=answer, usage=Usage(50, 10))
 
 
 class FakeHelper:
     """The Mac helper: records each step and answers `note` with a screenshot of
-    `app` in front, or refuses with `refusal`."""
+    `app` in front, or refuses with `refusal`. A step whose action is in `said`
+    puts up a card, which the user answers in those words."""
 
     def __init__(
-        self, refusal: str | None = None, *, app: str = "Google Chrome", note: str = "Done."
+        self,
+        refusal: str | None = None,
+        *,
+        app: str = "Google Chrome",
+        note: str = "Done.",
+        said: dict[str, str] | None = None,
     ) -> None:
         self.commands: list[dict[str, Any]] = []
         self._refusal = refusal
         self._note = note
-        self.screen = Screenshot(image_base64="AAAA", width=1568, height=980, app=app)
+        self._said = said or {}
+        self.screen: Screenshot | None = Screenshot(
+            image_base64="AAAA", width=1568, height=980, app=app
+        )
 
     async def send(self, command: dict[str, Any]) -> HelperReply:
         self.commands.append(command)
         if self._refusal:
             raise ToolError(self._refusal)
+        if words := self._said.get(command["action"]):
+            return HelperReply(note="Not done.", said=words)
         if command["action"] == "confirm":
             return HelperReply(note="The user said yes.")
         if command.get("observe") is False:

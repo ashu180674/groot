@@ -78,6 +78,22 @@ CREATE INDEX recent_runs ON runs(started DESC);
 PRAGMA user_version=1;
 COMMIT;
 """
+# Append-only: each sets the version it brings the database to.
+MIGRATIONS = (
+    SCHEMA,
+    # What a run was given, to start it again; which run it takes up; the server
+    # process working on it; and whether the user has been told how it ended.
+    """
+BEGIN;
+ALTER TABLE runs ADD COLUMN inputs TEXT;
+ALTER TABLE runs ADD COLUMN resumes TEXT;
+ALTER TABLE runs ADD COLUMN owner INTEGER;
+ALTER TABLE runs ADD COLUMN told INTEGER NOT NULL DEFAULT 0;
+UPDATE runs SET told=1 WHERE state!='running';
+PRAGMA user_version=2;
+COMMIT;
+""",
+)
 
 META = """entry.id, entry.kind, entry.title, entry.container, entry.summary,
           entry.type, entry.status, entry.tags, entry.due, entry.links, entry.parent,
@@ -106,8 +122,9 @@ class Notebook:
                 path.touch(mode=0o600)
         self.db = sqlite3.connect(path or ":memory:")
         self.db.row_factory = sqlite3.Row
-        if not self.db.execute("PRAGMA user_version").fetchone()[0]:
-            self.db.executescript(SCHEMA)
+        (version,) = self.db.execute("PRAGMA user_version").fetchone()
+        for script in MIGRATIONS[version:]:
+            self.db.executescript(script)
         self.db.execute("PRAGMA foreign_keys=ON")
 
     def now(self) -> str:

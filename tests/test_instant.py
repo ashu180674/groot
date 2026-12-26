@@ -159,7 +159,9 @@ async def test_scroll_down_runs_at_once_without_the_model(settings: Settings) ->
         result = await g.ask("Scroll down.")
 
     # Assert
-    assert g.helper.commands == [{"action": "scroll", "direction": "down", "amount": 8}]
+    assert g.helper.commands == [
+        {"action": "scroll", "direction": "down", "amount": 8, "until": "change"}
+    ]
     assert result.answer == "Scrolled down."
     assert not result.speak
     assert g.provider.systems == []
@@ -190,7 +192,7 @@ async def test_go_back_in_a_browser_presses_command_bracket(settings: Settings) 
     # Assert
     assert g.helper.commands == [
         {"action": "screenshot"},
-        {"action": "key", "key": "[", "modifiers": ["command"]},
+        {"action": "key", "key": "[", "modifiers": ["command"], "until": "change"},
     ]
 
 
@@ -246,6 +248,22 @@ async def test_a_refused_step_is_said_aloud(settings: Settings) -> None:
 
 
 @pytest.mark.anyio
+async def test_a_card_answered_with_a_change_goes_to_the_model(settings: Settings) -> None:
+    # Arrange
+    helper = FakeHelper(said={"key": "change Friday to Monday first"})
+
+    async with groot(settings, helper) as g:
+        # Act
+        result = await g.ask("press enter", in_session=True)
+
+    # Assert
+    assert result.answer == "From the model."
+    (asked,) = g.provider.user_texts
+    assert "press enter" in asked
+    assert "change Friday to Monday first" in asked
+
+
+@pytest.mark.anyio
 async def test_a_scroll_that_moved_nothing_is_said_aloud(settings: Settings) -> None:
     # Arrange
     helper = FakeHelper(note=f"Scrolled. {UNCHANGED}")
@@ -267,7 +285,7 @@ async def test_moving_a_window_needs_no_model(settings: Settings) -> None:
         result = await g.ask("move this to the other monitor")
 
     # Assert
-    assert g.helper.commands == [{"action": "move_window", "display": "next"}]
+    assert g.helper.commands == [{"action": "move_window", "display": "next", "until": "change"}]
     assert result.answer == "Moved it to the other display."
     assert not result.speak
 
@@ -326,13 +344,15 @@ async def test_an_unknown_app_falls_back_to_the_model(settings: Settings) -> Non
 
 
 @pytest.mark.anyio
-async def test_a_held_question_does_not_open_apps_by_itself(settings: Settings) -> None:
+@pytest.mark.usefixtures("apps")
+async def test_a_held_question_opens_an_installed_app_without_the_model(settings: Settings) -> None:
     async with groot(settings) as g:
         # Act
         result = await g.ask("open chrome")
 
     # Assert
-    assert result.answer == "From the model."
+    assert result.answer == "Opened Google Chrome."
+    assert not g.provider.systems
 
 
 @pytest.mark.anyio
@@ -534,7 +554,7 @@ async def test_a_click_by_name_runs_at_once_without_the_model(settings: Settings
 
     # Assert
     assert g.helper.commands == [
-        {"action": "click", "element": "Reply", "button": "left", "clicks": 1}
+        {"action": "click", "element": "Reply", "button": "left", "clicks": 1, "until": "change"}
     ]
     assert result.answer == "Clicked “Reply”."
     assert not result.speak
@@ -601,13 +621,14 @@ async def test_return_is_not_pressed_when_the_text_did_not_land(settings: Settin
 
 
 @pytest.mark.anyio
+@pytest.mark.usefixtures("apps")
 async def test_an_opened_app_that_shows_no_window_is_said_so(settings: Settings) -> None:
     # Arrange
-    helper = FakeHelper(note=f"Opened Zed. {NO_WINDOW}: what is on the screen is not Zed.")
+    helper = FakeHelper(note=f"Opened Slack. {NO_WINDOW}: what is on the screen is not Slack.")
 
     async with groot(settings, helper) as g:
         # Act
-        result = await g.ask("open zed", in_session=True)
+        result = await g.ask("open slack", in_session=True)
 
     # Assert
     assert result.speak

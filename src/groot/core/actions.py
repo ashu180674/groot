@@ -5,10 +5,10 @@ what you saw is what runs.
 """
 
 import time
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from groot.domain.permissions import PermissionLevel
 from groot.errors import GrootError, ToolError
 from groot.storage.actions import ActionStatus, ActionStore, PendingAction
 from groot.storage.trace import NO_TRACE, Trace
@@ -26,14 +26,27 @@ class ActionResult:
     output: str
 
 
+# What follows a confirmed action that worked: given the action, what its tool said
+# and the time, it says what the user is shown instead.
+type Follow = Callable[[PendingAction, str, datetime], Awaitable[str]]
+
+
 class ActionExecutor:
     def __init__(
-        self, hub: ToolHub, store: ActionStore, *, ttl: timedelta, trace: Trace = NO_TRACE
+        self,
+        hub: ToolHub,
+        store: ActionStore,
+        *,
+        ttl: timedelta,
+        trace: Trace = NO_TRACE,
+        then: Mapping[str, Follow] | None = None,
     ) -> None:
+        """`then`: by tool, what to do once it ran, such as a new tool's first run."""
         self._hub = hub
         self._store = store
         self._ttl = ttl
         self._trace = trace
+        self._then = then or {}
 
     def pending(self, now: datetime) -> list[PendingAction]:
         live = []
@@ -46,18 +59,14 @@ class ActionExecutor:
 
     async def confirm(self, action_id: str, now: datetime) -> ActionResult:
         action = self._pending_action(action_id, now)
-        tool = self._hub.get(action.tool)
+        # Only the agent loop stores actions, so an internal tool here is one it
+        # proposed itself (saving a made tool), never one the model named.
+        tool = self._hub.lookup(action.tool)
         if tool is None:
             return self._close(action, ActionStatus.FAILED, now, "tool is no longer registered")
         if tool.permission is not action.permission:
             return self._close(
                 action, ActionStatus.FAILED, now, "the tool's permission level changed"
-            )
-        if action.tainted and (
-            tool.permission is PermissionLevel.PHYSICAL or tool.server.clean_run_only
-        ):
-            return self._close(
-                action, ActionStatus.REJECTED, now, "not allowed after untrusted content"
             )
         if not self._store.decide(action.id, ActionStatus.EXECUTING, now):
             raise ActionError(f"action {action.id} was decided by another request")
@@ -69,6 +78,9 @@ class ActionExecutor:
         else:
             status = ActionStatus.FAILED if result.is_error else ActionStatus.EXECUTED
             output = result.content
+            follow = self._then.get(action.tool)
+            if follow is not None and status is ActionStatus.EXECUTED:
+                output = await follow(action, output, now)
         return self._close(
             action,
             status,

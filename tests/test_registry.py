@@ -25,6 +25,7 @@ def test_shipped_registry_loads() -> None:
     # Assert
     assert set(specs) == {
         "rules",
+        "toolbox",
         "google_calendar",
         "gmail",
         "memory",
@@ -56,21 +57,21 @@ def test_shipped_registry_loads() -> None:
     assert rules.permission_for("update_event") is PermissionLevel.REVERSIBLE_WRITE
     assert rules.permission_for("delete_event") is PermissionLevel.IRREVERSIBLE_WRITE
     assert rules.permission_for("send_email") is PermissionLevel.IRREVERSIBLE_WRITE
-    assert set(rules.internal_tools) == {"mail_scan", "mail_lookup"}
-    # Memory saves itself, but never after reading text other people wrote.
+    assert set(rules.internal_tools) == {"mail_scan", "mail_lookup", "calendar_watch"}
+    # Memory saves itself, but after other people's text only what the user asked for.
     assert memory.permission_for("remember") is PermissionLevel.PRIVATE_WRITE
     assert memory.permission_for("forget") is PermissionLevel.PRIVATE_WRITE
-    assert memory.clean_run_only
+    assert memory.asked_only
     # Reminders are Groot's own list: no confirmation; delivery is Groot's own job.
     assert reminders.permission_for("create_reminder") is PermissionLevel.PRIVATE_WRITE
     assert reminders.permission_for("cancel_reminder") is PermissionLevel.PRIVATE_WRITE
     assert set(reminders.internal_tools) == {"due_reminders", "mark_delivered"}
-    assert not reminders.clean_run_only
+    assert not reminders.asked_only
     # To-dos come only from the user's own words.
     todos = specs["todos"]
-    assert todos.clean_run_only
+    assert todos.asked_only
     assert todos.permission_for("add_todo") is PermissionLevel.PRIVATE_WRITE
-    assert set(todos.internal_tools) == {"due_todos", "mark_nudged"}
+    assert set(todos.internal_tools) == {"due_todos", "mark_nudged", "dated_todos"}
     workspace = specs["workspace"]
     assert workspace.untrusted_content
     assert workspace.permission_for("edit") is PermissionLevel.PRIVATE_WRITE

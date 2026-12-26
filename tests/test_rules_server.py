@@ -25,7 +25,7 @@ async def call(tool: str, **arguments: str) -> tuple[bool, str]:
     return result.is_error, text
 
 
-async def test_lists_both_tools() -> None:
+async def test_lists_the_calendar_tools() -> None:
     # Arrange
     server = build_server(tz=IST, calendar=FixtureCalendarSource(FIXTURE, IST))
 
@@ -34,7 +34,8 @@ async def test_lists_both_tools() -> None:
         names = sorted(t.name for t in (await client.list_tools()).tools)
 
     # Assert
-    assert names == ["find_events", "schedule"]
+    # calendar_watch is for the heads-up job: the registry keeps it from the model.
+    assert names == ["calendar_watch", "find_events", "schedule"]
 
 
 async def test_schedule_tomorrow_applies_rulebook() -> None:

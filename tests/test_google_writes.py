@@ -48,6 +48,16 @@ def google_event(event_id: str, title: str, start: str, end: str) -> dict[str, A
     }
 
 
+def standup(calendar: str = MINE) -> dict[str, Any]:
+    """Names the event the stand-in holds, as a proposal shows it."""
+    return {
+        "event_id": "ev-1",
+        "calendar": calendar,
+        "current_title": "Standup",
+        "current_start": local(1, 9),
+    }
+
+
 def given(arguments: dict[str, Any]) -> dict[str, Any]:
     """The arguments a stand-in tool was called with, leaving out the ones not sent."""
     return {k: v for k, v in arguments.items() if v is not None and k != "calls"}
@@ -68,6 +78,11 @@ def calendar_server(calls: list[tuple[str, dict[str, Any]]]) -> MCPServer:
     ) -> dict[str, Any]:
         """Events on one calendar."""
         return {"events": [google_event(f"on-{calendarId}", "Standup", startTime, endTime)]}
+
+    @server.tool()
+    def get_event(calendarId: str, eventId: str) -> dict[str, Any]:
+        """The one event that can be changed: a standup tomorrow at nine."""
+        return google_event(eventId, "Standup", local(1, 9), local(1, 10))
 
     @server.tool()
     def create_event(
@@ -265,7 +280,7 @@ async def test_attendee_must_be_an_email_address(google: Google) -> None:
 async def test_moving_an_event_sends_the_new_times(google: Google) -> None:
     # Act
     is_error, _ = await google.call(
-        "update_event", event_id="ev-1", calendar=WORK, start=local(3, 14), end=local(3, 15)
+        "update_event", **standup(WORK), start=local(3, 14), end=local(3, 15)
     )
 
     # Assert
@@ -287,7 +302,7 @@ async def test_moving_an_event_sends_the_new_times(google: Google) -> None:
 
 async def test_update_needs_something_to_change(google: Google) -> None:
     # Act
-    is_error, text = await google.call("update_event", event_id="ev-1", calendar=MINE)
+    is_error, text = await google.call("update_event", **standup())
 
     # Assert
     assert is_error
@@ -298,7 +313,7 @@ async def test_update_needs_something_to_change(google: Google) -> None:
 @pytest.mark.parametrize("tool", ["update_event", "delete_event"])
 async def test_only_your_calendars_can_be_changed(google: Google, tool: str) -> None:
     # Arrange
-    arguments: dict[str, Any] = {"event_id": "ev-1", "calendar": "someone@else.com"}
+    arguments = standup("someone@else.com")
     if tool == "update_event":
         arguments["title"] = "Mine now"
 
@@ -313,7 +328,7 @@ async def test_only_your_calendars_can_be_changed(google: Google, tool: str) -> 
 
 async def test_deleting_an_event_tells_its_guests(google: Google) -> None:
     # Act
-    is_error, text = await google.call("delete_event", event_id="ev-1", calendar=MINE)
+    is_error, text = await google.call("delete_event", **standup())
 
     # Assert
     assert not is_error
@@ -321,6 +336,29 @@ async def test_deleting_an_event_tells_its_guests(google: Google) -> None:
         ("delete_event", {"calendarId": MINE, "eventId": "ev-1", "notificationLevel": "ALL"})
     ]
     assert json.loads(text) == {"deleted": "ev-1"}
+
+
+@pytest.mark.parametrize(
+    "shown",
+    [{"current_title": "Board meeting"}, {"current_start": local(2, 9)}],
+    ids=["another title", "another time"],
+)
+@pytest.mark.parametrize("tool", ["update_event", "delete_event"])
+async def test_only_the_event_you_were_shown_is_changed(
+    google: Google, tool: str, shown: dict[str, str]
+) -> None:
+    # Arrange
+    arguments = standup() | shown
+    if tool == "update_event":
+        arguments["title"] = "Moved"
+
+    # Act
+    is_error, text = await google.call(tool, **arguments)
+
+    # Assert
+    assert is_error
+    assert "Standup" in text  # what that event is now
+    assert google.calls == []
 
 
 # Sending email

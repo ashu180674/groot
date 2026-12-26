@@ -133,9 +133,14 @@ struct Reply: Decodable {
     /// False when a task on this Mac plainly worked: shown, not read aloud.
     let speak: Bool
     let background: BackgroundTask?
+    let outcome: String?
+
+    /// The work goes on without the user: how it ended comes later, through
+    /// the voice runtime (`finished`).
+    var goesOn: Bool { outcome == "background" }
 
     enum CodingKeys: String, CodingKey {
-        case answer, proposals, speak, background
+        case answer, proposals, speak, background, outcome
         case clientActions = "client_actions"
     }
 
@@ -146,6 +151,7 @@ struct Reply: Decodable {
         clientActions = try values.decode([ClientAction].self, forKey: .clientActions)
         speak = try values.decodeIfPresent(Bool.self, forKey: .speak) ?? true
         background = try values.decodeIfPresent(BackgroundTask.self, forKey: .background)
+        outcome = try values.decodeIfPresent(String.self, forKey: .outcome)
     }
 
     var fill: String? { clientActions.first { $0.kind == "fill" }?.text }
@@ -161,24 +167,42 @@ struct BackgroundLine: Decodable {
     let error: String?
 }
 
+/// What `groot confirm --json` prints: how it went and what the tool said.
+struct ActionOutcome: Decodable {
+    let status: String
+    let output: String
+}
+
 struct Proposal: Decodable {
     let id: String
     let tool: String
     let permission: String
     let arguments: [String: JSONValue]
+    /// Proposed after reading other people's text, which may have asked for it.
+    let tainted: Bool?
+
+    /// Whether it saves a tool Groot wrote for itself, which has a card of its own.
+    var isMadeTool: Bool { tool.hasPrefix("toolbox__save_tool") }
 
     /// The tool in words: `create_hold` is "Create hold".
-    var title: String { Self.words(tool) }
+    var title: String {
+        guard isMadeTool, let name = arguments["name"]?.text else { return Self.words(tool) }
+        return "\(arguments["tool_id"] == nil ? "New tool" : "Changed tool"): \(MadeTool.words(name))"
+    }
 
     /// What running it means, by its permission level.
     var consequence: String {
         if tool == "workspace__start_run" {
-            return "Shares the brief and listed files with the agent provider. Usage may cost money."
+            return "Shares the brief and listed entries and files with the agent provider. Usage may cost money."
+        }
+        if isMadeTool {
+            return "Groot wrote this tool. Run saves it, runs it now and keeps it for next time."
         }
         if tool == "workspace__cancel_run" {
             return "Stops the run. Any usage so far still counts."
         }
         return switch permission {
+        case "private_write": "Changes only what Groot keeps for you. You can undo it."
         case "reversible_write": "Changes something outside Groot. You can undo it."
         case "irreversible_write": "Changes something outside Groot. It can't be undone."
         case "physical": "Acts on something in the physical world."
@@ -197,14 +221,57 @@ struct Proposal: Decodable {
     /// Every argument, in a fixed order, shown in full: what it is first, then
     /// when (start before end), then the rest alphabetically.
     var rows: [Row] {
-        arguments.keys.sorted { Self.rank($0) == Self.rank($1) ? $0 < $1 : Self.rank($0) < Self.rank($1) }
+        if isMadeTool { return madeToolRows }
+        return arguments.keys.sorted { Self.rank($0) == Self.rank($1) ? $0 < $1 : Self.rank($0) < Self.rank($1) }
             .map { key in
                 let value = arguments[key]!.text
                 return Row(name: Self.words(key), value: value, readable: ISODate.parse(value).map(ISODate.words))
             }
     }
 
-    private static let leading = ["title", "summary", "subject", "to", "text", "start", "end", "due"]
+    /// What a tool Groot wrote may reach, said also when that is nothing. Its script
+    /// is shown below these.
+    private var madeToolRows: [Row] {
+        func row(_ name: String, _ key: String, none: String = "none") -> Row {
+            let value = arguments[key]?.text ?? ""
+            return Row(name: name, value: value.isEmpty ? none : value, readable: nil)
+        }
+        let uses = arguments["uses"]?.items ?? []
+        return [
+            row("What it does", "purpose"),
+            row("May read websites", "sites"),
+            row("May read folders", "folders"),
+            Row(name: "Uses", value: uses.isEmpty ? "nothing else of Groot's" : uses.map(MadeTool.words).joined(separator: ", "), readable: nil),
+            Row(name: "Takes", value: takes.isEmpty ? "nothing" : takes, readable: nil),
+            row("First run", "first_run", none: "as it is"),
+        ] + (arguments["changes"]?.text == "true" ? [Row(name: "Also", value: "Can change things with the tools it uses", readable: nil)] : [])
+    }
+
+    /// What it is called with: "to (text), days (whole number, 7 if left out)".
+    private var takes: String {
+        guard case .list(let parameters)? = arguments["parameters"] else { return "" }
+        return parameters.compactMap { parameter in
+            guard case .fields(let about) = parameter, let name = about["name"]?.text else { return nil }
+            var kind = Self.kinds[about["type"]?.text ?? ""] ?? "text"
+            if let preset = about["default"], case .text(let value) = preset { kind += ", \(value) if left out" }
+            return "\(name) (\(kind))"
+        }
+        .joined(separator: ", ")
+    }
+
+    private static let kinds = ["str": "text", "int": "whole number", "float": "number", "bool": "yes or no"]
+
+    var script: String? { isMadeTool ? arguments["script"]?.text : nil }
+
+    /// Said when the new tool could take something of yours to a website.
+    var warning: String? {
+        guard isMadeTool else { return nil }
+        return MadeTool.warning(
+            sites: arguments["sites"]?.items ?? [], folders: arguments["folders"]?.items ?? [],
+            uses: arguments["uses"]?.items ?? [])
+    }
+
+    private static let leading = ["current_title", "current_start", "title", "summary", "subject", "to", "text", "start", "end", "due"]
 
     private static func rank(_ key: String) -> Int { leading.firstIndex(of: key) ?? leading.count }
 
@@ -220,6 +287,8 @@ struct HistoryEntry: Decodable, Identifiable {
     let what: String
     let detail: String
     let confirmed: Bool
+    /// Confirmed, but it did not work. Missing from a service that is not up to date.
+    let failed: Bool?
 
     var id: String { at + what + detail }
 
@@ -234,14 +303,22 @@ struct HistoryEntry: Decodable, Identifiable {
     }
 }
 
-/// The date-times the service sends (ISO 8601, with or without fractions of a second).
+/// The date-times the service sends (ISO 8601, with or without fractions of a second),
+/// and those in a proposal, which are local and carry no offset.
 enum ISODate {
     static func parse(_ text: String) -> Date? {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         if let date = formatter.date(from: text) { return date }
         formatter.formatOptions = [.withInternetDateTime]
-        return formatter.date(from: text)
+        if let date = formatter.date(from: text) { return date }
+        let local = DateFormatter()
+        local.locale = Locale(identifier: "en_US_POSIX")
+        for format in ["yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm"] {
+            local.dateFormat = format
+            if let date = local.date(from: text) { return date }
+        }
+        return nil
     }
 
     /// "Tue 22 Dec 2026, 14:00", in this Mac's time zone.
@@ -264,22 +341,40 @@ enum ISODate {
 
 /// Arguments are shown, never interpreted, so any JSON value becomes text.
 enum JSONValue: Decodable {
+    case nothing
     case text(String)
+    case list([JSONValue])
+    case fields([String: JSONValue])
 
+    /// All of it, on one line.
     var text: String {
-        switch self { case .text(let value): value }
+        switch self {
+        case .nothing: "none"
+        case .text(let value): value
+        case .list(let items): items.map(\.text).joined(separator: ", ")
+        case .fields(let fields): fields.keys.sorted().map { "\($0): \(fields[$0]!.text)" }.joined(separator: ", ")
+        }
+    }
+
+    var items: [String] {
+        if case .list(let items) = self { return items.map(\.text) }
+        return []
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
-        if let value = try? container.decode(String.self) {
+        if container.decodeNil() {
+            self = .nothing
+        } else if let value = try? container.decode(String.self) {
             self = .text(value)
         } else if let value = try? container.decode(Double.self) {
             self = .text(value == value.rounded() ? String(Int(value)) : String(value))
         } else if let value = try? container.decode(Bool.self) {
             self = .text(String(value))
         } else if let value = try? container.decode([JSONValue].self) {
-            self = .text(value.map(\.text).joined(separator: ", "))
+            self = .list(value)
+        } else if let value = try? container.decode([String: JSONValue].self) {
+            self = .fields(value)
         } else {
             self = .text("(not shown)")
         }

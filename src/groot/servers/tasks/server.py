@@ -22,6 +22,7 @@ from pydantic import Field
 
 from groot.domain.redact import redact_text
 from groot.domain.text import strip_links, truncate
+from groot.servers.local import LocalServer
 from groot.servers.tasks.store import NoteKind, Status, Task, TaskStore
 
 TITLE_LIMIT = 100
@@ -40,8 +41,15 @@ NoteId = Annotated[str, Field(pattern=r"^n[0-9a-f]{6}$")]
 
 
 def build_server(store: TaskStore, *, tz: ZoneInfo, retention: timedelta) -> MCPServer:
-    server = MCPServer("tasks", instructions="What the user asked Groot to do, and how far it got.")
-    store.close_open(datetime.now(tz))
+    server = LocalServer(
+        "tasks", instructions="What the user asked Groot to do, and how far it got."
+    )
+    # The user was to be told how these end: now they are told that they were cut off.
+    cut_off = [
+        task.title
+        for task in store.close_open(datetime.now(tz))
+        if task.status is Status.BACKGROUND
+    ]
 
     def shown(task: Task) -> dict[str, Any]:
         steps = task.texts(NoteKind.STEP)
@@ -145,11 +153,6 @@ def build_server(store: TaskStore, *, tz: ZoneInfo, retention: timedelta) -> MCP
         }
 
     @server.tool()
-    def interrupt_open_tasks() -> dict[str, Any]:
-        """Internal: the service has just started, so nothing is running."""
-        return {"interrupted": store.interrupt_open(datetime.now(tz))}
-
-    @server.tool()
     def update_task(
         task_id: TaskId, status: Status, background: bool | None = None
     ) -> dict[str, Any]:
@@ -168,6 +171,12 @@ def build_server(store: TaskStore, *, tz: ZoneInfo, retention: timedelta) -> MCP
         if not store.remove(task_id):
             raise ToolError(f"no task {task_id!r}")
         return {"dropped": task_id}
+
+    @server.tool()
+    def cut_off_tasks() -> dict[str, Any]:
+        """Internal: what went on in the background when Groot went away. Told once."""
+        titles, cut_off[:] = list(cut_off), []
+        return {"titles": titles}
 
     @server.tool()
     def add_correction(task_id: TaskId, text: str) -> dict[str, Any]:

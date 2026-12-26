@@ -21,7 +21,7 @@ from groot.llm.base import (
 from groot.llm.chatgpt import ChatGPTProvider
 from groot.llm.chatgpt_auth import ChatGPTTokens
 from groot.llm.registry import build_provider
-from tests.conftest import openai_message, openai_response
+from tests.conftest import openai_message, openai_response, sse
 
 pytestmark = pytest.mark.anyio
 
@@ -34,16 +34,6 @@ CALL = {
     "arguments": '{"start": "2026-12-20T00:00:00"}',
     "status": "completed",
 }
-
-
-def sse(*events: dict[str, Any]) -> httpx2.Response:
-    body = "".join(
-        f"event: {event['type']}\ndata: {json.dumps(event | {'sequence_number': n})}\n\n"
-        for n, event in enumerate(events)
-    )
-    return httpx2.Response(
-        200, content=body.encode(), headers={"content-type": "text/event-stream"}
-    )
 
 
 def finished(output: list[dict[str, Any]], *, status: str = "completed") -> httpx2.Response:
@@ -73,6 +63,7 @@ def provider(
     sent: list[httpx2.Request],
     *,
     auth: Path | None = None,
+    fast: bool = False,
 ) -> ChatGPTProvider:
     def handler(request: httpx2.Request) -> httpx2.Response:
         sent.append(request)
@@ -80,7 +71,11 @@ def provider(
 
     # Plain requests only: the open connection has its own tests.
     settings = Settings(
-        timezone="Asia/Kolkata", data_dir=tmp_path, chatgpt_keep_connection=False, _env_file=None
+        timezone="Asia/Kolkata",
+        data_dir=tmp_path,
+        chatgpt_keep_connection=False,
+        chatgpt_fast_mode=fast,
+        _env_file=None,
     )
     tokens = ChatGPTTokens(auth or signed_in(settings.chatgpt_auth_path))
     client = openai.AsyncOpenAI(
@@ -348,3 +343,27 @@ async def test_conversations_with_the_same_prompt_share_a_cache_key(tmp_path: Pa
     one, two = (body(request) for request in sent)
     assert one["prompt_cache_key"].startswith("groot-")
     assert one["prompt_cache_key"] == two["prompt_cache_key"]
+
+
+@pytest.mark.parametrize(
+    ("fast", "tools", "tier"),
+    [
+        (True, TOOLS, "priority"),
+        (False, TOOLS, None),
+        (True, [], None),  # a job that only writes text: nobody is waiting for it
+    ],
+)
+async def test_fast_mode_is_only_for_your_own_questions(
+    tmp_path: Path, fast: bool, tools: list[ToolSpec], tier: str | None
+) -> None:
+    # Arrange
+    sent: list[httpx2.Request] = []
+    chatgpt = provider(tmp_path, [finished([openai_message("Done.")])], sent, fast=fast)
+    session = chatgpt.open_session(system="be brief", tools=tools)
+    session.add_user_text("tomorrow?")
+
+    # Act
+    await session.complete()
+
+    # Assert
+    assert body(sent[0]).get("service_tier") == tier

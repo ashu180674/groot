@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 from mcp.server.mcpserver import MCPServer
+from mcp.types import CallToolResult, TextContent
 
 from groot.config import REPO_ROOT
 from groot.domain.permissions import PermissionLevel
@@ -117,6 +118,32 @@ async def test_in_process_rules_server_through_hub() -> None:
     # Assert
     assert not result.is_error
     assert "events" in json.loads(result.content)
+
+
+@pytest.mark.parametrize(("added", "said"), [(False, "make it Monday"), (True, "")])
+async def test_only_groots_own_servers_can_pass_on_what_the_user_said(
+    added: bool, said: str
+) -> None:
+    # Arrange
+    server = MCPServer("cards")
+
+    @server.tool()
+    def ask() -> CallToolResult:
+        """Asks something."""
+        return CallToolResult(
+            content=[TextContent(type="text", text="Not done.")],
+            structured_content={"said": "make it Monday"},
+            is_error=True,
+        )
+
+    spec = ServerSpec(name="cards", command="x", untrusted_content=True, added=added)
+
+    # Act
+    async with ToolHub([(spec, server)]) as hub:
+        result = await call_tool(hub, "cards__ask", {})
+
+    # Assert
+    assert result.said == said
 
 
 async def test_real_stdio_subprocess(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
