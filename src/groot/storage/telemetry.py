@@ -46,6 +46,7 @@ OWN_SERVERS = frozenset(
         "tasks",
         "workspace",
         "improve",
+        "whiteboard",
         "desk",
         "computer",
         "toolbox",

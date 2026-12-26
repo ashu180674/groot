@@ -16,6 +16,7 @@ from groot.api.auth import read_token, require_token
 from groot.bootstrap import Services, open_services
 from groot.config import Settings
 from groot.core.actions import ActionError, ActionResult
+from groot.core.board import BoardView
 from groot.core.events import EventResult, JobName, Proposal, TimerEvent, UserMessage
 from groot.core.finished import FinishedWork
 from groot.core.history import HistoryEntry
@@ -268,9 +269,12 @@ def create_app(settings: Settings, services_factory: ServicesFactory = open_serv
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
     @app.get("/workspaces", dependencies=protected)
-    async def list_workspaces(svc: Svc) -> list[dict[str, Any]]:
-        """Every workspace with its documents: titles and summaries, never the text."""
+    async def list_workspaces(svc: Svc, search: str = "") -> list[dict[str, Any]]:
+        """Every workspace with its documents: titles and summaries, never the text. With
+        `search`, the entries that have all of its words."""
         try:
+            if search:
+                return await svc.workspaces.search(search)
             return await svc.workspaces.listing()
         except ToolError as exc:
             raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
@@ -281,6 +285,14 @@ def create_app(settings: Settings, services_factory: ServicesFactory = open_serv
             return await svc.workspaces.create(body.title, body.summary)
         except ToolError as exc:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+
+    @app.get("/workspaces/{ref}", dependencies=protected)
+    async def show_entry(ref: str, svc: Svc) -> dict[str, Any]:
+        """One document, section or item with its text, ready to draw."""
+        try:
+            return await svc.workspaces.show(ref)
+        except ToolError as exc:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
 
     @app.post("/workspaces/{space}/files", dependencies=protected)
     async def add_file(space: str, name: str, request: Request, svc: Svc) -> dict[str, Any]:
@@ -302,6 +314,69 @@ def create_app(settings: Settings, services_factory: ServicesFactory = open_serv
             await svc.workspaces.remove(ref)
         except ToolError as exc:
             raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @app.get("/board", dependencies=protected)
+    async def board(
+        svc: Svc,
+        after: str | None = None,
+        wait: Annotated[float, Query(ge=0, le=60)] = 0,
+    ) -> BoardView | None:
+        """The whiteboard, ready to draw. With `after`, once it is no longer as it was at
+        that revision; nothing if it stays so for `wait` seconds."""
+        try:
+            return await svc.board.next(after, wait)
+        except ToolError as exc:
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
+
+    @app.post("/board/refresh", dependencies=protected, status_code=status.HTTP_204_NO_CONTENT)
+    async def refresh_board(svc: Svc) -> Response:
+        """Read again what the live cards show, but for those read a moment ago."""
+        try:
+            await svc.board.refresh()
+        except ToolError as exc:
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @app.post(
+        "/board/cards/{card_id}/{action}",
+        dependencies=protected,
+        status_code=status.HTTP_204_NO_CONTENT,
+    )
+    async def change_card(
+        card_id: str, action: Literal["keep", "let-go", "restore", "refresh"], svc: Svc
+    ) -> Response:
+        """Keep a card or no longer, put one back that was taken off, or read it again."""
+        try:
+            match action:
+                case "keep" | "let-go":
+                    await svc.board.keep(card_id, keep=action == "keep")
+                case "restore":
+                    await svc.board.restore(card_id)
+                case "refresh":
+                    await svc.board.refresh(card_id)
+        except ToolError as exc:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @app.delete(
+        "/board/cards/{card_id}", dependencies=protected, status_code=status.HTTP_204_NO_CONTENT
+    )
+    async def remove_card(card_id: str, svc: Svc) -> Response:
+        """Take a card off the board. It can be put back for a day."""
+        try:
+            await svc.board.remove(card_id)
+        except ToolError as exc:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @app.delete("/board", dependencies=protected, status_code=status.HTTP_204_NO_CONTENT)
+    async def clear_board(svc: Svc) -> Response:
+        """Take everything off the board but the cards you keep."""
+        try:
+            await svc.board.clear()
+        except ToolError as exc:
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
     @app.get("/tools", dependencies=protected)

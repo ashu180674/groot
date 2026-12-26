@@ -49,6 +49,7 @@ final class Controller {
     /// that found nothing to press or only put the cursor in a text field.
     private var changedScreen = true
     weak var voice: VoiceLink?
+    weak var board: Board?
     private let pointer = ControlPointer()
     /// The app the task works in, kept in front while steps run.
     private var targetApp: NSRunningApplication? {
@@ -115,6 +116,7 @@ final class Controller {
     /// to stay go, and apps get back the settings Groot changed for the task.
     func end() {
         state = .idle
+        board?.comeBack()
         releaseHeld()
         pointer.hide()
         targetApp = nil
@@ -220,6 +222,7 @@ final class Controller {
             return ["ok": true, "note": try await confirm(try Self.string(command, "text"))]
         }
         panel.stepAside()
+        board?.stepAside()
         if action == "zoom" {
             let screen = try await zoom(command)
             try checkActive()

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from groot.domain.board.data import shown
 from groot.storage.trace import read_requests
 
 # Past these a request or step counts as slow and is highlighted.
@@ -21,6 +22,8 @@ SLOW_TOOL_MS = 3_000
 # may take, making a tool in the background included.
 GAVE_UP_AFTER = timedelta(minutes=30)
 
+# The board's own tools (servers/whiteboard/).
+_BOARD = "whiteboard__"
 _FAILED_OUTCOMES = {"error", "refused", "truncated", "max_rounds"}
 _FAILED_STEPS = {"error", "failed", "rejected", "expired"}
 
@@ -223,3 +226,31 @@ def timeline(path: Path, tz: ZoneInfo, window: Window, now: datetime) -> list[di
     since = (now - timedelta(hours=window.hours)).timestamp()
     rows = read_requests(path, since=since, limit=window.limit, search=window.search)
     return [describe(row, tz, now) for row in rows]
+
+
+def outputs(path: Path, tz: ZoneInfo, window: Window, now: datetime) -> list[dict[str, Any]]:
+    """What each tool was given and returned, newest first, ready to draw: the board's
+    Outputs. As much of a result as the trace kept, with secrets taken out."""
+    found = []
+    for request in reversed(timeline(path, tz, window, now)):
+        for step in reversed(request["steps"]):
+            detail = step["detail"]
+            if step["kind"] != "tool" or "result" not in detail:
+                continue
+            if step["name"].startswith(_BOARD) and not step["failed"]:
+                # It returns only that it drew. What it drew is there to be seen.
+                continue
+            blocks = shown(str(detail["result"]), tz)
+            found.append(
+                {
+                    "id": f"{request['id']}-{step['id']}",
+                    "at": step["at"],
+                    "tool": tool_words(step["name"]),
+                    "failed": step["failed"],
+                    "duration_ms": step["duration_ms"],
+                    "question": request["text"],
+                    "arguments": detail.get("arguments") or {},
+                    "blocks": [block.model_dump(mode="json") for block in blocks],
+                }
+            )
+    return found

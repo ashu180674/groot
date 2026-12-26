@@ -45,6 +45,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let seedling = SeedlingModel()
     private let buddy: Buddy
     private let panel: Panel
+    private let board: Board
     private let control: Controller
     private var controlServer: ControlServer?
     /// Where a typed question came from: the app in front and the field it had
@@ -56,6 +57,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     override init() {
         buddy = Buddy(model: seedling)
         panel = Panel(model: PanelModel(seedling: seedling))
+        board = Board(seedling: seedling)
         control = Controller(panel: panel)
         super.init()
     }
@@ -75,6 +77,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             onPress: { [weak self] key in MainActor.assumeIsolated { self?.pressed(key) } },
             onRelease: { [weak self] key in MainActor.assumeIsolated { self?.released(key) } })
         control.voice = voice
+        control.board = board
         control.start()
         buddy.visibilityChanged = { [weak self] place in self?.control.buddyMoved(to: place) }
         voice.receive = { [weak self] event in self?.voiceEvent(event) }
@@ -117,6 +120,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             services.removeAll()
             await startServices(settings)
         }
+        board.start()
         if client { await voice.restart() }
         await refreshProposals()
     }
@@ -129,6 +133,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         control.end()
         control.inSession = false
         voice.stop()
+        board.stop()
         services.forEach { $0.stop() }
         controlServer?.stop()
     }
@@ -177,6 +182,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             toggleSession()
         case .type: askTyped()
         case .todos: toggleTodos()
+        case .board: board.toggle()
         case .buddy: buddy.toggle()
         case .escape: stopAnswer()
         }
@@ -572,6 +578,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 armed ? "Disarm Groot" : "Arm Groot", #selector(toggleSessionItem),
                 hotkey: .session))
         menu.addItem(item("New Conversation", #selector(newConversation)))
+        menu.addItem(item("Board", #selector(toggleBoard), hotkey: .board))
         menu.addItem(item("To-dos", #selector(showTodos), hotkey: .todos))
         menu.addItem(item("Tasks", #selector(showTasks)))
         menu.addItem(item("Changes in the Last Day", #selector(showHistory)))
@@ -627,6 +634,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func typeQuestion() { askTyped() }
     @objc private func showTodos() { toggleTodos() }
+    @objc private func toggleBoard() { board.toggle() }
 
     /// What Groot is doing, has queued and did last, with your corrections.
     @objc private func showTasks() {
@@ -793,7 +801,8 @@ enum Main {
             let geometry = MainActor.assumeIsolated { GeometryTests.run() }
             let buddy = MainActor.assumeIsolated { BuddyTests.run() }
             let logs = LogParserTests.run()
-            exit(fill && control && confirm && consent && input && held && names && apps && menus && annotate && review && made && geometry && logs && buddy ? 0 : 1)
+            let board = MainActor.assumeIsolated { BoardTests.run() }
+            exit(fill && control && confirm && consent && input && held && names && apps && menus && annotate && review && made && geometry && logs && buddy && board ? 0 : 1)
         }
         if arguments.count >= 3, arguments[1] == "--listen" {
             Task {

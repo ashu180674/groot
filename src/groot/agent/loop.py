@@ -5,7 +5,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Awaitable, Sequence
+from collections.abc import Awaitable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import StrEnum
@@ -14,10 +14,12 @@ from groot.agent.asked import asked_for
 from groot.agent.background import BACKGROUND_WORK, BACKGROUND_WORK_SPEC, Background, Front
 from groot.agent.code import RUN_CODE, CodeMode
 from groot.agent.code_run import HANDS_ON, Call, Ran
+from groot.agent.follow import Changed, Follow, Reading
 from groot.agent.instant import Instant, is_browser
 from groot.agent.made import (
     PRETENDED,
     Changes,
+    Kept,
     MadeTools,
     Ready,
     failed_outcome,
@@ -47,6 +49,7 @@ from groot.agent.routing import Scope, selected
 from groot.agent.signatures import required
 from groot.agent.speech import MARKS, QUIET, SILENT, Say, SpokenReply
 from groot.agent.steering import Steering
+from groot.agent.values import to_text
 from groot.agent.writer import WRITINGS, Job, Written
 from groot.config import Effort
 from groot.domain.intent import in_own_words
@@ -74,7 +77,7 @@ from groot.llm.base import (
 from groot.storage.actions import ActionStore, PendingAction
 from groot.storage.trace import NO_TRACE, Trace
 from groot.storage.writes import Write, WriteLog, ref_of
-from groot.tools.hub import SEPARATOR, RegisteredTool, ToolHub
+from groot.tools.hub import SEPARATOR, WHOLE_RESULT_LIMIT, RegisteredTool, ToolHub
 
 log = logging.getLogger(__name__)
 
@@ -222,6 +225,7 @@ TRACED_CHARS = 20_000
 COMPUTER = "computer"
 SCREENSHOT = f"{COMPUTER}{SEPARATOR}screenshot"
 REMEMBER = "memory__remember"
+DRAW = "whiteboard__show"
 
 # Words that ask Groot to say something back: such a reply is always spoken.
 _ASKS_TO_HEAR = re.compile(
@@ -267,6 +271,8 @@ class AgentLoop:
         self._made = made
         # The runs that go on while the user does something else.
         self.background = Background()
+        # What follows from a change of Groot's own data (core/board.py).
+        self.follow: Follow | None = None
 
     @property
     def provider(self) -> BaseLLMProvider:
@@ -296,6 +302,7 @@ class AgentLoop:
                 scope=scope,
                 code_tools=code.index if code else "",
                 made_tools=self.made_index if self._made else None,
+                board=self._hub.get(DRAW) is not None,
             ),
             tools=selected(tools, scope),
             effort=effort,
@@ -912,18 +919,76 @@ class AgentLoop:
         if self._made is None:
             raise ToolError("made tools are off")
         await self._made.refresh()
-        run = AgentRun()
-        inner = self._from_code(
-            f"made-{tool_id}",
-            RunState(read_untrusted=tainted),
-            run,
-            Steering(),
-            now,
-            request_id,
-            changes=Changes.REFUSE if unattended else Changes.ASK,
-        )
         tool = await self._made.find(tool_id=tool_id)
-        return await self._made.run(tool, arguments, f"made-{tool_id}", inner), run
+        return await self._run_kept(
+            self._made,
+            tool,
+            arguments,
+            RunState(read_untrusted=tainted),
+            now=now,
+            request_id=request_id,
+            unattended=unattended,
+        )
+
+    async def _run_kept(
+        self,
+        made: MadeTools,
+        tool: Kept,
+        arguments: Mapping[str, object],
+        state: RunState,
+        *,
+        now: datetime,
+        request_id: str,
+        unattended: bool,
+    ) -> tuple[Ran, AgentRun]:
+        run = AgentRun()
+        changes = Changes.REFUSE if unattended else Changes.ASK
+        call_id = f"made-{tool.id}"
+        inner = self._from_code(call_id, state, run, Steering(), now, request_id, changes=changes)
+        return await made.run(tool, arguments, call_id, inner), run
+
+    async def read_live(
+        self, name: str, arguments: dict[str, object], *, now: datetime, request_id: str
+    ) -> Reading:
+        """What a tool returns now, for the user's eyes and not for the model: a made
+        tool, or one that only reads. Through the same checks as any call, and as on a
+        timer nobody is there to say yes, so nothing is changed."""
+        state = RunState()
+        if SEPARATOR not in name:
+            try:
+                if self._made is None:
+                    raise ToolError(f"there is no tool {name!r}")
+                tool = await self._made.find(name=name)
+                ran, _ = await self._run_kept(
+                    self._made,
+                    tool,
+                    arguments,
+                    state,
+                    now=now,
+                    request_id=request_id,
+                    unattended=True,
+                )
+                failed, content = ran.outcome.is_error, ran.outcome.content
+                if not failed:
+                    content = to_text(ran.value, WHOLE_RESULT_LIMIT)
+            except ToolError as exc:
+                failed, content = True, str(exc)
+            return Reading(content, failed=failed, untrusted=state.read_untrusted)
+        if (reads := self._hub.get(name)) is None:
+            return Reading(f"there is no tool {name!r}", failed=True)
+        if reads.permission is not PermissionLevel.READ:
+            return Reading(f"{name} doesn't only read: it can't be live", failed=True)
+        outcome = await self._execute(
+            ToolCall("live", name, arguments),
+            state,
+            AgentRun(),
+            can_fill=False,
+            can_control=False,
+            now=now,
+            request_id=request_id,
+            whole=True,
+        )
+        return Reading(outcome.content, failed=outcome.is_error, untrusted=state.read_untrusted)
 
     async def made_changed(self) -> None:
         """The user changed the made tools: later conversations are told."""
@@ -1239,6 +1304,7 @@ class AgentLoop:
         )
         if tool.server.untrusted(tool.tool_name):
             state.read_untrusted = True
+        more = ""
         if controlling:
             # Clicks and keys change nothing Groot keeps: the request log
             # counts them by tool name, and there is nothing for history.
@@ -1248,6 +1314,14 @@ class AgentLoop:
                 run.replied = result.said
                 self._trace.step(request_id, "answered", call.name, detail={"said": result.said})
         elif tool.permission is not PermissionLevel.READ and not result.is_error:
+            if tool.permission is PermissionLevel.PRIVATE_WRITE and self.follow is not None:
+                followed = await self.follow(
+                    Changed(tool, call.arguments, result.content, now, request_id)
+                )
+                state.read_untrusted = state.read_untrusted or followed.untrusted
+                if followed.failed:
+                    return ToolOutcome(call.id, followed.line, is_error=True)
+                more = followed.line
             run.plan = noted(run.plan, call.name, call.arguments, result.content)
             # Ran without asking: kept for `groot history`, by kind and id only.
             self._writes.record(
@@ -1265,7 +1339,8 @@ class AgentLoop:
             # The client types this after the answer arrives; it never submits.
             run.fills.append(json.loads(result.content)["fill"])
             return ToolOutcome(call.id, "The text will be typed into the user's field.")
-        return ToolOutcome(call.id, result.content, is_error=result.is_error, image=result.image)
+        content = f"{result.content}\n{more}" if more else result.content
+        return ToolOutcome(call.id, content, is_error=result.is_error, image=result.image)
 
     async def _user_asked(
         self,

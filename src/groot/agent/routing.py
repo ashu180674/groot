@@ -86,7 +86,7 @@ def covers(scope: Scope, wanted: Scope) -> bool:
 def selected(tools: list[ToolSpec], scope: Scope) -> list[ToolSpec]:
     if scope == Scope.ALL:
         return tools
-    servers = {"memory", "recall", "desk", "rules", "reminders", "todos"}
+    servers = {"memory", "recall", "desk", "rules", "reminders", "todos", "whiteboard"}
     # A made tool may be about anything.
     servers.update((TOOLBOX, MAKE_TOOL, RUN_MADE_TOOL))
     if scope == Scope.WORK:

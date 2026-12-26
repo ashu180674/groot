@@ -73,6 +73,19 @@ proposal. Turning on, going back and restoring are the user's clicks, so interna
 On a timer (`core/jobs/made_tools.py`) nobody can say yes: only `read` calls run.
 Prefer teaching Groot nothing new in code when a made tool could do it.
 
+### The Board Shows, It Never Acts
+
+Groot's whiteboard (`servers/whiteboard/`, `core/board.py`, `docs/board.md`) holds typed blocks
+(`domain/board/`), written as short text to stay cheap: never HTML, a script, a picture from the
+web or a link that opens by itself. A live card keeps a tool's name and arguments, never what came
+back; the service reads it through `AgentLoop.read_live`, which takes only a tool that is `read`
+at that moment or a made tool, on a timer's terms. The model is told what kind of thing a card
+shows, never the data. What follows a private write in the loop goes through `Follow`
+(`agent/follow.py`) and a change on a server through `ToolHub.on_change`: neither knows what the
+board does with it. Keeping, removing and restoring one card are the user's clicks, so internal.
+The helper only draws. Every word in the tools' definitions is paid for in each new conversation:
+measure before adding one.
+
 ### The Rules Layer Is The Only Route To Personal Data
 
 The model never calls Google's tools. It calls the rules server, which queries
@@ -241,6 +254,8 @@ code for one question, and the made tools kept for next time.
 - Answers of work in the background wait for their client in memory only, never in a
   file or a log. `GET /finished` gives them to the device that asked: a random id in the
   data folder (`client.device_id`), which says nothing about the machine or the user.
+- The board's cards are kept owner-only in `board.db`; one the user didn't keep goes after
+  `retention_days` without a change. What a live card showed is in memory only.
 - Mail-derived rows are deleted after `retention_days` (`core/jobs/purge.py`).
 - What a made tool returned on its timer is never kept: a digest tells one result
   from the next. Logs name a made tool by its id only.
@@ -261,7 +276,7 @@ fix the cause. Remove unused code instead of commenting it out.
 - `config/` — the server registry, MCP presets, the example rulebook and the offline fixtures.
 - `clients/` — thin clients: the macOS hold-to-talk helper (`clients/macos`).
 - `deploy/` — the launchd user service (laptop), the Linux installer and systemd units (Ubuntu, Raspberry Pi) and Docker compose (always-on box).
-- `docs/` — architecture, features, Google setup and one guide per area (mail, voice, Linux, always-on, holds, events and email, control, MCP servers, code mode, made tools).
+- `docs/` — architecture, features, Google setup and one guide per area (mail, voice, Linux, always-on, holds, events and email, control, MCP servers, code mode, made tools, the whiteboard).
 - `benchmarks/` — what Groot itself adds (`control_latency.py`) and the real model's speed, tokens and right answers (`live_model.py`, uses the model account).
 - `tests/` — pytest, async tests via the anyio plugin.
 

@@ -14,6 +14,7 @@ from groot.api.auth import create_token
 from groot.bootstrap import Services
 from groot.config import Effort, Settings
 from groot.core.actions import ActionExecutor
+from groot.core.board import Board
 from groot.core.events import JobName
 from groot.core.finished import Finished
 from groot.core.handler import EventHandler
@@ -34,6 +35,8 @@ from groot.servers.memory.server import build_server as build_memory_server
 from groot.servers.todos.server import build_server as build_todos_server
 from groot.servers.todos.store import TodoStore
 from groot.servers.toolbox.store import ToolboxStore
+from groot.servers.whiteboard.server import build_server as build_whiteboard_server
+from groot.servers.whiteboard.store import BoardStore
 from groot.servers.workspace.server import build_server as build_workspace_server
 from groot.servers.workspace.store import Notebook
 from groot.storage.actions import ActionStore
@@ -111,12 +114,20 @@ def build_client(settings: Settings, provider: ScriptedProvider) -> TestClient:
             (shipped_spec("memory"), build_memory_server(s.profile_path)),
             (shipped_spec("workspace"), build_workspace_server(notebook)),
             (shipped_spec("toolbox"), toolbox_server(s, ToolboxStore(s.toolbox_path))),
+            (
+                shipped_spec("whiteboard"),
+                build_whiteboard_server(
+                    BoardStore(s.board_path), tz=IST, retention=timedelta(days=30)
+                ),
+            ),
         ]
         async with ToolHub(servers) as hub:
             writes = WriteLog(conn)
             workspaces = Workspaces(hub, s.workspace_files)
             agent = AgentLoop(provider, hub, store, writes=writes, max_rounds=4)
             finished = Finished()
+            board = Board(hub, agent.read_live, IST)
+            hub.on_change, agent.follow = board.changed, board.follow
             jobs: dict[JobName, Job] = {"morning_briefing": EchoJob()}
             yield Services(
                 handler=EventHandler(s, agent, log, jobs, finished=finished),
@@ -130,6 +141,7 @@ def build_client(settings: Settings, provider: ScriptedProvider) -> TestClient:
                 privacy=Privacy(s, hub, workspaces, None, NO_TRACE, lambda: None),
                 workspaces=workspaces,
                 finished=finished,
+                board=board,
             )
 
     create_token(settings.api_token_path)
@@ -375,6 +387,7 @@ def test_privacy_lists_what_is_kept_and_deletes_only_what_it_may(
         "reminders",
         "made_tools",
         "workspace",
+        "board",
         "journal",
         "trace",
         "tasks",
@@ -620,3 +633,103 @@ def test_the_conversation_hears_what_was_decided(
 
     # Assert
     assert told.format(id=action_id) in provider.user_texts[-1]
+
+
+TODOS_CARD: tuple[str, dict[str, object]] = (
+    "whiteboard__show",
+    {"title": "To-dos", "live": "todos__list_todos"},
+)
+
+
+def test_a_drawing_is_shown_kept_taken_off_and_put_back(settings: Settings) -> None:
+    # Arrange
+    provider = ScriptedProvider(settings, [tool_turn(TODOS_CARD), text_turn("There.")])
+
+    with build_client(settings, provider) as client:
+        headers = auth(settings)
+        client.post("/events", json={"text": "show my to-dos"}, headers=headers)
+
+        # Act
+        board = client.get("/board", headers=headers).json()
+        (card,) = board["cards"]
+        path = f"/board/cards/{card['id']}"
+        statuses = [
+            client.post(f"{path}/keep", headers=headers).status_code,
+            client.delete("/board", headers=headers).status_code,
+            client.post("/board/refresh", headers=headers).status_code,
+            client.delete(path, headers=headers).status_code,
+        ]
+        empty = client.get("/board", headers=headers).json()
+        back = client.post(f"{path}/restore", headers=headers)
+        (again,) = client.get("/board", headers=headers).json()["cards"]
+        nothing_new = client.get(
+            "/board", params={"after": "x", "wait": 0}, headers=headers
+        ).json()["revision"]
+        unchanged = client.get("/board", params={"after": nothing_new}, headers=headers)
+        unknown = client.post("/board/cards/zz/keep", headers=headers)
+        anyone = client.get("/board")
+
+    # Assert
+    assert (card["title"], card["source"], card["kept"]) == ("To-dos", "todos: list todos", False)
+    assert card["blocks"] == [{"kind": "text", "text": "Nothing here right now.", "quote": False}]
+    assert statuses == [204] * 4
+    assert empty["cards"] == []
+    assert (back.status_code, again["id"], again["kept"]) == (204, card["id"], True)
+    assert unchanged.json() is None
+    assert unknown.status_code == 404
+    assert anyone.status_code == 401
+
+
+def test_a_live_card_follows_a_click_elsewhere(settings: Settings) -> None:
+    # Arrange
+    turns = [
+        tool_turn(("todos__add_todo", {"text": "Call Ariel"}), TODOS_CARD),
+        text_turn("There."),
+    ]
+
+    with build_client(settings, ScriptedProvider(settings, turns)) as client:
+        headers = auth(settings)
+        client.post("/events", json={"text": "show my to-dos"}, headers=headers)
+        board = client.get("/board", headers=headers).json()
+        (todo,) = client.get("/todos", headers=headers).json()
+
+        # Act
+        client.post(f"/todos/{todo['id']}/done", headers=headers)
+        after = client.get(
+            "/board", params={"after": board["revision"], "wait": 5}, headers=headers
+        ).json()
+
+    # Assert
+    assert board["cards"][0]["blocks"][0]["rows"][0][0] == "Call Ariel"
+    assert after["cards"][0]["blocks"][0]["text"] == "Nothing here right now."
+
+
+def test_a_document_is_read_with_its_sections_and_items(
+    client: TestClient, settings: Settings
+) -> None:
+    # Arrange
+    headers = auth(settings)
+    book = Notebook(settings.workspace_path, IST, settings.workspace_files)
+    space = book.edit({"kind": "space", "title": "Home"})["id"]
+    document = book.edit(
+        {"kind": "document", "title": "Kitchen", "container": space, "body": "# Plan\n\nWhite."}
+    )["id"]
+    for kind, title, body in (
+        ("section", "Costs", "| A | B |\n|--|--|\n| x | 1 |"),
+        ("item", "Call", ""),
+    ):
+        book.edit({"kind": kind, "title": title, "container": document, "body": body})
+
+    # Act
+    shown = client.get(f"/workspaces/{document}", headers=headers).json()
+    found = client.get("/workspaces", params={"search": "white"}, headers=headers).json()
+    unknown = client.get("/workspaces/nothing", headers=headers)
+
+    # Assert
+    assert [block["kind"] for block in shown["blocks"]] == ["heading", "text"]
+    (section,) = shown["sections"]
+    assert (section["title"], section["blocks"][0]["kind"]) == ("Costs", "table")
+    assert [item["title"] for item in shown["items"]] == ["Call"]
+    assert not shown["more"]
+    assert [entry["title"] for entry in found] == ["Kitchen"]
+    assert unknown.status_code == 404

@@ -9,6 +9,7 @@ import argparse
 import asyncio
 import json
 import logging
+import os
 import shutil
 import signal
 import sys
@@ -20,7 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, get_args
 from urllib.parse import quote, urlsplit
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from groot import client, improve_cli
 from groot.api.auth import create_token
@@ -77,11 +78,11 @@ def log_to_stderr() -> None:
 
 
 def _worth_logging(request: logging.LogRecord) -> bool:
-    """Whether to log a request. A client asks for finished work all day long: only a
-    failure of that is worth a line."""
+    """Whether to log a request. A client asks for finished work, and for the board to
+    change, all day long: only a failure of that is worth a line."""
     match request.args:
         case (_, _, path, _, 200) | (_, path, _, 200, _):
-            return "/finished?" not in str(path)
+            return "/finished?" not in str(path) and "/board?" not in str(path)
         case _:
             return True
 
@@ -290,10 +291,14 @@ def cmd_history(settings: Settings, args: argparse.Namespace) -> None:
 
 def cmd_timeline(settings: Settings, args: argparse.Namespace) -> None:
     """The conversation trace in plain words, read straight from trace.db."""
-    from groot.core.timeline import Window, timeline
+    from groot.core.timeline import Window, outputs, timeline
 
     window = Window(hours=args.hours, limit=args.limit, search=args.search or None)
-    entries = timeline(settings.trace_db_path, settings.tz, window, datetime.now(settings.tz))
+    now = datetime.now(settings.tz)
+    if args.outputs:
+        _print_outputs(outputs(settings.trace_db_path, settings.tz, window, now), args)
+        return
+    entries = timeline(settings.trace_db_path, settings.tz, window, now)
     if args.json:
         print(json.dumps(entries))
         return
@@ -315,6 +320,29 @@ def cmd_timeline(settings: Settings, args: argparse.Namespace) -> None:
                 took = f" ({step['duration_ms']} ms)" if step["duration_ms"] is not None else ""
                 flag = "!" if step["failed"] else "~" if step["slow"] else "·"
                 print(f"      {flag} +{step['offset_ms'] / 1000:.2f}s {step['title']}{took}")
+
+
+def _print_outputs(found: list[dict[str, Any]], args: argparse.Namespace) -> None:
+    """What each tool returned, newest first."""
+    if args.json:
+        print(json.dumps(found))
+        return
+    if not found:
+        print("No tool has returned anything lately.")
+    for output in found:
+        failed = " (failed)" if output["failed"] else ""
+        at = datetime.fromisoformat(output["at"])
+        print(f"{at:%a %H:%M:%S}  {output['tool']}{failed}")
+        print(f"{_drawn(output['blocks'])}\n")
+
+
+def _drawn(blocks: list[dict[str, Any]]) -> str:
+    """Blocks as the service sends them, in plain characters."""
+    from groot.domain.board.blocks import Block
+    from groot.domain.board.plain import plain
+
+    known: list[Block] = TypeAdapter(list[Block]).validate_python(blocks)
+    return textwrap.indent(plain(known), "    ")
 
 
 def cmd_new_conversation(settings: Settings, args: argparse.Namespace) -> None:
@@ -453,6 +481,25 @@ def cmd_workspace(settings: Settings, args: argparse.Namespace) -> None:
         client.request(settings, "POST", "/workspaces", {"title": args.title})
         print(f"Made {args.title}.")
         return
+    if args.action == "show":
+        entry = client.request(settings, "GET", f"/workspaces/{quote(args.ref, safe='')}")
+        if args.json:
+            print(json.dumps(entry))
+        else:
+            _print_entry(entry)
+        return
+    if args.action == "find":
+        found = client.request(
+            settings, "GET", f"/workspaces?search={quote(' '.join(args.words), safe='')}"
+        )
+        if args.json:
+            print(json.dumps(found))
+            return
+        for entry in found:
+            print(f"[{entry['id']}] {entry['title']}, {entry['kind']}")
+        if not found:
+            print("Nothing has all of these words.")
+        return
     spaces: list[dict[str, Any]] = client.request(settings, "GET", "/workspaces")
     if args.action == "add":
         _add_files(settings, _workspace_named(spaces, args.space), args.files)
@@ -472,6 +519,20 @@ def cmd_workspace(settings: Settings, args: argparse.Namespace) -> None:
                 " (kept, not readable)" if "file" in document and not document["readable"] else ""
             )
             print(f"    [{document['id']}] {document['title']}, {document['type']}{unread}")
+
+
+def _print_entry(entry: dict[str, Any]) -> None:
+    print(f"{entry['title']}\n")
+    for part in (entry, *entry["sections"]):
+        if part is not entry:
+            print(f"\n{part['title']}\n")
+        if part["blocks"]:
+            print(_drawn(part["blocks"]))
+        if part["more"]:
+            print("    (it goes on: this is only the first part)")
+    for item in entry["items"]:
+        due = f", due {item['due']}" if item.get("due") else ""
+        print(f"    [{item.get('status', 'open')}] {item['title']}{due}")
 
 
 def _workspace_named(spaces: list[dict[str, Any]], wanted: str) -> dict[str, Any]:
@@ -577,6 +638,49 @@ def _change_tool(settings: Settings, args: argparse.Namespace, tool: dict[str, A
         case action:
             client.request(settings, "POST", f"{path}/{action}")
             print(f"{tool['name']}: done.")
+
+
+def cmd_board(settings: Settings, args: argparse.Namespace) -> None:
+    """The whiteboard: shown, watched by the helper, or one of its cards changed."""
+    if args.watch:
+        try:
+            for board in client.board_changes(settings):
+                # An empty line shows whoever reads that this still runs, and shows this
+                # when nobody does any more.
+                print("" if board is None else json.dumps(board), flush=True)
+        except BrokenPipeError:
+            # Python would complain once more when it closes the output at the end.
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return
+    match args.action:
+        case "clear":
+            client.request(settings, "DELETE", "/board")
+        case "refresh" if args.card is None:
+            client.request(settings, "POST", "/board/refresh")
+        case "remove":
+            client.request(settings, "DELETE", f"/board/cards/{quote(args.card, safe='')}")
+        case "keep" | "let-go" | "restore" | "refresh":
+            path = f"/board/cards/{quote(args.card, safe='')}/{args.action}"
+            client.request(settings, "POST", path)
+        case _:
+            _print_board(client.request(settings, "GET", "/board"), as_json=args.json)
+
+
+def _print_board(board: dict[str, Any], *, as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(board))
+        return
+    if not board["cards"]:
+        print("The board is empty. Ask Groot to show you something on it.")
+    for card in board["cards"]:
+        print(f"[{card['id']}] {card['title']}{' (kept)' if card['kept'] else ''}")
+        if card["source"]:
+            at = card["read_at"]
+            when = f"{datetime.fromisoformat(at):%a %H:%M}" if at else "not read yet"
+            print(f"    live from {card['source']}, {when}")
+        if card["problem"]:
+            print(f"    couldn't read it: {card['problem']}")
+        print(f"{_drawn(card['blocks'])}\n")
 
 
 def cmd_run_job(settings: Settings, args: argparse.Namespace) -> None:
@@ -1208,6 +1312,7 @@ def _parser() -> argparse.ArgumentParser:
     timeline.add_argument("--limit", type=int, default=200, help="at most this many requests")
     timeline.add_argument("--search", default="", help="only requests mentioning this")
     timeline.add_argument("--steps", action="store_true", help="also list each step")
+    timeline.add_argument("--outputs", action="store_true", help="only what each tool returned")
     timeline.add_argument("--json", action="store_true", help="machine-readable, for the helper")
     actions = sub.add_parser("actions", help="list writes waiting for your confirmation")
     actions.add_argument("--json", action="store_true", help="machine-readable, for the helper")
@@ -1254,6 +1359,22 @@ def _parser() -> argparse.ArgumentParser:
             one.add_argument("access", help="the website or folder, as listed")
     cancel = tools_sub.add_parser("cancel-timer", help="cancel one of their timers")
     cancel.add_argument("timer_id")
+    board = sub.add_parser("board", help="Groot's whiteboard: what it drew for you")
+    board.add_argument("--json", action="store_true", help="machine-readable")
+    board.add_argument(
+        "--watch", action="store_true", help="a line of JSON now and on every change (the helper)"
+    )
+    board_sub = board.add_subparsers(dest="action")
+    for action, about in (
+        ("keep", "keep a card until you take it off"),
+        ("let-go", "no longer keep it"),
+        ("remove", "take it off"),
+        ("restore", "put back one that was taken off"),
+        ("refresh", "read a live card again, or all of them"),
+    ):
+        board_one = board_sub.add_parser(action, help=about)
+        board_one.add_argument("card", nargs="?" if action == "refresh" else None, help="its id")
+    board_sub.add_parser("clear", help="take everything off but what you keep")
     privacy = sub.add_parser("privacy", help="what Groot keeps about you, and deleting it")
     privacy.add_argument("--json", action="store_true", help="for the helper")
     privacy_sub = privacy.add_subparsers(dest="action")
@@ -1263,6 +1384,10 @@ def _parser() -> argparse.ArgumentParser:
     workspace = sub.add_parser("workspace", help="your workspaces, and adding files to them")
     workspace.add_argument("--json", action="store_true", help="for the helper")
     workspace_sub = workspace.add_subparsers(dest="action")
+    workspace_show = workspace_sub.add_parser("show", help="print a document, or a part of one")
+    workspace_show.add_argument("ref", help="its id")
+    workspace_find = workspace_sub.add_parser("find", help="search everything in them")
+    workspace_find.add_argument("words", nargs="+")
     workspace_new = workspace_sub.add_parser("new", help="make a workspace")
     workspace_new.add_argument("title")
     workspace_add = workspace_sub.add_parser("add", help="keep a copy of files in a workspace")
@@ -1407,6 +1532,7 @@ COMMANDS: dict[str, Callable[[Settings, argparse.Namespace], None]] = {
     "privacy": cmd_privacy,
     "workspace": cmd_workspace,
     "tools": cmd_tools,
+    "board": cmd_board,
     "run-job": cmd_run_job,
     "voice": cmd_voice,
     "voice-ctl": cmd_voice_ctl,

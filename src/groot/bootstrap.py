@@ -13,6 +13,7 @@ from groot.agent.made import SAVE_TOOL, MadeTools
 from groot.agent.plan import START_OVER_TOKENS
 from groot.config import Settings
 from groot.core.actions import ActionExecutor
+from groot.core.board import Board
 from groot.core.events import JobName
 from groot.core.finished import Finished
 from groot.core.handler import EventHandler
@@ -64,6 +65,7 @@ class Services:
     privacy: Privacy
     workspaces: Workspaces
     finished: Finished
+    board: Board
 
 
 @asynccontextmanager
@@ -242,7 +244,10 @@ async def open_services(settings: Settings) -> AsyncIterator[Services]:
                         notifier=notifier,
                         quiet_hours=settings.quiet_window,
                     )
-                board = TaskBoard(hub)
+                tasks = TaskBoard(hub)
+                board = Board(hub, agent.read_live, settings.tz)
+                hub.on_change, agent.follow = board.changed, board.follow
+                stack.push_async_callback(board.close)
                 workspaces = Workspaces(hub, settings.workspace_files)
                 finished = Finished()
                 handler = EventHandler(
@@ -250,7 +255,7 @@ async def open_services(settings: Settings) -> AsyncIterator[Services]:
                     agent,
                     request_log,
                     jobs,
-                    board,
+                    tasks,
                     trace,
                     journal,
                     local=local,
@@ -269,7 +274,7 @@ async def open_services(settings: Settings) -> AsyncIterator[Services]:
                         then=after_confirming(agent),
                     ),
                     todos=TodoList(hub),
-                    tasks=board,
+                    tasks=tasks,
                     history=History(hub, writes, action_store),
                     memories=memories,
                     toolbox=Toolbox(
@@ -288,6 +293,7 @@ async def open_services(settings: Settings) -> AsyncIterator[Services]:
                     ),
                     workspaces=workspaces,
                     finished=finished,
+                    board=board,
                 )
     finally:
         conn.close()

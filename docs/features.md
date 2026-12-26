@@ -14,6 +14,7 @@ Contents:
 [Mail](#4-mail-and-your-rulebook) ·
 [Reminders and to-dos](#5-reminders-and-to-dos) ·
 [Notebook and background runs](workspace.md) ·
+[Whiteboard](#8d-groots-whiteboard) ·
 [Holds](#6-calendar-holds) ·
 [Memory](#7-memory-profilemd) ·
 [Confirmations](#8-confirmations-writes-are-proposals) ·
@@ -68,7 +69,7 @@ The helper runs `groot` commands from this repo.
 | **Conversation mode (⌥⇧/)** | Arm or disarm wake-word listening. “Groot” or “Hey Groot” wakes it. “Thanks Groot” puts it back to sleep. It keeps the conversation while armed. While it speaks, say “stop”, “wait” or “hold on” (or press Esc) and it stops and listens; noise and other people talking don't stop it. |
 | **Settings…** | The same settings as `groot settings`, one page per topic, plus the helper's own **Appearance** (Match System, Light or Dark) and **Text size** (Standard, Large or Larger) under General, kept on this Mac. **Search** (⌘F) finds a setting on any page, and changes it there. Connections, limits and folders are together under **Advanced**. A switch or a menu applies at once; a field applies on Return (Esc puts it back), and the round arrow restores the default. Model names, the time zone, Whisper and Vosk models, the hold calendar, audio devices and `say` voices have a menu beside the field: models the provider lists for your key or server (`groot settings suggest`), the devices and voices on this Mac, or known values; you can still type any other. Each change restarts the affected local processes managed by the helper. |
 | **Talk about your screen (⌥⇧S)** | The same, and the front window is captured the moment you press: its text (password fields skipped) and a screenshot. |
-| **Shortcuts** | ⌥⇧T to-do list, ⌥⇧B buddy, Esc stops an answer. Any that another app owns gets ⌃ added; the menu shows the real keys. Hotkeys go through Carbon, so no other key you press is ever seen. |
+| **Shortcuts** | ⌥⇧T to-do list, ⌥⇧W Groot's board, ⌥⇧B buddy, Esc stops an answer. Any that another app owns gets ⌃ added; the menu shows the real keys. Hotkeys go through Carbon, so no other key you press is ever seen. |
 | **On-device speech recognition** | Apple speech on Mac, Vosk or faster-whisper. Only the recognized question goes to the service. [Ubuntu and the Raspberry Pi](linux.md) share these engines where supported. |
 | **English and Hindi** | `GROOT_VOICE_LOCALE`: `en-IN` by default, `hi-IN` for Hindi (add Hindi under System Settings → Keyboard → Dictation → Languages first). The speech model downloads the first time it is used. |
 | **Sounds** | "Tink" when it starts listening, "Pop" when you let go (or pause, in a conversation), "Glass" and "Bottle" when a conversation starts and ends, "Basso" on an error. |
@@ -91,7 +92,7 @@ The helper runs `groot` commands from this repo.
 | **Permissions** | While Accessibility (fill, window text) or Screen Recording (screenshot) is missing, the menu offers **Allow Accessibility…** or **Allow Screen Recording…**. Without them everything else still works. |
 | **Stable signing** | `clients/macos/make-cert.sh` creates a "Groot Local" signing certificate once, in your login keychain; builds signed with it keep their permissions. Without it the build is signed ad hoc and macOS asks again after each build. |
 | **Icon** | The app icon is the seedling on a deep moss tile, each size drawn at its own size, rendered by `clients/macos/make-icon.sh` into `clients/macos/AppIcon.icns`, plus `docs/assets/groot-icon.png` (1024 × 1024) and `docs/assets/groot-social.png` (1280 × 640, GitHub's social preview). |
-| **Self-test** | `Groot.app/Contents/MacOS/Groot --self-test` checks fill, control, window targeting, pointer events and spoken step confirmation rules. Python tests cover endpointing. |
+| **Self-test** | `Groot.app/Contents/MacOS/Groot --self-test` checks fill, control, window targeting, pointer events, spoken step confirmation rules and the board. Python tests cover endpointing. |
 | **New Conversation** | A menu item: the next question starts fresh instead of following up on the last answer. |
 | **Pending writes** | The menu bar shows how many writes are waiting, and the menu lists them under **Waiting for Your OK**. Choosing one shows it in full in the panel (what it does, whether it can be undone, every argument) with **Run**, **Reject** or **Later**. Run needs a click: Return never runs a write. An answer that proposed a write says so, with **Review**. |
 | **Starts everything** | At launch it starts the Groot service, and OCP when Groot uses it, unless they already run. The menu's first line says "Groot is ready", or which one is starting or failing. |
@@ -244,6 +245,19 @@ attach them on your Mac ([more](workspace.md#your-own-files)).
 
 Everything about it: [made-tools.md](made-tools.md).
 
+## 8d. Groot's whiteboard
+
+| Feature | What it does |
+| --- | --- |
+| **Shows instead of telling** | When seeing beats hearing, Groot draws on its board and says only the point of it: tables, big numbers, bar, line, area and pie charts, timelines, flows, sketches, lists and text. Ask ("chart that", "put my week on the board") or leave it to Groot. A follow-up redraws the same card. |
+| **The board (⌥⇧W)** | A sheet of glass at the side of the Mac's screen. It comes in when Groot draws (**Open When Groot Draws** in its menu turns that off), never takes the keyboard, opens where you left it and steps aside while Groot works on your Mac. |
+| **Live cards** | A card can name a tool that reads, or one Groot made, instead of holding text. Groot's code fetches it, again every minute while you look (every five for a server you added or a made tool) and as soon as Groot changes something there. The model never reads or writes the data, so a long list costs no more than a short one. |
+| **Keep or clear** | Pin a card to keep it. Take one off, or all you don't keep, with a few seconds to undo. |
+| **Notebook, Tools, Outputs** | Always there beside the cards: your workspaces drawn and searchable, the tools Groot made with their scripts, and what every tool returned in the last week. Looking at them asks no model. |
+| **Nothing runs on it** | Cards are plain data the helper draws: no web page, no script, no picture from the internet, and a link shows its whole address before it opens. |
+
+Everything about it: [board.md](board.md).
+
 ## 9. Briefings, alerts and other scheduled jobs
 
 All need `GROOT_SCHEDULER_ENABLED=true`. Any job can be run now with
@@ -342,11 +356,12 @@ only that one. See [delivery and retries](always-on.md#1-choose-notification-cha
 | `tasks` | Queued, running and recent tasks with their corrections and progress notes, and saved context (`--json`). `tasks stop <id>` stops one that goes on in the background. |
 | `todo-done <id>` | Marks a to-do done. |
 | `memory` | What Groot has learned about you: list, `add "…"` or `forget <id>`. |
-| `timeline` | Questions, replies and what went wrong, redacted (`--steps`, `--search`, `--hours`). |
+| `timeline` | Questions, replies and what went wrong, redacted (`--steps`, `--search`, `--hours`). `--outputs` lists only what each tool returned. |
 | `tools` | The tools Groot made: list (`--json`), `show`, `on`, `off`, `back`, `delete`, `restore` a tool by id or name, `remove-access <tool> <site or folder>`, `cancel-timer <id>`. |
 | `tokens` | Tokens used per day and model over `--days` (`--json`). |
 | `privacy` | What Groot keeps about you, how much and for how long (`--json`). `delete journal` or `delete trace` empties one for good, after asking. |
-| `workspace` | Your workspaces and what is in them (`--json`). `new <title>` makes one, `add <workspace> <files>` keeps copies of files in it, `delete <id>` deletes a document or a whole workspace for good, after asking. |
+| `board` | What is on Groot's whiteboard (`--json`; `--watch` prints it again on every change, for the helper). `keep`, `let-go`, `remove`, `restore` or `refresh` a card by id, `clear` what you don't keep. |
+| `workspace` | Your workspaces and what is in them (`--json`). `show <id>` prints a document or a part of one, `find <words>` searches everything in them, `new <title>` makes one, `add <workspace> <files>` keeps copies of files in it, `delete <id>` deletes a document or a whole workspace for good, after asking. |
 | `run-job <job>` | Runs `morning_briefing`, `mail_alerts`, `heads_up`, `reminders`, `made_tools`, `learn` or `purge` now. |
 | `stats` | Weekly usage (`--weeks N`). |
 | `perf` | Where the time goes (`--days N`, `--slowest N`). |
@@ -381,7 +396,13 @@ Local only, and every route except `/health` needs the bearer token from
 | `GET /memory` | What Groot has learned about you. |
 | `POST /memory` | Save a fact you typed (`fact`). |
 | `DELETE /memory/{fact_id}` | Forget one. |
-| `GET /workspaces` | Your workspaces with their documents: titles and summaries, never the text. |
+| `GET /board` | What is on the whiteboard, ready to draw. With `after` (a revision) it waits up to `wait` seconds for a change. |
+| `POST /board/refresh` | Read the live cards again. |
+| `POST /board/cards/{card_id}/{action}` | `keep`, `let-go`, `restore` or `refresh` one card. |
+| `DELETE /board/cards/{card_id}` | Take a card off. |
+| `DELETE /board` | Take off everything you don't keep. |
+| `GET /workspaces` | Your workspaces with their documents: titles and summaries, never the text. With `search`, what has all of those words. |
+| `GET /workspaces/{ref}` | One document or part of one, ready to draw. |
 | `POST /workspaces` | Make one (`title`, `summary`). |
 | `POST /workspaces/{space}/files` | Keep a copy of a file, sent as the body, under `name`. 25 MB at most. |
 | `DELETE /workspaces/{ref}` | Delete a document, or a workspace with everything in it, for good. |
@@ -420,6 +441,7 @@ the repo, set it to the full path of `.groot/` here, which git ignores.
 | `benchmarks/` | Reports of `groot bench-models`. |
 | `workspace.db` | Notebook entries, the text of files you added, revision history, full-text search and agent runs. |
 | `workspace-files/` | Groot's copies of the files you added to a workspace. |
+| `board.db` | The cards on Groot's whiteboard (owner-only). A live card is kept as what it asks, never what came back. One you didn't keep goes after `GROOT_RETENTION_DAYS` without a change. |
 | `profile.md` | Your memory: what you wrote, then what Groot learned. |
 | `toolbox.db` | The tools Groot made, what you approved for each and their timers (owner-only). Never what a tool returned. |
 | `rulebook.toml` | Your mail rules. |
@@ -587,6 +609,8 @@ and briefings are the same everywhere. What differs is what the client itself ca
 | Changes Groot made | Menu | Terminal | `history` | `GET /history` |
 | Memory | Settings → Memory | Terminal | `memory` | `GET /memory` |
 | Made tools | Settings → Made by Groot | Terminal | `tools` | `GET /tools` |
+| Groot's whiteboard | ⌥⇧W | Terminal | `board` | `GET /board` |
+| Read the notebook | The board's Notebook | Terminal | `workspace show` | `GET /workspaces/{ref}` |
 | Settings and MCP servers | Settings… | Terminal | `settings`, `mcp` | On the host |
 | Google and ChatGPT sign-in | Settings… | Terminal | `google-login`, `chatgpt-login` | On the host |
 | What happened (logs) | Logs… | Terminal, `journalctl` | `timeline` | No |

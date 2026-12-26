@@ -314,6 +314,17 @@ and comments with your tools, save them as a notebook entry and attach that. Whe
 can't get what it needs, don't propose the run: say what is missing and how they can \
 give it to you."""
 
+# How to use the whiteboard (servers/whiteboard). What a card can hold is told by its tool.
+BOARD_GUIDE = """\
+- You have a whiteboard, which opens on the user's screen when you draw on it with \
+whiteboard__show. Draw without being asked when seeing beats hearing: more than a few items, \
+numbers to compare, a plan, steps, how things connect. Always when they say show, draw, \
+chart, sketch or board. Never for one fact, or for what is on their screen already.
+- Then say only the point of it, in one line: never read out what the card shows.
+- When a card is just what one tool returns, name that tool as `live` instead of calling \
+it. Call it yourself only when you must choose, judge or combine.
+- A follow-up about a card redraws that card, under the same title."""
+
 # How a task of many steps keeps its findings and goes on to the end (agent/plan.py).
 LONG_GUIDE = """\
 - For a request that takes many looks (explore an account or a site, check what has \
@@ -531,15 +542,18 @@ def build_system_prompt(
     scope: Scope = Scope.ALL,
     code_tools: str = "",
     made_tools: str | None = None,
+    board: bool = False,
 ) -> str:
     """`learns`: lasting facts are saved from the user's words afterwards, so the
     model doesn't spend a turn on it. `made_tools`: the tools Groot made, one a
-    line, or None when it makes none."""
+    line, or None when it makes none. `board`: it has its whiteboard."""
     sections = [INSTRUCTIONS, LEARNS if learns else REMEMBERS]
     if scope in (Scope.ALL, Scope.WORK):
         sections.extend((WORK_GUIDE, LONG_GUIDE))
     if scope == Scope.ALL:
         sections.append(CONTROL_GUIDE)
+    if board:
+        sections.append(BOARD_GUIDE)
     sections.append(MAIL_GUIDE)
     if scope != Scope.ALL:
         sections.append(

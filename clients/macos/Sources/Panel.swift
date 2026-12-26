@@ -1,6 +1,7 @@
-// The Groot panel: the one surface everything Groot shows appears in. A typed
-// question and its answer, a write to review, a step to confirm, the to-dos,
-// the tasks and the history are modes of it, never windows of their own. It drops in at the
+// The Groot panel: the one surface everything Groot says or asks appears in (what it
+// draws is on the board, Board.swift). A typed question and its answer, a write to
+// review, a step to confirm, the to-dos, the tasks and the history are modes of it,
+// never windows of their own. It drops in at the
 // top of the screen the pointer is on, like Spotlight, and it never activates
 // the helper: the app you were in stays in front, so a fill or a step on your
 // Mac still lands there. Its look is in PanelViews.swift and Theme.swift.
@@ -297,7 +298,7 @@ final class Panel: NSObject, NSWindowDelegate {
         window.setFrame(window.frame, display: false)
     }
 
-    private static func roundedMask(radius: CGFloat) -> NSImage {
+    static func roundedMask(radius: CGFloat) -> NSImage {
         let side = radius * 2 + 1
         let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
             NSColor.black.setFill()
