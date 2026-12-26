@@ -4,8 +4,8 @@ The handler opens a task when a request arrives, queues it behind a running
 task on the Mac (one pointer, one task at a time), and closes it with its
 outcome. Corrections the user makes while it runs are recorded with it. All of
 this goes through the tasks server's internal tools, so the board is the same
-data the model reads with `tasks__list_tasks`. Without the tasks server the
-board does nothing and requests run as before.
+data the model reads with `tasks__list_tasks`, with all a plan turned up. Without
+the tasks server the board does nothing and requests run as before.
 """
 
 from typing import Any
@@ -13,7 +13,7 @@ from typing import Any
 from groot.errors import ToolError
 from groot.tools.hub import ToolHub
 
-LIST_TOOL = "tasks__list_tasks"
+BOARD_TOOL = "tasks__task_board"
 TRACK_TOOL = "tasks__track_task"
 UPDATE_TOOL = "tasks__update_task"
 CORRECTION_TOOL = "tasks__add_correction"
@@ -58,6 +58,6 @@ class TaskBoard:
         if not self._on:
             return {"tasks": [], "context": []}
         try:
-            return await self._hub.call_user_json(LIST_TOOL, {})
+            return await self._hub.call_internal_json(BOARD_TOOL, {})
         except ToolError:
             return {"tasks": [], "context": []}

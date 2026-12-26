@@ -49,6 +49,7 @@ final class Controller {
     /// that found nothing to press or only put the cursor in a text field.
     private var changedScreen = true
     weak var voice: VoiceLink?
+    weak var board: Board?
     private let pointer = ControlPointer()
     /// The app the task works in, kept in front while steps run.
     private var targetApp: NSRunningApplication? {
@@ -115,15 +116,23 @@ final class Controller {
     /// to stay go, and apps get back the settings Groot changed for the task.
     func end() {
         state = .idle
+        board?.comeBack()
         releaseHeld()
         pointer.hide()
         targetApp = nil
+        ControlWindow.statusApp = nil
         // A card left from this question must not answer a later one.
         confirmation?.resolve(.no)
         consent.end()
         overlay.change { $0.endQuestion() }
         if !inSession { Elements.restore() }
     }
+
+    /// The app is up: the pointer follows its setting from now on.
+    func start() { pointer.start() }
+
+    /// The buddy appeared there, or went (nil): with its setting on, the pointer does too.
+    func buddyMoved(to place: BuddyPlace?) { pointer.buddy = place }
 
     /// Whether a confirmation is waiting for the user's answer.
     var isAsking: Bool { confirmation != nil }
@@ -213,10 +222,27 @@ final class Controller {
             return ["ok": true, "note": try await confirm(try Self.string(command, "text"))]
         }
         panel.stepAside()
+        board?.stepAside()
         if action == "zoom" {
             let screen = try await zoom(command)
             try checkActive()
             return ["ok": true, "note": "Zoomed in: coordinates are now pixels of this picture.", "screen": screen]
+        }
+        if !Self.withoutAccessibility.contains(action) && !Permissions.accessibility {
+            throw HelperError("Groot needs Accessibility to act on this Mac: grant it from Groot's menu.")
+        }
+        // Outside apps only the marker moves. Don't raise an app, send a hover
+        // through it or wait for a screen change the marker can't cause.
+        if action == "move", let geometry,
+            let point = try geometry.markerPoint(at: Self.pixel(command), dragging: held.button != nil)
+        {
+            defer { pointer.hide() }
+            try await showPointer(at: point)
+            chosenDisplay = geometry.display
+            if !pointer.stays { try await pause(seconds: 0.6) }
+            var reply: JSON = ["ok": true, "note": "Moved Groot's pointer without sending input to an app."]
+            if command["observe"] as? Bool != false { reply["screen"] = try await screenshot() }
+            return reply
         }
         let before = targetApp
         let note = try await perform(action, command)
@@ -265,9 +291,6 @@ final class Controller {
     }
 
     private func perform(_ action: String, _ command: JSON) async throws -> String {
-        if !Self.withoutAccessibility.contains(action) && !Permissions.accessibility {
-            throw HelperError("Groot needs Accessibility to act on this Mac: grant it from Groot's menu.")
-        }
         if ["type", "key", "key_down"].contains(action) { try await bringForward() }
         switch action {
         case "screenshot":
@@ -299,6 +322,8 @@ final class Controller {
             return windowList()
         case "focus_window":
             return try await focusWindow(app: try Self.string(command, "app"), title: Self.optionalString(command, "title"))
+        case "quit_app":
+            return try await quitApp(try Self.string(command, "name"))
         case "focus":
             return try await focusInfo()
         case "review":
@@ -345,9 +370,14 @@ final class Controller {
             changedScreen = true
         } catch {
             // Not in any window: perhaps a menu's name in the menu bar.
-            guard button == .left, clicks == 1, let menu = try await menu(at: pixel, named: name) else { throw error }
+            guard button == .left, clicks == 1 else { throw error }
+            if let menu = try await menu(at: pixel, named: name) {
+                changedScreen = true
+                return try await open(menu)
+            }
+            guard let icon = try statusIcon(at: pixel, named: name) else { throw error }
             changedScreen = true
-            return try await open(menu)
+            return try await open(icon)
         }
         let decision =
             if pixel == nil, let name { ControlRules.click(original.spot, byName: name) } else {
@@ -364,21 +394,35 @@ final class Controller {
             }
             return try await choose(item)
         }
-        let target = asked ? try await verified(original, at: pixel, named: name) : original
         // Held keys count too: "hold command" then clicks pick several items.
         let flags = KeyCodes.flags(Set((command["modifiers"] as? [String]) ?? [])).union(held.flags)
-        let window = target.window, point = target.point
-        pointer.show(at: point)
         defer { pointer.hide() }
+        try await showPointer(at: original.point)
+        // After the glide, which takes a moment: what the user said yes to must be there still.
+        let target = asked ? try await verified(original, at: pixel, named: name) : original
+        let window = target.window, point = target.point
         // An open menu tracks the real pointer and ignores posted clicks, but
         // its items take a press.
         if button == .left, clicks == 1, flags.isEmpty, let item = target.menuItem { return try await choose(item) }
         let watch = try await watching()
+        // A posted click there may do nothing (closing a Zen window), but every
+        // window's own buttons take a press.
+        if button == .left, clicks == 1, flags.isEmpty, let control = WindowButtons.button(at: point, in: window) {
+            guard MenuBar.press(control) else { throw HelperError("That window's button didn't respond.") }
+            return try await settled(watch, "Clicked.")
+        }
         try Self.post(clicks: clicks, button.down, button.up, at: point, in: window, flags: flags)
         let kind = button == .left ? "" : button == .right ? "Right-" : "Middle-"
         let times = ["", "Double-", "Triple-"][clicks - 1]
         let what = (times.isEmpty ? kind : times + kind.lowercased()) + "clicked"
         return try await settled(watch, (what.prefix(1).uppercased() + what.dropFirst()) + ".")
+    }
+
+    /// Shows Groot's pointer where a step is about to act (gliding there with
+    /// "Always show Groot's pointer" on), then makes sure Esc wasn't pressed meanwhile.
+    private func showPointer(at target: CGPoint) async throws {
+        try await pointer.travel(to: target)
+        try checkActive()
     }
 
     /// Chooses an item of a menu. Never retried: the press may have worked.
@@ -396,6 +440,25 @@ final class Controller {
             throw HelperError("The \(name) menu didn't open.")
         }
         return try await settled(watch, "Opened the \(name) menu.")
+    }
+
+    /// Opens what a status icon shows, without bringing its app to the front:
+    /// that would close it again.
+    private func open(_ icon: MenuBar.StatusIcon) async throws -> String {
+        let watch = try await watching()
+        ControlWindow.statusApp = icon.app.processIdentifier
+        guard MenuBar.press(icon.element) else { throw HelperError("The \(icon.name) status icon didn't respond.") }
+        return try await settled(watch, "Clicked the \(icon.name) status icon.", .opening)
+    }
+
+    /// The status icon a click means: at `pixel`, where no window is, or called `name`.
+    private func statusIcon(at pixel: (x: Int, y: Int)?, named name: String?) throws -> MenuBar.StatusIcon? {
+        if let pixel, let geometry {
+            let seen = try geometry.point(x: pixel.x, y: pixel.y)
+            guard !geometry.windows.contains(where: { $0.frame.contains(seen) }) else { return nil }
+            if let icon = MenuBar.statusIcon(at: seen) { return icon }
+        }
+        return name.flatMap(MenuBar.statusIcon(named:))
     }
 
     /// The menu-bar menu a click means: at `pixel` of the screenshot, where no
@@ -439,15 +502,15 @@ final class Controller {
             guard spot.window.id == hold.window.id else {
                 throw HelperError("The held button is in another window: move within it, or release it first.")
             }
-            pointer.show(at: spot.point)
+            try await showPointer(at: spot.point)
             let watch = try await watching()
             spot.window.post(try spot.window.mouse(hold.button.dragged, at: spot.point, flags: held.flags))
             hold.point = spot.point
             held.button = hold
             return try await settled(watch, "Moved the held \(hold.button.rawValue) button.")
         }
-        pointer.show(at: spot.point)
         defer { pointer.hide() }
+        try await showPointer(at: spot.point)
         let watch = try await watching()
         spot.window.post(try spot.window.mouse(.mouseMoved, at: spot.point, flags: held.flags))
         return try await settled(watch, "Moved the pointer.")
@@ -463,10 +526,11 @@ final class Controller {
         let pixel = try Self.pixel(command)
         let original = try await aim(at: pixel, named: nil)
         let asked = try await check(ControlRules.click(original.spot), in: original.app, original.window)
-        let target = asked ? try await verified(original, at: pixel) : original
         let flags = KeyCodes.flags(Set((command["modifiers"] as? [String]) ?? [])).union(held.flags)
         // The pointer stays shown while the button is held, so the user sees where.
-        pointer.show(at: target.point)
+        try await showPointer(at: original.point)
+        // As for a click: checked again once the pointer is there.
+        let target = asked ? try await verified(original, at: pixel) : original
         let watch = try await watching()
         target.window.post(try target.window.mouse(button.down, at: target.point, flags: flags))
         held.button = HeldButton(button: button, window: target.window, point: target.point)
@@ -514,9 +578,8 @@ final class Controller {
             name, roles: Elements.fields, in: window, near: CGPoint(x: window.frame.midX, y: window.frame.midY))
         let target = try Target(at: found.center, window: window, app: app)
         try await check(ControlRules.click(target.spot), in: app, window)
-        try checkActive()
-        pointer.show(at: found.center)
         defer { pointer.hide() }
+        try await showPointer(at: found.center)
         try Self.post(clicks: 1, .leftMouseDown, .leftMouseUp, at: found.center, in: window)
         // Ready once the field (or something inside it) has the keyboard.
         let element = AXUIElementCreateApplication(app.processIdentifier)
@@ -567,8 +630,8 @@ final class Controller {
         let pause = max(0.001, duration / Double(strokes.count))
         let origin = path[0]
 
-        pointer.show(at: origin)
         defer { pointer.hide() }
+        try await showPointer(at: origin)
         let watch = try await watching()
         // Always have a matching release ready, even on cancellation or Esc.
         var release = try window.mouse(up, at: origin, flags: flags)
@@ -812,6 +875,10 @@ final class Controller {
             $0.activationPolicy == .regular && !listed.contains($0.processIdentifier) && Self.controllable($0) != nil
         }.compactMap(\.localizedName)
         if !others.isEmpty { lines.append("Open, with no window to list: \(others.joined(separator: ", ")).") }
+        let icons = MenuBar.statusIcons().prefix(40).map { icon in
+            icon.name + (icon.text.isEmpty || icon.text == icon.name ? "" : " — “\(Self.clip(icon.text, 80))”")
+        }
+        if !icons.isEmpty { lines.append("Status icons in the menu bar: \(icons.joined(separator: ", ")).") }
         guard !lines.isEmpty else { return "No app windows are open." }
         return (titled ? "" : "Window titles need Screen Recording, so these are apps only.\n")
             + lines.joined(separator: "\n")
@@ -842,14 +909,57 @@ final class Controller {
         }
         let watch = try await watching(everyDisplay: true)
         if let here { Self.show(here) }
+        // Kept even when it fails: a key meant for this app must not reach the one before it.
         targetApp = app
         try await bringForward()
+        if Self.isWindowless(pid) { throw HelperError(Self.windowless(appName)) }
         if title == nil ? !Self.hasWindowShowing(pid) : here == nil {
             guard try await showFromElsewhere(elsewhere, of: pid) else {
                 throw HelperError("Groot couldn't bring that \(appName) window to the front.")
             }
         }
         return try await settled(watch, "Brought \(appName) to the front.")
+    }
+
+    private static func isWindowless(_ pid: pid_t) -> Bool {
+        !hasWindowShowing(pid) && windows(of: pid).isEmpty && titledWindows(of: pid).isEmpty
+    }
+
+    private static func windowless(_ name: String) -> String {
+        "\(name) is running but shows no window to bring to the front. open_app asks it for one, and quit_app "
+            + "quits it as it is."
+    }
+
+    /// Asks an app to quit, as its own Quit does, in front or not and with a
+    /// window or without. Never forced: it may ask about unsaved work, or refuse.
+    private func quitApp(_ name: String) async throws -> String {
+        let running = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
+        let found: String
+        switch AppNames.match(name, among: running.compactMap(\.localizedName)) {
+        case .one(let match): found = match
+        case .several(let names):
+            throw HelperError("Several open apps match “\(name)”: \(names.prefix(8).joined(separator: ", ")). Nothing was quit.")
+        case .none: throw HelperError("\(name) isn't running.")
+        }
+        let apps = running.filter { $0.localizedName == found }
+        for app in apps {
+            if case .refuse(let reason) = ControlRules.quit(app.bundleIdentifier ?? "") { throw HelperError(reason) }
+        }
+        for app in apps { app.terminate() }
+        let end = ContinuousClock.now + .seconds(5)
+        while let open = apps.first(where: { !$0.isTerminated }) {
+            try checkActive()
+            guard ContinuousClock.now < end else {
+                // What it asks has to be seen, and answered there.
+                targetApp = open
+                try? await bringForward()
+                throw HelperError("\(found) hasn't quit: it may be asking about unsaved work. Look at the screen.")
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        // Its windows fade out, and the next app comes forward.
+        try await pause(seconds: 0.3)
+        return "Quit \(found)."
     }
 
     /// The app's windows on the desktop that is showing, its main one first.
@@ -1073,8 +1183,8 @@ final class Controller {
             case "right": (0, -amount)
             default: (-amount, 0)
             }
-        pointer.show(at: point)
         defer { pointer.hide() }
+        try await showPointer(at: point)
         let watch = try await watching()
         window.post(try window.wheel(at: point, vertical: vertical, horizontal: horizontal, flags: held.flags))
         return try await settled(watch, "Scrolled.")
@@ -1421,12 +1531,16 @@ final class Controller {
         let pid = app.processIdentifier
         let inFront = { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid }
         if inFront() { return }
+        // macOS may leave an app with no window behind the one in front.
+        let failure = {
+            HelperError(Self.isWindowless(pid) ? Self.windowless(name) : "Groot couldn't bring \(name) to the front.")
+        }
         let element = AXUIElementCreateApplication(pid)
         guard AXUIElementSetAttributeValue(element, kAXFrontmostAttribute as CFString, kCFBooleanTrue) == .success
-        else { throw HelperError("Groot couldn't bring \(name) to the front.") }
+        else { throw failure() }
         var waited = 0
         while !inFront() {
-            guard waited < 40 else { throw HelperError("Groot couldn't bring \(name) to the front.") }
+            guard waited < 40 else { throw failure() }
             try await Task.sleep(for: .milliseconds(50))
             waited += 1
         }
@@ -1494,14 +1608,23 @@ final class Controller {
         }
         let seen = try geometry.point(x: pixel.x, y: pixel.y)
         guard let window = geometry.windows.first(where: { $0.frame.contains(seen) }) else {
-            throw HelperError("There is no app window at that point.")
+            throw HelperError(
+                "There is no app window at that point."
+                    + (MenuBar.isInBar(seen, displays: Display.all().map(\.bounds))
+                        ? " For the menu bar, shown or hidden, click a menu or a status icon by its name alone, "
+                            + "without a position: list_windows names the status icons." : ""))
         }
         guard let app = NSRunningApplication(processIdentifier: window.pid), let bundleID = app.bundleIdentifier
         else { throw HelperError("Groot couldn't tell which app is at that point.") }
-        if case .refuse(let reason) = ControlRules.app(bundleID) { throw HelperError(reason) }
-        targetApp = app
-        try await bringForward()
-        try await raise(window)
+        if window.layer > 0, window.pid == ControlWindow.statusApp {
+            // Its app stays in the background: coming forward would close it.
+            if case .refuse(let reason) = ControlRules.statusPanel(bundleID) { throw HelperError(reason) }
+        } else {
+            if case .refuse(let reason) = ControlRules.app(bundleID) { throw HelperError(reason) }
+            targetApp = app
+            try await bringForward()
+            try await raise(window)
+        }
         guard let spot = ControlWindow.locate(seen, captured: geometry.windows, current: ControlWindow.visible())
         else { throw HelperError("That window has closed, changed size or is covered. Take a new screenshot.") }
         return try Target(at: spot.point, window: spot.window, app: app)
@@ -1525,6 +1648,13 @@ final class Controller {
     private func aim(at pixel: (x: Int, y: Int)?, named name: String?) async throws -> Target {
         guard let pixel else {
             guard let name else { throw HelperError("A click needs a position or a name.") }
+            // What a status icon opened is over everything else.
+            if let pid = ControlWindow.statusApp, let app = NSRunningApplication(processIdentifier: pid),
+                ControlRules.statusPanel(app.bundleIdentifier ?? "") == .allow,
+                let panel = MenuBar.openMenu(of: pid), let item = try? await Elements.only(name, in: panel)
+            {
+                return try Target(at: item.center, window: panel, app: app)
+            }
             // An open menu is what the app is waiting on.
             if let app = targetApp, let menu = MenuBar.openMenu(of: app.processIdentifier),
                 let item = try? await Elements.only(name, in: menu)
@@ -1555,6 +1685,8 @@ final class Controller {
         else {
             throw HelperError("The target changed before Groot could act.")
         }
+        // Finding it took a moment too.
+        try checkActive()
         return latest
     }
 
@@ -1591,6 +1723,17 @@ struct Geometry {
     let bounds: CGRect
     /// Where the picture's top-left pixel is: the display's corner, or a zoom's.
     let origin: CGPoint
+    /// A point for the marker alone, or nil to use the usual guarded window target.
+    func markerPoint(at pixel: (x: Int, y: Int), dragging: Bool) throws -> CGPoint? {
+        let seen = try point(x: pixel.x, y: pixel.y)
+        if windows.contains(where: { $0.frame.contains(seen) }) {
+            return nil
+        }
+        guard !dragging else {
+            throw HelperError("Move within the window where the button is held, or release it first.")
+        }
+        return seen
+    }
 
     func point(x: Int, y: Int) throws -> CGPoint {
         guard (0..<width).contains(x), (0..<height).contains(y) else {
@@ -1618,23 +1761,38 @@ enum GeometryTests {
         let full = Geometry(
             windows: [], width: 1000, height: 600, pointsPerPixel: 2, display: display, bounds: bounds,
             origin: bounds.origin)
+        let crop = CGPoint(x: bounds.minX + 200, y: bounds.minY + 100)
+        let window = ControlWindow(
+            pid: 42, id: 71, layer: 0, frame: CGRect(origin: crop, size: CGSize(width: 200, height: 200)))
         let zoomed = Geometry(
-            windows: [], width: 400, height: 400, pointsPerPixel: 0.5, display: display, bounds: bounds,
-            origin: CGPoint(x: bounds.minX + 200, y: bounds.minY + 100))
+            windows: [window], width: 400, height: 400, pointsPerPixel: 0.5, display: display, bounds: bounds,
+            origin: crop)
 
         // Act
         let corner = try? full.point(x: 100, y: 50)
         let inZoom = try? zoomed.point(x: 40, y: 20)
         let outside = (try? zoomed.point(x: 400, y: 0)) == nil
+        let desktop = try? full.markerPoint(at: (100, 50), dragging: false)
+        let needsWindow = try? zoomed.markerPoint(at: (40, 20), dragging: false) == nil
+        let drag = try? full.markerPoint(at: (100, 50), dragging: true)
+        let pastEdge = try? full.markerPoint(at: (1000, 50), dragging: false)
         let back = zoomed.pixel(of: CGPoint(x: bounds.minX + 220, y: bounds.minY + 110))
         let ending = Patience.opening.untilChange
+        let control = Controller(panel: Panel(model: PanelModel(seedling: SeedlingModel())))
+        ControlWindow.statusApp = 42
+        control.end()
 
         // Assert
         let checks = [
             ("screenshot pixel to point", corner == CGPoint(x: bounds.minX + 200, y: bounds.minY + 100)),
             ("zoom pixel to point", inZoom == CGPoint(x: bounds.minX + 220, y: bounds.minY + 110)),
             ("zoom refuses pixels past its edge", outside),
+            ("the pointer reaches bare desktop", desktop == corner && desktop != nil),
+            ("an app hover still needs a window target", needsWindow == true),
+            ("a held button cannot move onto the desktop", drag == nil),
+            ("the marker stays inside the screenshot", pastEdge == nil),
             ("point back to zoom pixel", back.x == 40 && back.y == 20),
+            ("the app of a status icon is forgotten with the question", ControlWindow.statusApp == nil),
             (
                 "the last step gets as long to do something, and no longer after it has",
                 ending.react == Patience.opening.react && ending.limit == Patience.opening.limit
@@ -1710,35 +1868,6 @@ private struct Target {
         [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute]
             .lazy.compactMap { AX.string(element, $0) }
             .first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    }
-}
-
-/// Finding an installed app by the name the user would say.
-private enum Apps {
-    private static let folders = [
-        "/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities",
-        NSHomeDirectory() + "/Applications",
-    ]
-
-    /// The app called `name` (or whose name contains it), unless it is off limits.
-    @MainActor static func find(_ name: String) throws -> URL {
-        let wanted = name.lowercased().replacingOccurrences(of: ".app", with: "")
-            .trimmingCharacters(in: .whitespaces)
-        let running = NSWorkspace.shared.runningApplications.first { $0.localizedName?.lowercased() == wanted }
-        let installed = folders.flatMap { folder in
-            ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? [])
-                .filter { $0.hasSuffix(".app") }
-                .map { URL(fileURLWithPath: folder).appendingPathComponent($0) }
-        }
-        let named = { (url: URL) in url.deletingPathExtension().lastPathComponent.lowercased() }
-        guard
-            let url = running?.bundleURL ?? installed.first(where: { named($0) == wanted })
-                ?? installed.first(where: { named($0).contains(wanted) })
-        else { throw HelperError("There is no app called “\(name)” on this Mac.") }
-        if case .refuse(let reason) = ControlRules.app(Bundle(url: url)?.bundleIdentifier ?? "") {
-            throw HelperError(reason)
-        }
-        return url
     }
 }
 

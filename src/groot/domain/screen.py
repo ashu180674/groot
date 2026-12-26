@@ -25,6 +25,7 @@ UNCLEAR = (
     "is covered or off screen",
     "Nothing is focused in",
     "There is no app called",
+    "Several apps match",
 )
 # A 1568-pixel JPEG is well under this once base64-encoded.
 IMAGE_LIMIT = 8_000_000

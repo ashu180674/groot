@@ -5,7 +5,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Awaitable, Sequence
+from collections.abc import Awaitable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import StrEnum
@@ -14,13 +14,27 @@ from groot.agent.asked import asked_for
 from groot.agent.background import BACKGROUND_WORK, BACKGROUND_WORK_SPEC, Background, Front
 from groot.agent.code import RUN_CODE, CodeMode
 from groot.agent.code_run import HANDS_ON, Call, Ran
+from groot.agent.follow import Changed, Follow, Reading
 from groot.agent.instant import Instant, is_browser
 from groot.agent.made import (
     PRETENDED,
     Changes,
+    Kept,
     MadeTools,
     Ready,
     failed_outcome,
+)
+from groot.agent.plan import (
+    PLAN_TASK,
+    SHOW_PLAN,
+    START_OVER_TOKENS,
+    WRITES_DOWN,
+    Plan,
+    noted,
+    reminder,
+    start_over_turn,
+    unfinished_answer,
+    with_reminder,
 )
 from groot.agent.prompt import (
     EXPAND,
@@ -35,6 +49,7 @@ from groot.agent.routing import Scope, selected
 from groot.agent.signatures import required
 from groot.agent.speech import MARKS, QUIET, SILENT, Say, SpokenReply
 from groot.agent.steering import Steering
+from groot.agent.values import to_text
 from groot.agent.writer import WRITINGS, Job, Written
 from groot.config import Effort
 from groot.domain.intent import in_own_words
@@ -62,7 +77,7 @@ from groot.llm.base import (
 from groot.storage.actions import ActionStore, PendingAction
 from groot.storage.trace import NO_TRACE, Trace
 from groot.storage.writes import Write, WriteLog, ref_of
-from groot.tools.hub import SEPARATOR, RegisteredTool, ToolHub
+from groot.tools.hub import SEPARATOR, WHOLE_RESULT_LIMIT, RegisteredTool, ToolHub
 
 log = logging.getLogger(__name__)
 
@@ -97,6 +112,8 @@ class AgentRun:
     # The closing line the latest tool call carried, if it was a step on the Mac
     # that worked: when no other call follows it, the task ends there.
     finished: str | None = None
+    # The plan of a long task, once the model has made one (agent/plan.py).
+    plan: Plan | None = None
     # What the user answered the latest step's card with, in their own words.
     replied: str = ""
     # A tool was made or changed for this question: one is enough.
@@ -208,6 +225,7 @@ TRACED_CHARS = 20_000
 COMPUTER = "computer"
 SCREENSHOT = f"{COMPUTER}{SEPARATOR}screenshot"
 REMEMBER = "memory__remember"
+DRAW = "whiteboard__show"
 
 # Words that ask Groot to say something back: such a reply is always spoken.
 _ASKS_TO_HEAR = re.compile(
@@ -225,6 +243,8 @@ class AgentLoop:
         writes: WriteLog,
         max_rounds: int,
         control_rounds: int | None = None,
+        planned_rounds: int | None = None,
+        start_over_tokens: int = START_OVER_TOKENS,
         trace: Trace = NO_TRACE,
         learns: bool = False,
         code: CodeMode | None = None,
@@ -232,6 +252,8 @@ class AgentLoop:
     ) -> None:
         """`control_rounds` is the budget once a run starts a task on the Mac,
         one round per step; without it a task gets `max_rounds` like a question.
+        `planned_rounds` is the budget once the model has planned a long task, whose
+        transcript starts over from the plan past `start_over_tokens`.
         `learns` says lasting facts are saved from the user's words afterwards.
         `code`, when given, has the tools the model calls from code it writes, and
         `made` the tools it made to keep."""
@@ -241,12 +263,16 @@ class AgentLoop:
         self._writes = writes
         self._max_rounds = max_rounds
         self._control_rounds = max(max_rounds, control_rounds or max_rounds)
+        self._planned_rounds = max(self._control_rounds, planned_rounds or 0)
+        self._start_over_tokens = start_over_tokens
         self._trace = trace
         self._learns = learns
         self._code = code
         self._made = made
         # The runs that go on while the user does something else.
         self.background = Background()
+        # What follows from a change of Groot's own data (core/board.py).
+        self.follow: Follow | None = None
 
     @property
     def provider(self) -> BaseLLMProvider:
@@ -276,6 +302,7 @@ class AgentLoop:
                 scope=scope,
                 code_tools=code.index if code else "",
                 made_tools=self.made_index if self._made else None,
+                board=self._hub.get(DRAW) is not None,
             ),
             tools=selected(tools, scope),
             effort=effort,
@@ -306,6 +333,7 @@ class AgentLoop:
         overhearing: bool = False,
         progress: AgentRun | None = None,
         front: Front | None = None,
+        away: bool = False,
     ) -> AgentRun:
         """Answer one question, the first in `conversation` or a follow-up.
 
@@ -322,6 +350,7 @@ class AgentLoop:
         `overhearing` says the words were heard without Groot's name: when they
         weren't meant for it, the run ends as OVERHEARD. `front` says whether the
         user still waits for it, or has turned to something else (agent/background.py).
+        `away` says that they asked from a chat app and don't see the Mac.
         """
         image = None
         if screen is not None and screen.image_base64:
@@ -349,20 +378,12 @@ class AgentLoop:
             earlier=earlier,
             recap=recap,
             overhearing=overhearing,
+            away=away,
         )
+        captured = image
         if look_first and can_control and image is None:
-            seen = await self._execute(
-                ToolCall("look-first", SCREENSHOT, {}),
-                state,
-                run,
-                can_fill=False,
-                can_control=True,
-                now=now,
-                request_id=request_id,
-            )
-            if not seen.is_error and seen.image is not None:
-                image = seen.image
-                asked += f"\n\n{SCREEN_NOW}\n{seen.content}"
+            note, image = await self._look(state, run, now, request_id)
+            asked += note
         session.add_user_text(asked, image)
         run.images += int(image is not None)
         conversation.questions += 1
@@ -374,7 +395,7 @@ class AgentLoop:
         # Everything the user has asked for in this run: corrections join it.
         wanted = question
         rounds = 0
-        while rounds < (self._control_rounds if run.controlled else self._max_rounds):
+        while rounds < self._budget(run) and not (run.plan and run.plan.stuck):
             rounds += 1
             if steer.paused:
                 with run.timings.measure(PAUSED):
@@ -393,7 +414,8 @@ class AgentLoop:
                     held=lambda: steer.followed,
                     overhearing=overhearing and rounds == 1,
                 )
-                if say is not None
+                # With parts still to do, an answer may not be the last word.
+                if say is not None and not (run.plan and run.plan.left)
                 else None
             )
             with run.timings.measure(MODEL):
@@ -480,6 +502,45 @@ class AgentLoop:
                         outcomes[index] = replace(outcome, image=None)
                     previous_image = outcome.image
                 run.images += sum(o.image is not None for o in outcomes)
+                written_down = all(call.name in WRITES_DOWN for call in turn.tool_calls)
+                if (
+                    written_down
+                    and not failed
+                    and run.plan
+                    and run.plan.left
+                    and conversation.tokens > self._start_over_tokens
+                ):
+                    # Everything the model has seen is in the plan by now.
+                    task = await self._written_down(run.plan)
+                    if task is not None:
+                        # In the background it has nothing to do with the Mac.
+                        there = not front.left
+                        asked = build_user_turn(
+                            wanted,
+                            now,
+                            screen,
+                            can_fill=can_fill and there,
+                            can_control=can_control and there,
+                            task_id=run.plan.task_id,
+                            earlier=earlier,
+                            recap=recap or conversation.history(),
+                        )
+                        session, previous_image = await self._start_over(
+                            conversation,
+                            start_over_turn(_widened(asked, run), task),
+                            captured,
+                            run,
+                            now,
+                            request_id,
+                            look=run.controlled and can_control and there,
+                        )
+                        first_turn = True
+                        continue
+                if run.plan and not written_down:
+                    run.plan.quiet += 1
+                told = reminder(run.plan, self._budget(run) - rounds)
+                if told and self._can_plan(conversation.scope):
+                    with_reminder(outcomes, told)
                 session.add_tool_outcomes(outcomes)
                 if closing is not None:
                     return self._finish(run, Outcome.OK, QUIET_MARK + closing, wanted)
@@ -495,6 +556,15 @@ class AgentLoop:
                 # Nor are they the user's own words for a fact to remember.
                 del state.said[state.now_from :]
                 return run
+            if (
+                run.plan
+                and turn.stop is StopReason.END
+                and rounds < self._budget(run)
+                and (told := run.plan.press_on(turn.text))
+            ):
+                self._trace.step(request_id, "plan", "goes on", detail={"left": run.plan.left})
+                session.add_user_text(told)
+                continue
             run.streamed = spoken is not None and spoken.finish(turn.text)
             if turn.stop is StopReason.REFUSAL:
                 return self._finish(run, Outcome.REFUSED, turn.text, wanted)
@@ -502,7 +572,73 @@ class AgentLoop:
                 return self._finish(run, Outcome.TRUNCATED, turn.text, wanted)
             return self._finish(run, Outcome.OK, turn.text, wanted)
 
-        return self._finish(run, Outcome.MAX_ROUNDS, "", wanted)
+        ending = unfinished_answer(run.plan) if run.plan and run.plan.left else ""
+        return self._finish(run, Outcome.MAX_ROUNDS, ending, wanted)
+
+    def _can_plan(self, scope: Scope) -> bool:
+        """Whether the model of a conversation of this scope has the tool to plan with."""
+        return any(spec.name == PLAN_TASK for spec in selected(self._hub.specs(), scope))
+
+    def _budget(self, run: AgentRun) -> int:
+        """The rounds this run may take: more for a task on the Mac, most for a planned one."""
+        if run.plan:
+            return self._planned_rounds
+        return self._control_rounds if run.controlled else self._max_rounds
+
+    async def _look(
+        self, state: RunState, run: AgentRun, now: datetime, request_id: str
+    ) -> tuple[str, ImageInput | None]:
+        """The Mac's screen as it is now, for the next user turn: its note and picture."""
+        seen = await self._execute(
+            ToolCall("look-first", SCREENSHOT, {}),
+            state,
+            run,
+            can_fill=False,
+            can_control=True,
+            now=now,
+            request_id=request_id,
+        )
+        if seen.is_error or seen.image is None:
+            return "", None
+        return f"\n\n{SCREEN_NOW}\n{seen.content}", seen.image
+
+    async def _written_down(self, plan: Plan) -> dict[str, object] | None:
+        try:
+            return await self._hub.call_internal_json(SHOW_PLAN, {"task_id": plan.task_id})
+        except ToolError as exc:
+            # The long transcript still holds everything: go on with that.
+            log.warning("a plan could not be read (%s)", type(exc).__name__)
+            return None
+
+    async def _start_over(
+        self,
+        conversation: Conversation,
+        told: str,
+        captured: ImageInput | None,
+        run: AgentRun,
+        now: datetime,
+        request_id: str,
+        *,
+        look: bool,
+    ) -> tuple[LLMSession, ImageInput | None]:
+        """Goes on with a planned task in an empty transcript: `told` is the request with
+        its context and the plan with what was found. With them goes the screen, as it is
+        now with `look`, else as the user `captured` it. What the conversation was exposed
+        to stays."""
+        image = captured
+        if look:
+            note, seen = await self._look(conversation.state, run, now, request_id)
+            told, image = told + note, seen or captured
+        fresh = self.start(
+            conversation.profile, effort=conversation.effort, scope=conversation.scope
+        )
+        conversation.session = fresh.session
+        conversation.session.add_user_text(told, image)
+        run.images += int(image is not None)
+        self._trace.step(
+            request_id, "plan", "transcript shortened", detail={"tokens": conversation.tokens}
+        )
+        return conversation.session, image
 
     async def _run_calls(
         self,
@@ -786,18 +922,76 @@ class AgentLoop:
         if self._made is None:
             raise ToolError("made tools are off")
         await self._made.refresh()
-        run = AgentRun()
-        inner = self._from_code(
-            f"made-{tool_id}",
-            RunState(read_untrusted=tainted),
-            run,
-            Steering(),
-            now,
-            request_id,
-            changes=Changes.REFUSE if unattended else Changes.ASK,
-        )
         tool = await self._made.find(tool_id=tool_id)
-        return await self._made.run(tool, arguments, f"made-{tool_id}", inner), run
+        return await self._run_kept(
+            self._made,
+            tool,
+            arguments,
+            RunState(read_untrusted=tainted),
+            now=now,
+            request_id=request_id,
+            unattended=unattended,
+        )
+
+    async def _run_kept(
+        self,
+        made: MadeTools,
+        tool: Kept,
+        arguments: Mapping[str, object],
+        state: RunState,
+        *,
+        now: datetime,
+        request_id: str,
+        unattended: bool,
+    ) -> tuple[Ran, AgentRun]:
+        run = AgentRun()
+        changes = Changes.REFUSE if unattended else Changes.ASK
+        call_id = f"made-{tool.id}"
+        inner = self._from_code(call_id, state, run, Steering(), now, request_id, changes=changes)
+        return await made.run(tool, arguments, call_id, inner), run
+
+    async def read_live(
+        self, name: str, arguments: dict[str, object], *, now: datetime, request_id: str
+    ) -> Reading:
+        """What a tool returns now, for the user's eyes and not for the model: a made
+        tool, or one that only reads. Through the same checks as any call, and as on a
+        timer nobody is there to say yes, so nothing is changed."""
+        state = RunState()
+        if SEPARATOR not in name:
+            try:
+                if self._made is None:
+                    raise ToolError(f"there is no tool {name!r}")
+                tool = await self._made.find(name=name)
+                ran, _ = await self._run_kept(
+                    self._made,
+                    tool,
+                    arguments,
+                    state,
+                    now=now,
+                    request_id=request_id,
+                    unattended=True,
+                )
+                failed, content = ran.outcome.is_error, ran.outcome.content
+                if not failed:
+                    content = to_text(ran.value, WHOLE_RESULT_LIMIT)
+            except ToolError as exc:
+                failed, content = True, str(exc)
+            return Reading(content, failed=failed, untrusted=state.read_untrusted)
+        if (reads := self._hub.get(name)) is None:
+            return Reading(f"there is no tool {name!r}", failed=True)
+        if reads.permission is not PermissionLevel.READ:
+            return Reading(f"{name} doesn't only read: it can't be live", failed=True)
+        outcome = await self._execute(
+            ToolCall("live", name, arguments),
+            state,
+            AgentRun(),
+            can_fill=False,
+            can_control=False,
+            now=now,
+            request_id=request_id,
+            whole=True,
+        )
+        return Reading(outcome.content, failed=outcome.is_error, untrusted=state.read_untrusted)
 
     async def made_changed(self) -> None:
         """The user changed the made tools: later conversations are told."""
@@ -1113,6 +1307,7 @@ class AgentLoop:
         )
         if tool.server.untrusted(tool.tool_name):
             state.read_untrusted = True
+        more = ""
         if controlling:
             # Clicks and keys change nothing Groot keeps: the request log
             # counts them by tool name, and there is nothing for history.
@@ -1122,6 +1317,15 @@ class AgentLoop:
                 run.replied = result.said
                 self._trace.step(request_id, "answered", call.name, detail={"said": result.said})
         elif tool.permission is not PermissionLevel.READ and not result.is_error:
+            if tool.permission is PermissionLevel.PRIVATE_WRITE and self.follow is not None:
+                followed = await self.follow(
+                    Changed(tool, call.arguments, result.content, now, request_id)
+                )
+                state.read_untrusted = state.read_untrusted or followed.untrusted
+                if followed.failed:
+                    return ToolOutcome(call.id, followed.line, is_error=True)
+                more = followed.line
+            run.plan = noted(run.plan, call.name, call.arguments, result.content)
             # Ran without asking: kept for `groot history`, by kind and id only.
             self._writes.record(
                 Write(
@@ -1138,7 +1342,8 @@ class AgentLoop:
             # The client types this after the answer arrives; it never submits.
             run.fills.append(json.loads(result.content)["fill"])
             return ToolOutcome(call.id, "The text will be typed into the user's field.")
-        return ToolOutcome(call.id, result.content, is_error=result.is_error, image=result.image)
+        content = f"{result.content}\n{more}" if more else result.content
+        return ToolOutcome(call.id, content, is_error=result.is_error, image=result.image)
 
     async def _user_asked(
         self,
@@ -1265,6 +1470,7 @@ def _ends_here(run: AgentRun, steer: Steering, wanted: str) -> bool:
         run.finished is not None
         and not (steer.stopped or steer.corrected or steer.paused)
         and not run.proposals
+        and not (run.plan and run.plan.left)
         and _ASKS_TO_HEAR.search(wanted) is None
     )
 

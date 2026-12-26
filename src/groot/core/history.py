@@ -36,6 +36,8 @@ LABELS = {
     "toolbox__delete_tool": "Deleted a tool",
     "toolbox__schedule_tool": "Put a tool on a timer",
     "toolbox__cancel_timer": "Cancelled a tool's timer",
+    "whiteboard__show": "Drew on the board",
+    "whiteboard__clear": "Changed what is on the board",
     "desk__fill_field": "Typed into a field",
     "rules__create_hold": "Added a hold",
     "rules__remove_hold": "Removed a hold",
@@ -51,6 +53,7 @@ _LISTS = (
     ("todos__list_todos", "todos", "text"),
     ("memory__list_memories", "facts", "fact"),
     ("toolbox__show_tools", "tools", "name"),
+    ("whiteboard__look", "cards", "title"),
 )
 
 GONE = "(no longer listed)"
@@ -122,7 +125,7 @@ class History:
         # Confirmed writes are already stored in full: show what ran, title first.
         args = action.arguments
         if action.tool.startswith("toolbox__save_tool"):
-            # Not its script: Settings, Made by Groot has that.
+            # Not its script: Tools on the board has that.
             args = {k: args[k] for k in ("name", "purpose", "sites", "folders") if k in args}
         first = [k for k in _ARGUMENT_ORDER if k in args]
         keys = first + sorted(k for k in args if k not in _ARGUMENT_ORDER)

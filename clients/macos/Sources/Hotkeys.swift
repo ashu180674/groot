@@ -6,7 +6,7 @@ import Carbon.HIToolbox
 
 final class Hotkeys {
     enum Key: UInt32, CaseIterable {
-        case talk = 1, type, talkScreen, todos, buddy, escape, session
+        case talk = 1, type, talkScreen, todos, buddy, escape, session, board
     }
 
     private var refs: [Key: EventHotKeyRef] = [:]
@@ -48,6 +48,7 @@ final class Hotkeys {
         claim(.talkScreen, keyCode: kVK_ANSI_S, character: "s", modifiers: optionKey | shiftKey, label: "⌥⇧S")
         claim(.type, keyCode: kVK_Space, character: " ", modifiers: optionKey | shiftKey, label: "⌥⇧Space")
         claim(.todos, keyCode: kVK_ANSI_T, character: "t", modifiers: optionKey | shiftKey, label: "⌥⇧T")
+        claim(.board, keyCode: kVK_ANSI_W, character: "w", modifiers: optionKey | shiftKey, label: "⌥⇧W")
         claim(.buddy, keyCode: kVK_ANSI_B, character: "b", modifiers: optionKey | shiftKey, label: "⌥⇧B")
     }
 

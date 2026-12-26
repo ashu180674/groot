@@ -1,5 +1,6 @@
 """Composition root: the one place that wires settings, storage, tools, model and jobs."""
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
@@ -10,8 +11,11 @@ from functools import partial
 from groot.agent.code import CodeMode, kept_for_code
 from groot.agent.loop import AgentLoop
 from groot.agent.made import SAVE_TOOL, MadeTools
+from groot.agent.plan import START_OVER_TOKENS
 from groot.config import Settings
 from groot.core.actions import ActionExecutor
+from groot.core.board import Board
+from groot.core.chat import Chat
 from groot.core.events import JobName
 from groot.core.finished import Finished
 from groot.core.handler import EventHandler
@@ -25,10 +29,14 @@ from groot.core.jobs.mail_alerts import MailAlertJob
 from groot.core.jobs.purge import PurgeJob
 from groot.core.jobs.reminders import ReminderJob
 from groot.core.memories import Memories
+from groot.core.privacy import Privacy
+from groot.core.reminders import ReminderList
 from groot.core.tasks import TaskBoard
 from groot.core.todos import TodoList
 from groot.core.toolbox import Toolbox, after_confirming
-from groot.errors import ConfigError
+from groot.core.workspaces import Workspaces
+from groot.errors import ChatError, ConfigError
+from groot.integrations.google.files import GoogleFiles
 from groot.llm.base import StructuredModel
 from groot.llm.openai_compatible import local_text_provider
 from groot.llm.registry import build_provider, build_writer
@@ -53,17 +61,25 @@ class Services:
     request_log: RequestLog
     actions: ActionExecutor
     todos: TodoList
+    reminders: ReminderList
     tasks: TaskBoard
     history: History
     memories: Memories
     toolbox: Toolbox
+    privacy: Privacy
+    workspaces: Workspaces
     finished: Finished
+    board: Board
 
 
 @asynccontextmanager
 async def open_hub(settings: Settings) -> AsyncIterator[ToolHub]:
     registry = load_registry(settings.servers_file, settings.added_servers_path)
-    async with ToolHub.from_specs(registry.active()) as hub:
+    async with ToolHub.from_specs(
+        registry.active(),
+        auth_dir=settings.mcp_auth_dir,
+        google=GoogleFiles.from_settings(settings).signer,
+    ) as hub:
         for name, reason in hub.problems.items():
             # Names and reasons only: never a server's env or headers.
             log.warning("skipped MCP server or tool %s: %s", name, reason)
@@ -217,6 +233,8 @@ async def open_services(settings: Settings) -> AsyncIterator[Services]:
                     writes=writes,
                     max_rounds=settings.max_tool_rounds,
                     control_rounds=settings.control_max_steps,
+                    planned_rounds=settings.planned_max_steps,
+                    start_over_tokens=settings.context_token_budget or START_OVER_TOKENS,
                     trace=trace,
                     learns=settings.learns and settings.scheduler_enabled,
                     code=code_mode(settings, hub, sandbox),
@@ -230,14 +248,18 @@ async def open_services(settings: Settings) -> AsyncIterator[Services]:
                         notifier=notifier,
                         quiet_hours=settings.quiet_window,
                     )
-                board = TaskBoard(hub)
+                tasks = TaskBoard(hub)
+                board = Board(hub, agent.read_live, settings.tz)
+                hub.on_change, agent.follow = board.changed, board.follow
+                stack.push_async_callback(board.close)
+                workspaces = Workspaces(hub, settings.workspace_files)
                 finished = Finished()
                 handler = EventHandler(
                     settings,
                     agent,
                     request_log,
                     jobs,
-                    board,
+                    tasks,
                     trace,
                     journal,
                     local=local,
@@ -256,7 +278,8 @@ async def open_services(settings: Settings) -> AsyncIterator[Services]:
                         then=after_confirming(agent),
                     ),
                     todos=TodoList(hub),
-                    tasks=board,
+                    reminders=ReminderList(hub),
+                    tasks=tasks,
                     history=History(hub, writes, action_store),
                     memories=memories,
                     toolbox=Toolbox(
@@ -265,10 +288,47 @@ async def open_services(settings: Settings) -> AsyncIterator[Services]:
                         works=made is not None,
                         why_not=_why_none_run(settings, sandbox),
                     ),
+                    privacy=Privacy(
+                        settings,
+                        hub,
+                        workspaces,
+                        journal,
+                        trace,
+                        handler.forget_conversation,
+                    ),
+                    workspaces=workspaces,
                     finished=finished,
+                    board=board,
                 )
     finally:
         conn.close()
+
+
+async def talk_on_discord(settings: Settings, services: Services) -> None:
+    """The user's chat with Groot on Discord, for as long as the service runs. Whatever
+    goes wrong with it stays in it: the rest of Groot goes on."""
+    # Loaded only by those who use it: it brings an HTTP client of its own.
+    from groot.integrations.discord.bot import DiscordBot
+
+    bot = DiscordBot(settings.discord_bot_token.get_secret_value(), settings.discord_seen_path)
+    chat = Chat(
+        services.handler,
+        services.actions,
+        services.finished,
+        bot,
+        tz=settings.tz,
+        client="discord",
+    )
+    telling = asyncio.create_task(chat.tell_finished())
+    try:
+        await bot.run(chat)
+    except ChatError as exc:
+        log.error("Discord is off until Groot restarts: %s", exc)
+    except Exception:
+        log.exception("Discord is off until Groot restarts")
+    finally:
+        telling.cancel()
+        await asyncio.gather(telling, return_exceptions=True)
 
 
 def _why_none_run(settings: Settings, sandbox: Sandbox | None) -> str:

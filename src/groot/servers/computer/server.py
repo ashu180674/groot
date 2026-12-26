@@ -64,6 +64,22 @@ KEY_NAMES = (
 _PUNCTUATION = r"\[\],./;'\-=`\\"
 KEY_PATTERN = rf"^({'|'.join(KEY_NAMES)}|f([1-9]|1[0-2])|[a-z0-9{_PUNCTUATION}])$"
 # hold_key also takes a modifier on its own (hold shift while clicking).
+# Shortcuts macOS answers itself. The helper's keys go to one app and never to the
+# system, so these would do nothing, or something else in that app: what to call instead.
+_OPEN_APPS = "To find or open an app, call open_app with its name"
+_FIND_FILES = "To find a file, open_app Finder, press command+f and type its name"
+_WINDOWS = (
+    "To switch apps, windows or desktops, call focus_window (list_windows shows what is open)"
+)
+_CAPTURE = "To see the screen, call screenshot"
+SYSTEM_SHORTCUTS: dict[frozenset[str], str] = {
+    frozenset({"command", "space"}): f"{_OPEN_APPS}. {_FIND_FILES}",
+    frozenset({"command", "option", "space"}): _FIND_FILES,
+    frozenset({"command", "tab"}): _WINDOWS,
+    frozenset({"command", "shift", "tab"}): _WINDOWS,
+    **{frozenset({"control", arrow}): _WINDOWS for arrow in ("up", "down", "left", "right")},
+    **{frozenset({"command", "shift", digit}): _CAPTURE for digit in "345"},
+}
 HOLD_PATTERN = KEY_PATTERN.replace("^(", "^(command|shift|option|control|", 1)
 COLOR_PATTERN = r"^(red|green|blue|yellow|orange|purple|white|black|#[0-9a-fA-F]{6})$"
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
@@ -199,6 +215,11 @@ class FocusWindowStep(_Step):
     title: WindowTitle | None = None
 
 
+class QuitAppStep(_Step):
+    action: Literal["quit_app"]
+    name: AppName
+
+
 type BatchStep = Annotated[
     ClickStep
     | MoveStep
@@ -213,12 +234,13 @@ type BatchStep = Annotated[
     | WaitForStep
     | OpenAppStep
     | OpenUrlStep
-    | FocusWindowStep,
+    | FocusWindowStep
+    | QuitAppStep,
     Field(discriminator="action"),
 ]
 # Steps that put another window in front: positions read off the last
 # screenshot mean nothing after one.
-_OPENS = (OpenAppStep, OpenUrlStep, FocusWindowStep)
+_OPENS = (OpenAppStep, OpenUrlStep, FocusWindowStep, QuitAppStep)
 
 
 def build_server(helper: Helper) -> MCPServer:
@@ -278,7 +300,8 @@ def build_server(helper: Helper) -> MCPServer:
         nearest (x, y). Leave it out for an unlabelled icon or a spot in a picture.
         `element` without x and y clicks the only control with that label, seen or
         not: it clicks nothing if there are several or none. Menus work the same way:
-        click "File" or "Apple menu" in the menu bar, then the item in it.
+        click "File" or "Apple menu" in the menu bar, then the item in it. So do the
+        status icons at its right: click one by its app's name, without x and y.
 
         A click on a button such as Send, Buy, Pay, Delete, Post or Shut Down first
         asks the user; if they say no, the click does not happen.
@@ -300,9 +323,10 @@ def build_server(helper: Helper) -> MCPServer:
 
     @server.tool()
     async def move_pointer(x: Coordinate, y: Coordinate) -> CallToolResult:
-        """Hover Groot's pointer at (x, y) to show a tooltip or open a hover menu.
-        While a button is held (mouse_down), this drags. The user's own pointer
-        never moves."""
+        """Move Groot's pointer anywhere in the latest screenshot, including the
+        desktop. Outside app windows this only shows the pointer. In apps it can
+        reveal a tooltip or hover menu. With a button held, this drags within the
+        same window. The user's own pointer never moves."""
         return await step({"action": "move", "x": x, "y": y})
 
     @server.tool()
@@ -347,16 +371,16 @@ def build_server(helper: Helper) -> MCPServer:
     async def press_key(
         key: Key, modifiers: Modifiers | None = None, done: Done | None = None
     ) -> CallToolResult:
-        """Press one key in the task app, with modifiers held: "return", "tab", "escape", "space",
-        "delete", arrows ("up"...), "home", "end", "page_up", "page_down", "f1"-"f12",
-        or a letter, digit or one of [ ] , . / ; ' - = ` \\ (with "command" for
-        shortcuts like command+l).
+        """Press one key in the task app, never in macOS itself, with modifiers held:
+        "return", "tab", "escape", "space", "delete", arrows ("up"...), "home", "end",
+        "page_up", "page_down", "f1"-"f12", or a letter, digit or one of [ ] , . / ; ' - = ` \\
+        (with "command" for shortcuts like command+l).
 
         Return in a messaging or mail app, which sends, first asks the user, as
-        does quitting an app or deleting files in Finder.
+        does emptying the Bin or deleting files for good in Finder.
         """
         return await step(
-            {"action": "key", "key": key, "modifiers": sorted(set(modifiers or []))}, done
+            key_command(KeyStep(action="press_key", key=key, modifiers=modifiers)), done
         )
 
     @server.tool()
@@ -439,8 +463,8 @@ def build_server(helper: Helper) -> MCPServer:
         opening a page, waiting for its search field, typing in it and pressing
         return. Each step is an object with "action" (click, move_pointer,
         type_text, press_key, scroll, hold_key, release_key, mouse_down, mouse_up,
-        wait, wait_for, open_app, open_url, focus_window) and that tool's
-        arguments. After opening an app, a page or a window in it, click and type
+        wait, wait_for, open_app, open_url, focus_window, quit_app) and
+        that tool's arguments. After opening an app, a page or a window in it, click and type
         by name (`element`, `field`): positions belong to the old screen. It stops
         at the first step that fails and shows the screen then. Every step goes
         through the same checks as on its own."""
@@ -478,7 +502,9 @@ def build_server(helper: Helper) -> MCPServer:
 
     @server.tool()
     async def open_app(name: AppName, done: Done | None = None) -> CallToolResult:
-        """Open an app by name and bring it to the front, such as "Google Chrome" or "Notes"."""
+        """Find an installed app by its name, or part of it, and bring it to the front, such
+        as "Google Chrome" or "Notes". It searches where Spotlight does. When several fit or
+        none does, it opens nothing and names the likely ones."""
         return await step(app_command(OpenAppStep(action="open_app", name=name)), done)
 
     @server.tool()
@@ -504,7 +530,8 @@ def build_server(helper: Helper) -> MCPServer:
     @server.tool()
     async def list_windows() -> CallToolResult:
         """The windows open on every display and desktop (Spaces), numbered, with
-        their app, title and where they are. No screenshot."""
+        their app, title and where they are, and the menu bar's status icons with
+        the text they show. No screenshot."""
         return await note({"action": "windows"})
 
     @server.tool()
@@ -517,6 +544,13 @@ def build_server(helper: Helper) -> MCPServer:
         return await step(
             window_command(FocusWindowStep(action="focus_window", app=app, title=title)), done
         )
+
+    @server.tool()
+    async def quit_app(name: AppName, done: Done | None = None) -> CallToolResult:
+        """Quit an open app by its name, only when the user asked: in front or not, and
+        with no window too. It asks about unsaved work itself: if it hasn't quit,
+        look at the screen and leave that answer to the user."""
+        return await step(quit_command(QuitAppStep(action="quit_app", name=name)), done)
 
     @server.tool()
     async def read_focus() -> CallToolResult:
@@ -650,6 +684,16 @@ def type_command(step: TypeStep) -> dict[str, Any]:
     return command
 
 
+def key_command(step: KeyStep) -> dict[str, Any]:
+    held = sorted(set(step.modifiers or []))
+    if instead := SYSTEM_SHORTCUTS.get(frozenset({*held, step.key})):
+        raise ToolError(
+            f"not pressed: {'+'.join([*held, step.key])} belongs to macOS, and keys "
+            f"reach only the app you work in. {instead}"
+        )
+    return {"action": "key", "key": step.key, "modifiers": held}
+
+
 def scroll_command(step: ScrollStep) -> dict[str, Any]:
     if (step.x is None) != (step.y is None):
         raise ToolError("give both x and y, or neither")
@@ -676,6 +720,10 @@ def window_command(step: FocusWindowStep) -> dict[str, Any]:
     if step.title is not None:
         command["title"] = clean_typed(step.title)
     return command
+
+
+def quit_command(step: QuitAppStep) -> dict[str, Any]:
+    return {"action": "quit_app", "name": step.name.strip()}
 
 
 def wait_for_command(step: WaitForStep) -> dict[str, Any]:
@@ -716,11 +764,7 @@ def batch_command(step: BatchStep) -> dict[str, Any]:
         case MoveStep():
             return {"action": "move", "x": step.x, "y": step.y}
         case KeyStep():
-            return {
-                "action": "key",
-                "key": step.key,
-                "modifiers": sorted(set(step.modifiers or [])),
-            }
+            return key_command(step)
         case HoldKeyStep():
             return {"action": "key_down", "key": step.key}
         case ReleaseKeyStep():
@@ -744,6 +788,8 @@ def batch_command(step: BatchStep) -> dict[str, Any]:
             return url_command(step)
         case FocusWindowStep():
             return window_command(step)
+        case QuitAppStep():
+            return quit_command(step)
 
 
 def ending(command: dict[str, Any], done: str | None) -> dict[str, Any]:

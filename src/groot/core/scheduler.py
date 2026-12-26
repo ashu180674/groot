@@ -56,7 +56,7 @@ def schedules_from(settings: Settings) -> list[Schedule]:
         schedules.append(
             Schedule("mail_alerts", every=timedelta(minutes=settings.alert_interval_minutes))
         )
-    if settings.notify_channel != "none":
+    if settings.notify_destinations:
         # Reminders and heads-ups need somewhere to arrive.
         schedules.append(Schedule("reminders", every=REMINDER_CHECK))
         if settings.heads_ups_per_day > 0:

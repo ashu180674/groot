@@ -1,6 +1,7 @@
 import argparse
 import json
 import logging
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -12,8 +13,10 @@ from groot.cli import (
     _parser,
     _worth_logging,
     cmd_ask,
+    cmd_board,
     cmd_client_settings,
     cmd_confirm,
+    cmd_reminders,
     cmd_tasks,
     cmd_tools,
 )
@@ -97,8 +100,9 @@ RATE_TOOL = {
 class Service:
     """Stands in for the running service and keeps what was asked of it."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, reminders: object = None) -> None:
         self.asked: list[tuple[str, str, object]] = []
+        self._reminders = reminders
         monkeypatch.setattr(client, "request", self._request)
 
     def _request(
@@ -107,6 +111,8 @@ class Service:
         if (method, path) == ("GET", "/tools"):
             gone = {"id": "e5f6a7b8", "name": "dice", "purpose": "Rolls a die."}
             return {"tools": [RATE_TOOL], "deleted": [gone], "why_not": ""}
+        if (method, path) == ("GET", "/reminders"):
+            return self._reminders
         self.asked.append((method, path, payload))
         return {"status": "executed", "output": "first\nsecond"}
 
@@ -183,6 +189,7 @@ def test_finished_work_is_asked_for_by_this_device_after_the_last_told(
     [
         ("/finished?device=0f&wait=25", 200, False),
         ("/finished?device=0f&wait=25", 500, True),
+        ("/board?after=a-1&wait=25", 200, False),
         ("/events", 200, True),
     ],
 )
@@ -216,6 +223,44 @@ def test_a_task_in_the_background_is_stopped(
     # Assert
     assert service.asked == [("POST", "/tasks/t1a2b3/stop", None)]
     assert capsys.readouterr().out == "Stopped.\n"
+
+
+def test_reminders_are_listed_with_when_they_repeat(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Arrange
+    once = {"id": "r1", "text": "Call the bank", "at": "Fri 09 Jan 2026 17:00"}
+    often = {
+        "id": "r2",
+        "text": "Stretch",
+        "at": "Mon 05 Jan 2026 11:00",
+        "repeats": "every weekday at 11:00",
+        "until": "2026-01-30",
+    }
+    Service(monkeypatch, [once, often])
+
+    # Act
+    cmd_reminders(settings, _parser().parse_args(["reminders"]))
+
+    # Assert
+    assert capsys.readouterr().out.splitlines() == [
+        "[r1] Call the bank  (Fri 09 Jan 2026 17:00)",
+        "[r2] Stretch  (Mon 05 Jan 2026 11:00, then every weekday at 11:00 until 2026-01-30)",
+    ]
+
+
+def test_a_reminder_is_cancelled(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Arrange
+    service = Service(monkeypatch)
+
+    # Act
+    cmd_reminders(settings, _parser().parse_args(["reminders", "cancel", "r1"]))
+
+    # Assert
+    assert service.asked == [("DELETE", "/reminders/r1", None)]
+    assert capsys.readouterr().out == "Cancelled.\n"
 
 
 @pytest.mark.parametrize(
@@ -273,3 +318,89 @@ def test_confirm_for_the_helper_keeps_every_line_of_the_result(
     # Assert
     assert json.loads(capsys.readouterr().out)["output"] == "first\nsecond"
     assert service.asked == [("POST", "/actions/p1/confirm", None)]
+
+
+BOARD = {
+    "revision": "a-1",
+    "cards": [
+        {
+            "id": "c1",
+            "title": "Stock",
+            "kept": True,
+            "source": "shop: stock",
+            "read_at": "2026-12-26T09:14:00+05:30",
+            "problem": "closed today",
+            "blocks": [{"kind": "stats", "items": [{"label": "Tea", "value": "5"}]}],
+        }
+    ],
+}
+
+
+def test_the_board_is_printed_for_a_terminal(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Arrange
+    monkeypatch.setattr(client, "request", lambda *_: BOARD)
+
+    # Act
+    cmd_board(settings, _parser().parse_args(["board"]))
+
+    # Assert
+    assert capsys.readouterr().out.splitlines() == [
+        "[c1] Stock (kept)",
+        "    live from shop: stock, Sat 09:14",
+        "    couldn't read it: closed today",
+        "    Tea: 5",
+        "",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("words", "asked"),
+    [
+        (["clear"], ("DELETE", "/board", None)),
+        (["remove", "c1"], ("DELETE", "/board/cards/c1", None)),
+        (["let-go", "c1"], ("POST", "/board/cards/c1/let-go", None)),
+        (["refresh"], ("POST", "/board/refresh", None)),
+        (["refresh", "c1"], ("POST", "/board/cards/c1/refresh", None)),
+    ],
+)
+def test_a_card_is_changed_from_the_command_line(
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    words: list[str],
+    asked: tuple[str, str, object],
+) -> None:
+    # Arrange
+    service = Service(monkeypatch)
+
+    # Act
+    cmd_board(settings, _parser().parse_args(["board", *words]))
+
+    # Assert
+    assert service.asked == [asked]
+
+
+def test_watching_the_board_goes_on_when_the_service_restarts(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    answers: list[dict[str, Any] | GrootError | None] = [BOARD, None, GrootError("gone"), BOARD]
+    paths: list[str] = []
+
+    def request(_: Settings, __: str, path: str, **___: object) -> dict[str, Any] | None:
+        paths.append(path)
+        answer = answers.pop(0)
+        if isinstance(answer, GrootError):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(client, "request", request)
+    monkeypatch.setattr(client, "AWAY_SECONDS", 0)
+
+    # Act
+    seen = list(islice(client.board_changes(settings), 4))
+
+    # Assert
+    assert seen == [BOARD, None, None, BOARD]
+    assert paths == ["/board", *["/board?after=a-1&wait=25"] * 3]

@@ -1,7 +1,7 @@
-// Settings → Made by Groot: the small tools Groot wrote for itself, what each may
-// reach and its script. It reads and changes them only through `groot tools`.
-// Turning one on, going back and bringing one back can be done only here or in
-// the CLI, never by the model.
+// The board's Tools: the small tools Groot wrote for itself, what each may reach, its
+// script and what it returned lately. It reads and changes them only through `groot
+// tools`. Turning one on, going back and bringing one back can be done only here or
+// in the CLI, never by the model. Which model writes them is in Settings.
 import SwiftUI
 
 struct MadeTool: Decodable, Identifiable {
@@ -93,15 +93,15 @@ private struct MadeListing: Decodable {
 }
 
 @MainActor
-final class MadeToolsModel: ObservableObject {
-    @Published var tools: [MadeTool] = []
-    @Published var whyNot = ""
-    @Published var loaded = false
-    @Published var busy = false
+final class MadeToolsModel: ReportingModel {
+    @Published private(set) var tools: [MadeTool] = []
+    @Published private(set) var whyNot = ""
+    @Published private(set) var loaded = false
+    @Published private(set) var busy = false
     @Published var message = ""
     @Published var failed = false
     /// Deleted a moment ago, still shown with Undo.
-    @Published var deleted: MadeTool?
+    @Published private(set) var deleted: MadeTool?
     private static let undoSeconds = 6.0
 
     func reload() async {
@@ -115,7 +115,7 @@ final class MadeToolsModel: ObservableObject {
         loaded = true
     }
 
-    func turn(_ tool: MadeTool, on: Bool) { change([on ? "on" : "off", tool.id], done: on ? "On." : "Off.") }
+    func turn(_ tool: MadeTool, on: Bool) { change([on ? "on" : "off", tool.id], done: "\(tool.title) is \(on ? "on" : "off").") }
     func goBack(_ tool: MadeTool) { change(["back", tool.id], done: "Back to the script before.") }
     func cancel(_ timer: MadeTool.Timer) { change(["cancel-timer", timer.id], done: "Timer cancelled.") }
 
@@ -125,7 +125,8 @@ final class MadeToolsModel: ObservableObject {
 
     func delete(_ tool: MadeTool) {
         Task {
-            guard await run(["delete", tool.id], done: "Deleted.") else { return }
+            // Said by the line with Undo.
+            guard await run(["delete", tool.id], done: "") else { return }
             deleted = tool
             try? await Task.sleep(for: .seconds(Self.undoSeconds))
             if deleted?.id == tool.id { deleted = nil }
@@ -158,153 +159,144 @@ final class MadeToolsModel: ObservableObject {
     }
 }
 
-struct MadeToolsPane: View {
-    static let title = "Made by Groot"
-    static let about = "Small tools Groot wrote for you, and what each may reach."
-
+struct ToolsView: View {
     @ObservedObject var model: MadeToolsModel
+    @ObservedObject var outputs: OutputsModel
+    @State private var shown: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if model.loaded && !model.whyNot.isEmpty {
-                Label(model.whyNot, systemImage: "pause.circle")
-                    .font(Typeface.detail)
-                    .foregroundStyle(.secondary)
-                    .padding(.leading, 4)
-            }
-            Text(model.tools.count == 1 ? "1 tool" : "\(model.tools.count) tools")
-                .font(Typeface.key)
-                .foregroundStyle(.secondary)
-                .padding(.leading, 4)
-                .opacity(model.loaded ? 1 : 0)
-            Card {
-                if !model.loaded && model.failed {
-                    HStack {
-                        Text("Groot's service didn't answer.").font(Typeface.detail).foregroundStyle(.secondary)
-                        Spacer()
-                        Button("Try Again") { Task { await model.reload() } }.buttonStyle(.secondary)
-                    }
-                    .padding(14)
-                } else if !model.loaded {
-                    ProgressView().controlSize(.small).padding(14)
-                } else if model.tools.isEmpty {
-                    Text("None yet. When you ask for something Groot can't do, like “What's the rupee at against the dollar?”, it writes a small tool for it, asks you before it reads a new website or folder, and keeps it here for next time.")
-                        .font(Typeface.detail)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(14)
-                } else {
-                    ForEach(model.tools) { tool in
-                        if tool.id != model.tools.first?.id { Divider().padding(.leading, 14) }
-                        MadeToolRow(tool: tool, model: model)
-                    }
-                }
-            }
-            if let deleted = model.deleted {
-                HStack(spacing: 8) {
-                    Text("Deleted \(deleted.title).").font(Typeface.detail).foregroundStyle(.secondary)
-                    Button("Undo") { model.undoDelete() }
-                        .buttonStyle(.plain)
-                        .font(Typeface.button)
-                        .foregroundStyle(Palette.accent)
-                }
-                .padding(.leading, 4)
+        Group {
+            if let tool = model.tools.first(where: { $0.id == shown }) {
+                ToolPage(tool: tool, model: model, outputs: outputs) { shown = nil }
+            } else {
+                list
             }
         }
-        .task { await model.reload() }
+        .overlay(alignment: .bottom) {
+            if let deleted = model.deleted {
+                Notice {
+                    HStack {
+                        Text("Deleted \(deleted.title).").font(Typeface.detail).lineLimit(1)
+                        Spacer()
+                        UndoButton { model.undoDelete() }
+                    }
+                }
+                .padding(14)
+            } else {
+                ReportNotice(model: model)
+            }
+        }
+    }
+
+    private var list: some View {
+        LibraryList {
+            LibraryWaiting(model: model)
+            if model.loaded, model.tools.isEmpty {
+                LibraryNote(
+                    "None yet. When you ask for something Groot can't do, like “What's the rupee at against the dollar?”, "
+                        + "it writes a small tool for it, asks you before it reads a new website or folder, and keeps it here for next time.")
+            }
+            if !model.whyNot.isEmpty { LibraryNote(model.whyNot) }
+            if !model.tools.isEmpty {
+                LibraryRows {
+                    ForEach(model.tools) { tool in
+                        if tool.id != model.tools.first?.id { Divider().padding(.leading, 14) }
+                        LibraryRow(
+                            symbol: tool.on ? "wrench.and.screwdriver" : "pause.circle", title: tool.title,
+                            detail: tool.purpose + (tool.on ? "" : " Turned off.")) { shown = tool.id }
+                    }
+                }
+            }
+        }
     }
 }
 
-private struct MadeToolRow: View {
+private struct ToolPage: View {
     let tool: MadeTool
     @ObservedObject var model: MadeToolsModel
-    @State private var expanded = false
+    @ObservedObject var outputs: OutputsModel
+    let back: () -> Void
+
+    private var reaches: Bool { !(tool.sites + tool.folders + tool.uses).isEmpty || !tool.timers.isEmpty }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(tool.title).font(Typeface.body)
-                    Text(tool.purpose).font(Typeface.detail).foregroundStyle(.secondary)
-                    Text(tool.summary).font(Typeface.detail).foregroundStyle(.secondary)
-                    if !tool.lastError.isEmpty {
-                        Label("The last run failed (\(tool.lastError)). Ask Groot to fix it.", systemImage: "exclamationmark.circle")
-                            .font(Typeface.detail)
-                            .foregroundStyle(Palette.problem)
+        LibraryPage(title: tool.title, back: back) {
+            Toggle(tool.title, isOn: Binding(get: { tool.on }, set: { model.turn(tool, on: $0) }))
+                .toggleStyle(.board)
+                .help(tool.on ? "Turn it off, and its timers" : "Turn it on")
+            IconButton(symbol: "trash", help: "Delete this tool and its timers") { model.delete(tool) }
+        } content: {
+            BoardSheet {
+                Text(tool.purpose).font(Typeface.body).fixedSize(horizontal: false, vertical: true)
+                Text(tool.summary).font(Typeface.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if let warning = tool.warning {
+                    Label(warning, systemImage: "exclamationmark.triangle")
+                        .font(Typeface.detail)
+                        .foregroundStyle(Palette.waiting)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if !tool.lastError.isEmpty {
+                    LibraryProblem("The last run failed (\(tool.lastError)). Ask Groot to fix it.")
+                }
+                if reaches {
+                    Divider()
+                    access
+                }
+            }
+            BoardSheet {
+                HStack {
+                    Text("Script").font(Typeface.title)
+                    Spacer(minLength: 0)
+                    if tool.canGoBack {
+                        Button("Go Back to the One Before") { model.goBack(tool) }.buttonStyle(.secondary)
                     }
                 }
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Toggle(tool.title, isOn: Binding(get: { tool.on }, set: { model.turn(tool, on: $0) }))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-            }
-            DisclosureGroup(isExpanded: $expanded) {
-                details.padding(.top, 8)
-            } label: {
-                Text("Details")
+                ScriptView(script: tool.script)
+                Text("Made \(MadeTool.moment(tool.made))" + (tool.changed.map { ", changed \(MadeTool.moment($0))" } ?? ""))
                     .font(Typeface.detail)
                     .foregroundStyle(.secondary)
-                    .contentShape(Rectangle())
-                    .onTapGesture { expanded.toggle() }
+            }
+            let returned = outputs.all.filter { $0.madeTool == tool.name }
+            if !returned.isEmpty {
+                LibraryHeading(title: "What it returned")
+                ForEach(returned) { OutputView(output: $0, isOpen: $0.id == returned.first?.id) }
             }
         }
         .disabled(model.busy)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .task { await outputs.reload() }
     }
 
-    private var details: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if let warning = tool.warning {
-                Label(warning, systemImage: "exclamationmark.triangle")
-                    .font(Typeface.detail)
-                    .foregroundStyle(Palette.waiting)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 8) {
-                ForEach(tool.sites, id: \.self) { access("Website", $0, shown: $0) }
-                ForEach(tool.folders, id: \.self) { access("Folder", $0, shown: MadeTool.short($0)) }
-                if !tool.uses.isEmpty { row("Uses") { Text(tool.uses.map(MadeTool.words).joined(separator: ", ")) } }
-                ForEach(tool.timers) { timer in
-                    row("Timer") {
-                        HStack(spacing: 10) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("\(timer.title): \(timer.repeats ?? MadeTool.moment(timer.next))")
-                                if timer.paused {
-                                    Text("Stopped: the tool kept failing. Turn it off and on to try again.")
-                                        .foregroundStyle(Palette.problem)
-                                }
+    /// What it may reach and when it runs, each with the way to take it away.
+    private var access: some View {
+        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 8) {
+            ForEach(tool.sites, id: \.self) { reach("Website", $0, shown: $0) }
+            ForEach(tool.folders, id: \.self) { reach("Folder", $0, shown: MadeTool.short($0)) }
+            if !tool.uses.isEmpty { row("Uses") { Text(tool.uses.map(MadeTool.words).joined(separator: ", ")) } }
+            ForEach(tool.timers) { timer in
+                row("Timer") {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(timer.title): \(timer.repeats ?? MadeTool.moment(timer.next))")
+                            if timer.paused {
+                                Text("Stopped: the tool kept failing. Turn it off and on to try again.")
+                                    .foregroundStyle(Palette.problem)
                             }
-                            Spacer()
-                            Button("Cancel Timer") { model.cancel(timer) }.buttonStyle(.secondary)
                         }
+                        .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                        IconButton(symbol: "xmark", help: "Cancel this timer") { model.cancel(timer) }
                     }
                 }
-                row("Made") {
-                    Text(MadeTool.moment(tool.made) + (tool.changed.map { ", changed \(MadeTool.moment($0))" } ?? ""))
-                }
-            }
-            ScriptView(script: tool.script)
-            HStack(spacing: 10) {
-                if tool.canGoBack {
-                    Button("Go Back to the Script Before") { model.goBack(tool) }.buttonStyle(.secondary)
-                }
-                Spacer()
-                IconButton(symbol: "trash", help: "Delete this tool and its timers") { model.delete(tool) }
             }
         }
     }
 
-    private func access(_ kind: String, _ access: String, shown: String) -> some View {
+    private func reach(_ kind: String, _ access: String, shown: String) -> some View {
         row(kind) {
             HStack(spacing: 10) {
                 Text(shown).textSelection(.enabled)
-                Spacer()
-                Button("Remove") { model.remove(access, from: tool) }
-                    .buttonStyle(.secondary)
-                    .help("Takes this away and turns the tool off")
+                Spacer(minLength: 0)
+                IconButton(symbol: "xmark", help: "Take this away, which turns the tool off") { model.remove(access, from: tool) }
             }
         }
     }
@@ -324,8 +316,8 @@ struct ScriptView: View {
 
     var body: some View {
         ScrollView([.horizontal, .vertical]) {
-            Text(script)
-                .font(.system(size: 11, design: .monospaced))
+            Text(script.trimmingCharacters(in: .newlines))
+                .font(Typeface.code)
                 .textSelection(.enabled)
                 .fixedSize()
                 .padding(10)

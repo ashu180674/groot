@@ -9,29 +9,31 @@ import argparse
 import asyncio
 import json
 import logging
+import os
 import shutil
 import signal
 import sys
 import textwrap
 from collections.abc import Callable
+from dataclasses import asdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, get_args
 from urllib.parse import quote, urlsplit
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from groot import client
 from groot.api.auth import create_token
-from groot.config import LOOPBACK_HOSTS, REPO_ROOT, Settings
+from groot.config import LOOPBACK_HOSTS, NOTIFY_CHANNELS, REPO_ROOT, Settings
 from groot.core.events import JobName
-from groot.errors import ConfigError, GrootError
+from groot.errors import ConfigError, GrootError, NotifyError
 from groot.memory.profile import PROFILE_TEMPLATE
 
 if TYPE_CHECKING:
     # Imported lazily at run time: it loads the MCP SDK, which most commands never need.
     from groot.tools.manage import Draft
-    from groot.tools.registry import BriefingEntry
+    from groot.tools.registry import BriefingEntry, Registry
     from groot.voice.models import Progress
 
 RULEBOOK_EXAMPLE = REPO_ROOT / "config" / "rulebook.example.toml"
@@ -76,11 +78,11 @@ def log_to_stderr() -> None:
 
 
 def _worth_logging(request: logging.LogRecord) -> bool:
-    """Whether to log a request. A client asks for finished work all day long: only a
-    failure of that is worth a line."""
+    """Whether to log a request. A client asks for finished work, and for the board to
+    change, all day long: only a failure of that is worth a line."""
     match request.args:
         case (_, _, path, _, 200) | (_, path, _, 200, _):
-            return "/finished?" not in str(path)
+            return "/finished?" not in str(path) and "/board?" not in str(path)
         case _:
             return True
 
@@ -161,16 +163,30 @@ def cmd_rules_check(settings: Settings, _: argparse.Namespace) -> None:
         print(f"  {rule.name:<16}{rule.action.value:<9}{matches}")
 
 
-def cmd_notify_test(settings: Settings, _: argparse.Namespace) -> None:
-    from groot.notify.registry import build_notifier
+def cmd_notify_test(settings: Settings, args: argparse.Namespace) -> None:
+    from groot.notify.registry import try_channels
 
-    notifier = build_notifier(settings, require_all=True)
-    if not notifier.enabled:
-        raise ConfigError("Select one or more notification channels in Settings first")
-    asyncio.run(
-        notifier.send("Groot test", "Briefings and alerts will arrive here. Nothing to do.")
-    )
-    print(f"Sent a test message through {notifier.name}.")
+    names = [args.channel] if args.channel else list(settings.notify_destinations)
+    if not names:
+        raise ConfigError("Select a notification channel or connect Discord in Settings first")
+    outcomes = asyncio.run(try_channels(settings, names))
+    if args.json:
+        print(json.dumps([asdict(outcome) for outcome in outcomes]))
+        return
+    for outcome in outcomes:
+        print(f"{outcome.channel}: {outcome.message}")
+    failed = [outcome.channel for outcome in outcomes if not outcome.ok]
+    if failed:
+        raise NotifyError(f"the test failed on {', '.join(failed)}")
+
+
+def cmd_quiet_hours(settings: Settings, _: argparse.Namespace) -> None:
+    from groot.core.quiet import preview
+
+    found = preview(settings)
+    print(found.summary)
+    for notice in found.notices:
+        print(f"  {notice.name:<24}{notice.detail}")
 
 
 # Client commands: they talk to the running service
@@ -274,10 +290,14 @@ def cmd_history(settings: Settings, args: argparse.Namespace) -> None:
 
 def cmd_timeline(settings: Settings, args: argparse.Namespace) -> None:
     """The conversation trace in plain words, read straight from trace.db."""
-    from groot.core.timeline import Window, timeline
+    from groot.core.timeline import Window, outputs, timeline
 
     window = Window(hours=args.hours, limit=args.limit, search=args.search or None)
-    entries = timeline(settings.trace_db_path, settings.tz, window, datetime.now(settings.tz))
+    now = datetime.now(settings.tz)
+    if args.outputs:
+        _print_outputs(outputs(settings.trace_db_path, settings.tz, window, now), args)
+        return
+    entries = timeline(settings.trace_db_path, settings.tz, window, now)
     if args.json:
         print(json.dumps(entries))
         return
@@ -299,6 +319,29 @@ def cmd_timeline(settings: Settings, args: argparse.Namespace) -> None:
                 took = f" ({step['duration_ms']} ms)" if step["duration_ms"] is not None else ""
                 flag = "!" if step["failed"] else "~" if step["slow"] else "·"
                 print(f"      {flag} +{step['offset_ms'] / 1000:.2f}s {step['title']}{took}")
+
+
+def _print_outputs(found: list[dict[str, Any]], args: argparse.Namespace) -> None:
+    """What each tool returned, newest first."""
+    if args.json:
+        print(json.dumps(found))
+        return
+    if not found:
+        print("No tool has returned anything lately.")
+    for output in found:
+        failed = " (failed)" if output["failed"] else ""
+        at = datetime.fromisoformat(output["at"])
+        print(f"{at:%a %H:%M:%S}  {output['tool']}{failed}")
+        print(f"{_drawn(output['blocks'])}\n")
+
+
+def _drawn(blocks: list[dict[str, Any]]) -> str:
+    """Blocks as the service sends them, in plain characters."""
+    from groot.domain.board.blocks import Block
+    from groot.domain.board.plain import plain
+
+    known: list[Block] = TypeAdapter(list[Block]).validate_python(blocks)
+    return textwrap.indent(plain(known), "    ")
 
 
 def cmd_new_conversation(settings: Settings, args: argparse.Namespace) -> None:
@@ -355,6 +398,23 @@ def cmd_todos(settings: Settings, args: argparse.Namespace) -> None:
         print(f"[{todo['id']}] {todo['text']}{due}")
 
 
+def cmd_reminders(settings: Settings, args: argparse.Namespace) -> None:
+    if args.action == "cancel":
+        client.request(settings, "DELETE", f"/reminders/{quote(args.reminder_id, safe='')}")
+        print("Cancelled.")
+        return
+    reminders: list[dict[str, Any]] = client.request(settings, "GET", "/reminders")
+    if args.json:
+        print(json.dumps(reminders))
+        return
+    if not reminders:
+        print("No reminders to come.")
+    for reminder in reminders:
+        repeats = f", then {reminder['repeats']}" if "repeats" in reminder else ""
+        until = f" until {reminder['until']}" if "until" in reminder else ""
+        print(f"[{reminder['id']}] {reminder['text']}  ({reminder['at']}{repeats}{until})")
+
+
 def cmd_tasks(settings: Settings, args: argparse.Namespace) -> None:
     if args.action == "stop":
         client.request(settings, "POST", f"/tasks/{quote(args.task_id, safe='')}/stop")
@@ -368,6 +428,9 @@ def cmd_tasks(settings: Settings, args: argparse.Namespace) -> None:
         print("No tasks yet.")
     for task in board["tasks"]:
         print(f"[{task['id']}] {task['status']:<11} {task['title']}  ({task['updated']})")
+        for part in task["plan"]:
+            found = f": {part['found']}" if part["found"] else ""
+            print(f"    {part['part']}. [{part['status']}] {part['text']}{found}")
         for note in task["notes"]:
             print(f"    {note['kind']}: {note['text']}")
     for context in board["context"]:
@@ -402,6 +465,135 @@ def cmd_memory(settings: Settings, args: argparse.Namespace) -> None:
         print("Groot hasn't learned anything about you yet.")
     for fact in facts:
         print(f"[{fact['id']}] {fact['fact']}{_known_since(fact)}")
+
+
+def cmd_privacy(settings: Settings, args: argparse.Namespace) -> None:
+    """What Groot keeps about you; `delete` empties one of them for good."""
+    listing: list[dict[str, Any]] = client.request(settings, "GET", "/privacy")
+    if args.action == "delete":
+        kept = next(entry for entry in listing if entry["id"] == args.kind)
+        if not kept["deleting"]:
+            print(f"{kept['title']}: nothing to delete.")
+            return
+        print(f"{kept['title']} ({kept['count']}). {kept['deleting']} This can't be undone.")
+        if not args.yes and input("Delete? [y/N] ").strip().lower() not in {"y", "yes"}:
+            print("Not deleted.")
+            return
+        client.request(settings, "DELETE", f"/privacy/{args.kind}")
+        print(f"Deleted: {kept['title'].lower()}.")
+        return
+    if args.json:
+        print(json.dumps(listing))
+        return
+    for kept in listing:
+        count = "" if kept["count"] is None else f" ({kept['count']})"
+        print(f"{kept['title']}{count}: {kept['kept_for']}")
+        print(f"    {kept['what']}\n    {kept['where']}")
+
+
+def cmd_workspace(settings: Settings, args: argparse.Namespace) -> None:
+    """The workspaces and what is in them; add your own files, or delete for good."""
+    if args.action == "new":
+        client.request(settings, "POST", "/workspaces", {"title": args.title})
+        print(f"Made {args.title}.")
+        return
+    if args.action == "show":
+        entry = client.request(settings, "GET", f"/workspaces/{quote(args.ref, safe='')}")
+        if args.json:
+            print(json.dumps(entry))
+        else:
+            _print_entry(entry)
+        return
+    if args.action == "find":
+        found = client.request(
+            settings, "GET", f"/workspaces?search={quote(' '.join(args.words), safe='')}"
+        )
+        if args.json:
+            print(json.dumps(found))
+            return
+        for entry in found:
+            print(f"[{entry['id']}] {entry['title']}, {entry['kind']}")
+        if not found:
+            print("Nothing has all of these words.")
+        return
+    spaces: list[dict[str, Any]] = client.request(settings, "GET", "/workspaces")
+    if args.action == "add":
+        _add_files(settings, _workspace_named(spaces, args.space), args.files)
+        return
+    if args.action == "delete":
+        _delete_from_workspace(settings, spaces, args)
+        return
+    if args.json:
+        print(json.dumps(spaces))
+        return
+    if not spaces:
+        print("No workspaces yet: `groot workspace new <title>` makes one.")
+    for space in spaces:
+        print(f"[{space['id']}] {space['title']}")
+        for document in space["documents"]:
+            unread = (
+                " (kept, not readable)" if "file" in document and not document["readable"] else ""
+            )
+            print(f"    [{document['id']}] {document['title']}, {document['type']}{unread}")
+
+
+def _print_entry(entry: dict[str, Any]) -> None:
+    print(f"{entry['title']}\n")
+    for part in (entry, *entry["sections"]):
+        if part is not entry:
+            print(f"\n{part['title']}\n")
+        if part["blocks"]:
+            print(_drawn(part["blocks"]))
+        if part["more"]:
+            print("    (it goes on: this is only the first part)")
+    for item in entry["items"]:
+        due = f", due {item['due']}" if item.get("due") else ""
+        print(f"    [{item.get('status', 'open')}] {item['title']}{due}")
+
+
+def _workspace_named(spaces: list[dict[str, Any]], wanted: str) -> dict[str, Any]:
+    for space in spaces:
+        if wanted == space["id"] or wanted.casefold() == space["title"].casefold():
+            return space
+    raise GrootError(f"no workspace {wanted!r}; `groot workspace` lists them")
+
+
+def _add_files(settings: Settings, space: dict[str, Any], files: list[Path]) -> None:
+    from groot.core.workspaces import FILE_BYTES
+
+    for file in files:
+        try:
+            if file.stat().st_size > FILE_BYTES:
+                raise GrootError(f"{file.name}: over {FILE_BYTES // 1_000_000} MB")
+            data = file.read_bytes()
+        except OSError as exc:
+            raise GrootError(f"cannot read {file.name}: {exc.strerror}") from None
+        path = f"/workspaces/{space['id']}/files?name={quote(file.name, safe='')}"
+        try:
+            added = client.request(settings, "POST", path, content=data)
+        except GrootError as exc:
+            raise GrootError(f"{file.name}: {exc}") from None
+        done = "Replaced" if added["replaced"] else "Added"
+        unread = (
+            f" Kept, but Groot can't read its text: {added['unread']}." if added["unread"] else ""
+        )
+        print(f"{done} {file.name}.{unread}")
+
+
+def _delete_from_workspace(
+    settings: Settings, spaces: list[dict[str, Any]], args: argparse.Namespace
+) -> None:
+    title = next(
+        (e["title"] for s in spaces for e in (s, *s["documents"]) if e["id"] == args.ref), None
+    )
+    if title is None:
+        raise GrootError(f"nothing in a workspace has the id {args.ref!r}")
+    print(f"{title}, with everything in it. This can't be undone.")
+    if not args.yes and input("Delete? [y/N] ").strip().lower() not in {"y", "yes"}:
+        print("Not deleted.")
+        return
+    client.request(settings, "DELETE", f"/workspaces/{args.ref}")
+    print(f"Deleted {title}.")
 
 
 def _known_since(fact: dict[str, str]) -> str:
@@ -462,6 +654,49 @@ def _change_tool(settings: Settings, args: argparse.Namespace, tool: dict[str, A
         case action:
             client.request(settings, "POST", f"{path}/{action}")
             print(f"{tool['name']}: done.")
+
+
+def cmd_board(settings: Settings, args: argparse.Namespace) -> None:
+    """The whiteboard: shown, watched by the helper, or one of its cards changed."""
+    if args.watch:
+        try:
+            for board in client.board_changes(settings):
+                # An empty line shows whoever reads that this still runs, and shows this
+                # when nobody does any more.
+                print("" if board is None else json.dumps(board), flush=True)
+        except BrokenPipeError:
+            # Python would complain once more when it closes the output at the end.
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return
+    match args.action:
+        case "clear":
+            client.request(settings, "DELETE", "/board")
+        case "refresh" if args.card is None:
+            client.request(settings, "POST", "/board/refresh")
+        case "remove":
+            client.request(settings, "DELETE", f"/board/cards/{quote(args.card, safe='')}")
+        case "keep" | "let-go" | "restore" | "refresh":
+            path = f"/board/cards/{quote(args.card, safe='')}/{args.action}"
+            client.request(settings, "POST", path)
+        case _:
+            _print_board(client.request(settings, "GET", "/board"), as_json=args.json)
+
+
+def _print_board(board: dict[str, Any], *, as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(board))
+        return
+    if not board["cards"]:
+        print("The board is empty. Ask Groot to show you something on it.")
+    for card in board["cards"]:
+        print(f"[{card['id']}] {card['title']}{' (kept)' if card['kept'] else ''}")
+        if card["source"]:
+            at = card["read_at"]
+            when = f"{datetime.fromisoformat(at):%a %H:%M}" if at else "not read yet"
+            print(f"    live from {card['source']}, {when}")
+        if card["problem"]:
+            print(f"    couldn't read it: {card['problem']}")
+        print(f"{_drawn(card['blocks'])}\n")
 
 
 def cmd_run_job(settings: Settings, args: argparse.Namespace) -> None:
@@ -621,19 +856,29 @@ def cmd_settings(settings: Settings, args: argparse.Namespace) -> None:
             choices = f"  [{' | '.join(entry['choices'])}]" if entry["choices"] else ""
         print(f"  {entry['name']} = {value}{choices}")
         print(f"      {entry['help']}")
+        hints = [entry["range"], *(f"e.g. {example}" for example in entry["examples"])]
+        if any(hints):
+            print(f"      {' · '.join(hint for hint in hints if hint)}")
     print(f"\nChange one with `groot settings set NAME VALUE` (written to {path}).")
 
 
 def cmd_mcp(settings: Settings, args: argparse.Namespace) -> None:
     """Your MCP servers: the same registry Settings → MCP Servers edits."""
+    from groot.integrations.google.files import GoogleFiles, uses_files
     from groot.tools import manage
     from groot.tools.registry import load_registry, save_registry
 
+    google = GoogleFiles.from_settings(settings)
     registry = load_registry(settings.servers_file, settings.added_servers_path)
     action = args.action or "list"
     if action == "list":
         signed_in = settings.google_token_path.exists()
-        servers = manage.listing(registry, google_signed_in=signed_in)
+        servers = manage.listing(
+            registry,
+            google_signed_in=signed_in,
+            auth_dir=settings.mcp_auth_dir,
+            google_files=google.signed_in,
+        )
         if getattr(args, "json", False):
             print(json.dumps(servers))
             return
@@ -643,7 +888,8 @@ def cmd_mcp(settings: Settings, args: argparse.Namespace) -> None:
             if server["behind"]:
                 notes.append(f"used only by {server['behind']}")
             if server["signed_in"] is not None:
-                notes.append("signed in" if server["signed_in"] else "run `groot google-login`")
+                login = f"mcp login {server['name']}" if server["added"] else "google-login"
+                notes.append("signed in" if server["signed_in"] else f"run `groot {login}`")
             print(f"{server['name']}  ({', '.join(notes)})  {server['target']}")
             secrets = server["env"] + server["headers"]
             if secrets:
@@ -661,7 +907,9 @@ def cmd_mcp(settings: Settings, args: argparse.Namespace) -> None:
         spec = registry.find(args.name)
         if spec is None:
             raise ConfigError(f"no server named {args.name!r}")
-        report = asyncio.run(manage.inspect(spec))
+        report = asyncio.run(
+            manage.inspect(spec, auth_dir=settings.mcp_auth_dir, google=google.signer)
+        )
         if args.json:
             print(json.dumps(report))
             return
@@ -671,12 +919,20 @@ def cmd_mcp(settings: Settings, args: argparse.Namespace) -> None:
             hint = "  (says read-only)" if tool["says_read_only"] else ""
             print(f"{tool['name']}: {tool['level']}{hint}\n    {tool['description']}")
         return
+    if action in ("login", "logout"):
+        _mcp_sign_in(settings, registry, args.name, signing_in=action == "login")
+        return
     if action == "save":
-        registry = manage.save(registry, _draft(sys.stdin.read()))
+        registry = _mcp_save(settings, registry, _draft(sys.stdin.read()))
     elif action == "add":
-        registry = manage.save(registry, _draft_from_args(args))
+        registry = _mcp_save(settings, registry, _draft_from_args(args))
+    elif action == "connect":
+        registry = manage.connect(registry, args.name)
     elif action == "remove":
         registry = registry.without(args.name)
+        manage.forget_sign_in(settings.mcp_auth_dir, args.name)
+        if not any(uses_files(spec) for spec in registry.added):
+            google.sign_out()
     elif action in ("on", "off"):
         registry = registry.turned(args.name, on=action == "on")
     elif action == "level":
@@ -687,6 +943,52 @@ def cmd_mcp(settings: Settings, args: argparse.Namespace) -> None:
         registry = manage.unbrief(registry, args.name, args.title)
     save_registry(registry, settings.added_servers_path)
     print(f"Saved to {settings.added_servers_path}. Restart Groot for it to take effect.")
+
+
+def _mcp_save(settings: Settings, registry: "Registry", draft: "Draft") -> "Registry":
+    """Adds or edits your server. Its sign-in was for the address it had."""
+    from groot.tools import manage
+
+    old, saved = registry.find(draft.name), manage.save(registry, draft)
+    new = saved.find(draft.name)
+    if old and new and (old.url, old.auth) != (new.url, new.auth):
+        manage.forget_sign_in(settings.mcp_auth_dir, draft.name)
+    return saved
+
+
+def _mcp_sign_in(settings: Settings, registry: "Registry", name: str, *, signing_in: bool) -> None:
+    """Signs in to your server through the browser, or forgets that sign-in."""
+    from groot.integrations.google.files import uses_files
+    from groot.tools import oauth
+
+    spec = registry.find(name)
+    if spec is None:
+        raise ConfigError(f"no server named {name!r}")
+    if uses_files(spec):
+        _google_files_sign_in(settings, registry, signing_in=signing_in)
+        return
+    if spec.auth != "oauth":
+        raise ConfigError(f"{name!r} doesn't sign in through the browser")
+    if not signing_in:
+        forgot = oauth.sign_out(settings.mcp_auth_dir, name)
+        print(f"Signed out of {name}." if forgot else f"{name} wasn't signed in.")
+        return
+    tools = asyncio.run(oauth.sign_in(spec, settings.mcp_auth_dir))
+    print(f"Signed in to {name}: it offers {tools} tool{'s' if tools != 1 else ''}.")
+
+
+def _google_files_sign_in(settings: Settings, registry: "Registry", *, signing_in: bool) -> None:
+    """One Google sign-in for all of Drive, Docs and Sheets that you added."""
+    from groot.integrations.google.files import GoogleFiles, uses_files
+
+    google = GoogleFiles.from_settings(settings)
+    names = [spec.name for spec in registry.added if uses_files(spec)]
+    if signing_in:
+        google.sign_in(spec for spec in registry.added if uses_files(spec))
+        print(f"Signed in to Google for {', '.join(names)}.")
+        return
+    forgot = google.sign_out()
+    print(f"Signed out of Google for {', '.join(names)}." if forgot else "You weren't signed in.")
 
 
 def _draft(text: str) -> "Draft":
@@ -742,6 +1044,7 @@ def _draft_from_args(args: argparse.Namespace) -> "Draft":
         url=args.url,
         env=secrets(args.env),
         headers=secrets(args.header),
+        auth="oauth" if args.oauth else None,
     )
 
 
@@ -796,6 +1099,11 @@ def cmd_tokens(settings: Settings, args: argparse.Namespace) -> None:
 
     if not 1 <= args.days <= 365:
         raise ConfigError("Choose between 1 and 365 days.")
+    if settings.service_url:
+        raise ConfigError(
+            "Groot runs on another machine, and the counts are kept there. "
+            "Run `groot tokens` on that one."
+        )
     conn = connect(settings.db_path)
     try:
         report = token_report(conn, datetime.now(settings.tz), args.days)
@@ -910,20 +1218,12 @@ async def _bakeoff(settings: Settings, questions_path: Path, provider_names: str
 
 
 def _print_proposal(proposal: dict[str, Any]) -> None:
-    print(f"Proposed action {proposal['id']}: {proposal['tool']} ({proposal['permission']})")
-    if proposal.get("tainted"):
-        print("Groot had read other people's text before this: check it is what you want.")
-    if proposal["tool"] == "workspace__start_run":
-        print("Shares the brief and listed entries and files with the agent provider.")
-        print("Usage may cost money.")
-        print(json.dumps(proposal["arguments"], indent=2, ensure_ascii=False, sort_keys=True))
-        return
-    arguments = dict(proposal["arguments"])
-    script = arguments.pop("script", None) if proposal["tool"].startswith("toolbox__") else None
-    for key, value in sorted(arguments.items()):
-        print(f"  {key}: {value}")
-    if script is not None:
-        print(f"  script:\n{textwrap.indent(str(script), '    ')}")
+    from groot.core.events import Proposal
+
+    shown = Proposal.model_validate(proposal)
+    print(f"Proposed action {shown.id}: {shown.tool} ({shown.permission})")
+    for line in (*shown.cautions, shown.details):
+        print(line)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -936,7 +1236,12 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("chatgpt-login", help="use your ChatGPT plan for the model, no API key")
     sub.add_parser("chatgpt-logout", help="revoke the ChatGPT sign-in and delete its tokens")
     sub.add_parser("rules-check", help="validate your mail rulebook and list its rules")
-    sub.add_parser("notify-test", help="send a test message to every selected channel")
+    notify_test = sub.add_parser("notify-test", help="send a test message to each selected channel")
+    notify_test.add_argument(
+        "channel", nargs="?", choices=(*NOTIFY_CHANNELS, "discord"), help="only this one"
+    )
+    notify_test.add_argument("--json", action="store_true", help="each result, for the helper")
+    sub.add_parser("quiet-hours", help="what still arrives during your quiet hours")
 
     ask = sub.add_parser("ask", help="ask a question")
     ask.add_argument("question")
@@ -983,6 +1288,7 @@ def _parser() -> argparse.ArgumentParser:
     timeline.add_argument("--limit", type=int, default=200, help="at most this many requests")
     timeline.add_argument("--search", default="", help="only requests mentioning this")
     timeline.add_argument("--steps", action="store_true", help="also list each step")
+    timeline.add_argument("--outputs", action="store_true", help="only what each tool returned")
     timeline.add_argument("--json", action="store_true", help="machine-readable, for the helper")
     actions = sub.add_parser("actions", help="list writes waiting for your confirmation")
     actions.add_argument("--json", action="store_true", help="machine-readable, for the helper")
@@ -997,6 +1303,11 @@ def _parser() -> argparse.ArgumentParser:
     reject.add_argument("action_id")
     todos = sub.add_parser("todos", help="list your open to-dos")
     todos.add_argument("--json", action="store_true", help="machine-readable, for the helper")
+    reminders = sub.add_parser("reminders", help="your reminders still to come")
+    reminders.add_argument("--json", action="store_true", help="machine-readable, for the helper")
+    reminders_sub = reminders.add_subparsers(dest="action")
+    reminders_cancel = reminders_sub.add_parser("cancel", help="cancel one, and all its repeats")
+    reminders_cancel.add_argument("reminder_id")
     tasks = sub.add_parser("tasks", help="queued, running and recent tasks, with notes")
     tasks.add_argument("--json", action="store_true", help="machine-readable, for the helper")
     tasks_sub = tasks.add_subparsers(dest="action")
@@ -1029,6 +1340,46 @@ def _parser() -> argparse.ArgumentParser:
             one.add_argument("access", help="the website or folder, as listed")
     cancel = tools_sub.add_parser("cancel-timer", help="cancel one of their timers")
     cancel.add_argument("timer_id")
+    board = sub.add_parser("board", help="Groot's whiteboard: what it drew for you")
+    board.add_argument("--json", action="store_true", help="machine-readable")
+    board.add_argument(
+        "--watch", action="store_true", help="a line of JSON now and on every change (the helper)"
+    )
+    board_sub = board.add_subparsers(dest="action")
+    for action, about in (
+        ("keep", "keep a card until you take it off"),
+        ("let-go", "no longer keep it"),
+        ("remove", "take it off"),
+        ("restore", "put back one that was taken off"),
+        ("refresh", "read a live card again, or all of them"),
+    ):
+        board_one = board_sub.add_parser(action, help=about)
+        board_one.add_argument("card", nargs="?" if action == "refresh" else None, help="its id")
+    board_sub.add_parser("clear", help="take everything off but what you keep")
+    privacy = sub.add_parser("privacy", help="what Groot keeps about you, and deleting it")
+    privacy.add_argument("--json", action="store_true", help="for the helper")
+    privacy_sub = privacy.add_subparsers(dest="action")
+    privacy_delete = privacy_sub.add_parser("delete", help="delete all of one kind, for good")
+    privacy_delete.add_argument("kind", choices=["journal", "trace"])
+    privacy_delete.add_argument("--yes", action="store_true", help="don't ask")
+    workspace = sub.add_parser("workspace", help="your workspaces, and adding files to them")
+    workspace.add_argument("--json", action="store_true", help="for the helper")
+    workspace_sub = workspace.add_subparsers(dest="action")
+    workspace_show = workspace_sub.add_parser("show", help="print a document, or a part of one")
+    workspace_show.add_argument("ref", help="its id")
+    workspace_find = workspace_sub.add_parser("find", help="search everything in them")
+    workspace_find.add_argument("words", nargs="+")
+    workspace_new = workspace_sub.add_parser("new", help="make a workspace")
+    workspace_new.add_argument("title")
+    workspace_add = workspace_sub.add_parser("add", help="keep a copy of files in a workspace")
+    workspace_add.add_argument("space", help="its title or id")
+    workspace_add.add_argument("files", nargs="+", type=Path)
+    workspace_delete = workspace_sub.add_parser(
+        "delete", help="delete a document, or a whole workspace, for good"
+    )
+    workspace_delete.add_argument("ref", help="its id")
+    workspace_delete.add_argument("--yes", action="store_true", help="don't ask")
+
     run_job = sub.add_parser("run-job", help="run a scheduled job now")
     run_job.add_argument("job", choices=JOBS)
 
@@ -1066,6 +1417,9 @@ def _parser() -> argparse.ArgumentParser:
     mcp_add.add_argument("name")
     mcp_add.add_argument("--url", help="a web address server instead of a command")
     mcp_add.add_argument(
+        "--oauth", action="store_true", help="the web address server signs in through the browser"
+    )
+    mcp_add.add_argument(
         "--env", action="append", default=[], metavar="KEY[=VALUE]", help="asked if no value"
     )
     mcp_add.add_argument(
@@ -1073,6 +1427,13 @@ def _parser() -> argparse.ArgumentParser:
     )
     mcp_add.add_argument("command_line", nargs="*", help="-- COMMAND ARGS... (after --)")
     mcp_sub.add_parser("save", help="add or edit from JSON on stdin (the helper)")
+    mcp_sub.add_parser(
+        "connect", help="add a ready-made server that needs no tokens, such as google_drive"
+    ).add_argument("name")
+    mcp_sub.add_parser("login", help="sign in to your server through the browser").add_argument(
+        "name"
+    )
+    mcp_sub.add_parser("logout", help="forget the sign-in to your server").add_argument("name")
     for name, text in (
         ("remove", "remove your server"),
         ("on", "turn a server on"),
@@ -1126,6 +1487,7 @@ COMMANDS: dict[str, Callable[[Settings, argparse.Namespace], None]] = {
     "chatgpt-logout": cmd_chatgpt_logout,
     "rules-check": cmd_rules_check,
     "notify-test": cmd_notify_test,
+    "quiet-hours": cmd_quiet_hours,
     "ask": cmd_ask,
     "new-conversation": cmd_new_conversation,
     "history": cmd_history,
@@ -1135,10 +1497,14 @@ COMMANDS: dict[str, Callable[[Settings, argparse.Namespace], None]] = {
     "confirm": cmd_confirm,
     "reject": cmd_reject,
     "todos": cmd_todos,
+    "reminders": cmd_reminders,
     "tasks": cmd_tasks,
     "todo-done": cmd_todo_done,
     "memory": cmd_memory,
+    "privacy": cmd_privacy,
+    "workspace": cmd_workspace,
     "tools": cmd_tools,
+    "board": cmd_board,
     "run-job": cmd_run_job,
     "voice": cmd_voice,
     "voice-ctl": cmd_voice_ctl,

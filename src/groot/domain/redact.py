@@ -114,12 +114,14 @@ def holds_secret(text: str) -> bool:
     return any(pattern.search(text) for pattern, _ in _PATTERNS)
 
 
-def redact_text(text: str, limit: int = TEXT_LIMIT) -> str:
+def redact_text(text: str, limit: int = TEXT_LIMIT, *, emails: bool = True) -> str:
+    """`emails=False` leaves addresses whole, where the user needs them back."""
     for pattern, replacement in _PATTERNS:
         text = pattern.sub(replacement, text)
     text = _NAMED.sub(_named, text)
     text = _CARD.sub(_card, text)
-    text = _EMAIL.sub(r"\1***@\2", text)
+    if emails:
+        text = _EMAIL.sub(r"\1***@\2", text)
     if len(text) > limit:
         text = f"{text[:limit]}… [{len(text) - limit} more characters]"
     return text

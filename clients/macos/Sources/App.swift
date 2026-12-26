@@ -45,6 +45,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let seedling = SeedlingModel()
     private let buddy: Buddy
     private let panel: Panel
+    private let board: Board
     private let control: Controller
     private var controlServer: ControlServer?
     /// Where a typed question came from: the app in front and the field it had
@@ -56,6 +57,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     override init() {
         buddy = Buddy(model: seedling)
         panel = Panel(model: PanelModel(seedling: seedling))
+        board = Board(seedling: seedling, todos: panel.model.todos)
         control = Controller(panel: panel)
         super.init()
     }
@@ -75,7 +77,15 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             onPress: { [weak self] key in MainActor.assumeIsolated { self?.pressed(key) } },
             onRelease: { [weak self] key in MainActor.assumeIsolated { self?.released(key) } })
         control.voice = voice
+        control.board = board
+        control.start()
+        buddy.visibilityChanged = { [weak self] place in self?.control.buddyMoved(to: place) }
         voice.receive = { [weak self] event in self?.voiceEvent(event) }
+        NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.voice.followOutput() }
+        }
         voice.setupChanged = { [weak self] setup in self?.settingsWindow?.voiceSetup(setup) }
         voice.disconnected = { [weak self] in
             guard let self else { return }
@@ -115,6 +125,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             services.removeAll()
             await startServices(settings)
         }
+        board.start()
         if client { await voice.restart() }
         await refreshProposals()
     }
@@ -127,6 +138,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         control.end()
         control.inSession = false
         voice.stop()
+        board.stop()
         services.forEach { $0.stop() }
         controlServer?.stop()
     }
@@ -175,6 +187,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             toggleSession()
         case .type: askTyped()
         case .todos: toggleTodos()
+        case .board: board.toggle()
         case .buddy: buddy.toggle()
         case .escape: stopAnswer()
         }
@@ -308,6 +321,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Task { await refreshProposals() }
         case "finished":
             if let reply = event.reply { finished(reply, question: event.text ?? "") }
+        case "notice":
+            // Words that would have been said, with spoken responses off.
+            if !typedBusy, let message = event.message { tell(message) }
         case "error":
             if !control.isAsking { tell(event.message ?? "Voice failed.") }
         default: break
@@ -570,6 +586,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 armed ? "Disarm Groot" : "Arm Groot", #selector(toggleSessionItem),
                 hotkey: .session))
         menu.addItem(item("New Conversation", #selector(newConversation)))
+        menu.addItem(item("Board", #selector(toggleBoard), hotkey: .board))
         menu.addItem(item("To-dos", #selector(showTodos), hotkey: .todos))
         menu.addItem(item("Tasks", #selector(showTasks)))
         menu.addItem(item("Changes in the Last Day", #selector(showHistory)))
@@ -580,6 +597,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(note("Esc stops Groot"))
         }
         menu.addItem(.separator())
+        let speech = item("Speak Responses", #selector(toggleSpeech))
+        speech.state = VoiceOutput.isOn ? .on : .off
+        menu.addItem(speech)
         let buddyItem = item("Show Buddy While Working", #selector(toggleBuddy), hotkey: .buddy)
         buddyItem.state = buddy.isEnabled ? .on : .off
         menu.addItem(buddyItem)
@@ -625,29 +645,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func typeQuestion() { askTyped() }
     @objc private func showTodos() { toggleTodos() }
+    @objc private func toggleBoard() { board.toggle() }
 
     /// What Groot is doing, has queued and did last, with your corrections.
-    @objc private func showTasks() {
-        panel.show(.tasks)
-        Task { await panel.model.tasks.refresh() }
-    }
+    @objc private func showTasks() { board.show(at: .today) }
 
     /// What Groot changed in the last day: reminders, to-dos, memory, fills and holds.
-    @objc private func showHistory() {
-        panel.show(.history(nil))
-        Task {
-            let output = await Groot.run(["history", "--days", "1", "--json"])
-            guard case .history = panel.model.mode else { return }
-            guard output.status == 0, let data = output.stdout.data(using: .utf8),
-                let entries = try? JSONDecoder().decode([HistoryEntry].self, from: data)
-            else {
-                let why = "Groot couldn't load what it changed. \(output.error)"
-                panel.show(.result(title: "Changes in the last day", text: why, failed: true))
-                return
-            }
-            panel.model.mode = .history(entries)
-        }
-    }
+    @objc private func showHistory() { board.show(at: .changes) }
 
     /// The next question starts fresh instead of following up on the last answer.
     @objc private func newConversation() {
@@ -657,6 +661,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
     @objc private func toggleBuddy() { buddy.toggle() }
+    @objc private func toggleSpeech() { VoiceOutput.toggle() }
 
     @objc private func grant(_ sender: NSMenuItem) {
         Permissions.request(sender.tag == 0 ? .accessibility : .screenRecording)
@@ -683,10 +688,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func showSettings() {
         if settingsWindow == nil {
-            settingsWindow = SettingsWindow { [weak self] scope, name in
-                await self?.configure(service: scope != "client" || name == "service_url",
-                                      client: scope != "service")
-            }
+            settingsWindow = SettingsWindow(
+                apply: { [weak self] scope, name in
+                    await self?.configure(service: scope != "client" || name == "service_url",
+                                          client: scope != "service")
+                },
+                openBoard: { [weak self] place in self?.board.show(at: place) })
         }
         settingsWindow?.show()
     }
@@ -783,6 +790,7 @@ enum Main {
             let input = ControlInputTests.run()
             let held = ControlHeldTests.run()
             let names = SpokenName.selfTest()
+            let apps = AppNames.selfTest()
             let menus = MainActor.assumeIsolated { MenuNames.selfTest() }
             let annotate = AnnotationTests.run()
             let review = ReviewCountdown.selfTest()
@@ -790,7 +798,8 @@ enum Main {
             let geometry = MainActor.assumeIsolated { GeometryTests.run() }
             let buddy = MainActor.assumeIsolated { BuddyTests.run() }
             let logs = LogParserTests.run()
-            exit(fill && control && confirm && consent && input && held && names && menus && annotate && review && made && geometry && logs && buddy ? 0 : 1)
+            let board = MainActor.assumeIsolated { BoardTests.run() }
+            exit(fill && control && confirm && consent && input && held && names && apps && menus && annotate && review && made && geometry && logs && buddy && board ? 0 : 1)
         }
         if arguments.count >= 3, arguments[1] == "--listen" {
             Task {

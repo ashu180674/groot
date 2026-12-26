@@ -8,8 +8,9 @@ import contextlib
 import json
 import os
 import re
+import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -21,12 +22,19 @@ from groot.config import Settings
 from groot.domain.screen import ScreenCapture
 from groot.errors import GrootError
 
-# Seconds a client waits for the service: a question, or a task on the Mac.
+# Seconds a client waits for the service: anything but a question, a question, or a
+# task on the Mac.
+REQUEST_TIMEOUT = 180.0
 # Longer than making a tool may take (agent/loop.py, WRITING_SECONDS).
-ASK_TIMEOUT = 420.0
-CONTROL_TIMEOUT = 900.0
-# How long the service holds a request for the next finished work, when there is none yet.
+# A planned task (agent/plan.py) may take a long while, more so on the Mac. The user
+# can stop it at any time, and a service that has gone is noticed at once.
+ASK_TIMEOUT = 1800.0
+CONTROL_TIMEOUT = 3600.0
+# How long the service holds a request for the next finished work, or for the board to
+# change, when there is none yet.
 FINISHED_WAIT = 25.0
+# Between two tries to see the board while the service is away.
+AWAY_SECONDS = 2.0
 # Said after an answer that proposes something.
 WAITS_FOR_OK = "Nothing has run yet: it waits for your OK."
 
@@ -37,7 +45,8 @@ def request(
     path: str,
     payload: dict[str, object] | None = None,
     *,
-    timeout: float = ASK_TIMEOUT,
+    content: bytes | None = None,
+    timeout: float = REQUEST_TIMEOUT,
 ) -> Any:
     token = read_token(settings.api_token_path)
     try:
@@ -45,6 +54,7 @@ def request(
             method,
             settings.base_url + path,
             json=payload,
+            content=content,
             headers={"Authorization": f"Bearer {token}"},
             timeout=timeout,
         )
@@ -162,6 +172,23 @@ def next_finished(settings: Settings, after: str | None) -> dict[str, Any] | Non
         settings, "GET", f"/finished?{query}", timeout=FINISHED_WAIT + 10
     )
     return found
+
+
+def board_changes(settings: Settings) -> Iterator[dict[str, Any] | None]:
+    """The board, and again each time it changes, for as long as the caller wants. None
+    now and then in between: nothing has changed, or the service is away."""
+    after: str | None = None
+    while True:
+        query = "" if after is None else f"?after={after}&wait={FINISHED_WAIT:g}"
+        try:
+            board = request(settings, "GET", f"/board{query}", timeout=FINISHED_WAIT + 10)
+        except GrootError:
+            # Restarting perhaps. The same board may have another revision afterwards.
+            yield None
+            time.sleep(AWAY_SECONDS)
+            continue
+        after = after if board is None else board["revision"]
+        yield board
 
 
 def spoken_reply(body: dict[str, Any]) -> str | None:

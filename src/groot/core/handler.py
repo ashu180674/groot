@@ -94,6 +94,8 @@ _TAKES_LONG = "This is taking a while. I'll keep at it and tell you when it's do
 _KEPT_STEPS = frozenset({"open_app", "open_url"})
 # How much of an answer from the background the conversation is told.
 NOTE_CHARS = 600
+# The same for a message of Groot's that the user answers.
+ABOUT_CHARS = 2_000
 # The same for the first run of a tool it made: an error comes at its end.
 FIRST_RUN_CHARS = 2_000
 
@@ -667,7 +669,9 @@ class EventHandler:
         if conversation.questions == 0 and not conversation.recent and not trace.fresh:
             self._look_back(trace, conversation, question)
         notes, tainted = self._conversations.take_notes(trace.now, in_session=event.in_session)
-        conversation.notes.extend([*notes, *self._background.notes()])
+        conversation.notes.extend([*notes, *self._background.notes(), *_circumstances(event)])
+        # What they answer may quote others, as an alert about mail does.
+        tainted = tainted or event.about is not None
         conversation.state.read_untrusted = conversation.state.read_untrusted or tainted
         self._trace.step(trace.id, "conversation", "follow-up" if trace.followup else "new")
         await self._set_task(active.task_id, "active")
@@ -713,7 +717,7 @@ class EventHandler:
         # A late reply must never replace the user's current conversation.
         # Nor may one that went on in the background (`_bring_back`).
         away = active.front.left
-        if total.outcome in _GOES_ON and self._latest_question == trace.id and not away:
+        if _goes_on(total) and self._latest_question == trace.id and not away:
             self._conversations.keep(
                 conversation, datetime.now(self._settings.tz), in_session=event.in_session
             )
@@ -771,6 +775,7 @@ class EventHandler:
                 overhearing=event.overhearing and not queued,
                 progress=run,
                 front=active.front,
+                away=event.away,
             )
         except GrootError:
             # The transcript may be half-written: the conversation is dropped.
@@ -785,7 +790,7 @@ class EventHandler:
                 f"Answered: {html.escape(redact_text(run.answer, 400))}"
             )
             conversation.recent = [*conversation.recent, exchange][-3:]
-            await self._set_task(active.task_id, _TASK_STATUS.get(run.outcome, "failed"))
+            await self._set_task(active.task_id, _task_status(run))
         return run
 
     async def _drop_overheard_task(self, task_id: str | None) -> None:
@@ -1007,12 +1012,38 @@ class EventHandler:
         return timings.as_ms()
 
 
+def _circumstances(event: UserMessage) -> list[str]:
+    """What the model is told about a message from a chat, beside its words."""
+    notes = []
+    if event.about is not None:
+        about = html.escape(redact_text(event.about, ABOUT_CHARS))
+        notes.append(f"The user is answering this message you sent them: “{about}”")
+    if event.sent_at is not None:
+        notes.append(
+            f"They wrote this at {event.sent_at:%A %d %B %Y, %H:%M}. You were offline and only "
+            "got it now: say so if it is too late for what they asked."
+        )
+    return notes
+
+
 _TASK_STATUS = {
     Outcome.OK: "done",
     Outcome.STOPPED: "stopped",
 }
 # A conversation whose last question ended so can be followed up on.
 _GOES_ON = (Outcome.OK, Outcome.STOPPED, Outcome.OVERHEARD)
+
+
+def _goes_on(run: AgentRun) -> bool:
+    # A planned task that ran out of steps can be carried on with.
+    return run.outcome in _GOES_ON or (run.outcome is Outcome.MAX_ROUNDS and run.plan is not None)
+
+
+def _task_status(run: AgentRun) -> str:
+    if run.outcome in (Outcome.OK, Outcome.MAX_ROUNDS) and run.plan and run.plan.left:
+        # Parts of its plan are open: it can be carried on with.
+        return "interrupted"
+    return _TASK_STATUS.get(run.outcome, "failed")
 
 
 def _combined(total: AgentRun, run: AgentRun) -> AgentRun:
@@ -1036,5 +1067,6 @@ def _combined(total: AgentRun, run: AgentRun) -> AgentRun:
         must_speak=total.must_speak or run.must_speak,
         speak=total.speak or run.speak,
         streamed=total.streamed and run.streamed,
+        plan=run.plan,
         timings=timings,
     )

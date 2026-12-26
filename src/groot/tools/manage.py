@@ -6,16 +6,18 @@ are never read back: a listing shows only their names.
 """
 
 import tomllib
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from groot.config import REPO_ROOT
 from groot.domain.permissions import PermissionLevel
 from groot.errors import ConfigError
+from groot.tools import oauth
 from groot.tools.connect import client_target
-from groot.tools.hub import ToolHub
+from groot.tools.hub import GoogleSigner, ToolHub
 from groot.tools.registry import (
     ADDED_DEFAULT,
     ADDED_LEVELS,
@@ -43,6 +45,8 @@ class Draft(BaseModel):
     url: str | None = None
     env: dict[str, str | None] = Field(default_factory=dict)
     headers: dict[str, str | None] = Field(default_factory=dict)
+    # Signs in through the browser (a web address only): `groot mcp login`.
+    auth: Literal["oauth", "google"] | None = None
 
 
 class Preset(BaseModel):
@@ -58,13 +62,35 @@ class Preset(BaseModel):
     env: list[str] = Field(default_factory=list)
     headers: list[str] = Field(default_factory=list)
     hints: dict[str, str] = Field(default_factory=dict)
+    auth: Literal["oauth", "google"] | None = None
+    # The levels its tools start with, checked against the server's own documents.
+    tool_permissions: dict[str, PermissionLevel] = Field(default_factory=dict)
+    # Presets added together with this one.
+    also: list[str] = Field(default_factory=list)
 
 
-def listing(registry: Registry, *, google_signed_in: bool = False) -> list[dict[str, Any]]:
+def listing(
+    registry: Registry,
+    *,
+    google_signed_in: bool = False,
+    auth_dir: Path | None = None,
+    google_files: Callable[[ServerSpec], bool] | None = None,
+) -> list[dict[str, Any]]:
     """Every server, Groot's own first, with secret names but never their values.
 
-    `signed_in` is set only for a server whose token comes from a sign-in.
+    `signed_in` is set only for a server whose token comes from a sign-in;
+    `google_files` tells it for the Google servers you added.
     """
+
+    def signed_in(spec: ServerSpec) -> bool | None:
+        if spec.auth == "google":
+            if spec.added:
+                return google_files is not None and google_files(spec)
+            return google_signed_in
+        if spec.auth == "oauth":
+            return auth_dir is not None and oauth.signed_in(auth_dir, spec)
+        return None
+
     return [
         {
             "name": spec.name,
@@ -73,7 +99,7 @@ def listing(registry: Registry, *, google_signed_in: bool = False) -> list[dict[
             "behind": spec.behind,
             "required": spec.required,
             "auth": spec.auth,
-            "signed_in": google_signed_in if spec.auth == "google" else None,
+            "signed_in": signed_in(spec),
             "kind": "url" if spec.url else "command",
             "target": spec.target(),
             "command": spec.command,
@@ -103,6 +129,7 @@ def save(registry: Registry, draft: Draft) -> Registry:
             url=(draft.url or "").strip() or None,
             env=_secrets(draft.env, old.env if old else {}),
             headers=_secrets(draft.headers, old.headers if old else {}),
+            auth=draft.auth,
             permission=old.permission if old else ADDED_DEFAULT,
             tool_permissions=dict(old.tool_permissions) if old else {},
             briefing=old.briefing if old else (),
@@ -112,6 +139,36 @@ def save(registry: Registry, draft: Draft) -> Registry:
     except ValidationError as exc:
         raise ConfigError(_first_error(exc)) from None
     return registry.with_added(spec)
+
+
+def connect(registry: Registry, name: str) -> Registry:
+    """Adds a preset that needs nothing filled in, and those that go with it.
+    One you already have stays as you set it."""
+    presets = {preset.name: preset for preset in load_presets()}
+    if name not in presets:
+        raise ConfigError(f"no preset named {name!r}")
+    for wanted in (name, *presets[name].also):
+        preset = presets[wanted]
+        if preset.env or preset.headers:
+            raise ConfigError(f"{wanted!r} needs its tokens: use `groot mcp add`")
+        if registry.find(wanted) is not None:
+            continue
+        draft = Draft(
+            name=wanted,
+            command=preset.command,
+            args=preset.args,
+            url=preset.url,
+            auth=preset.auth,
+        )
+        registry = save(registry, draft)
+        for tool, level in preset.tool_permissions.items():
+            registry = set_level(registry, wanted, tool, level)
+    return registry
+
+
+def forget_sign_in(auth_dir: Path, name: str) -> None:
+    """The browser sign-in goes with a server you removed, or whose address changed."""
+    oauth.sign_out(auth_dir, name)
 
 
 def set_level(registry: Registry, name: str, tool: str, level: str) -> Registry:
@@ -164,13 +221,16 @@ def _yours(registry: Registry, name: str, otherwise: str) -> ServerSpec:
     return spec
 
 
-async def inspect(spec: ServerSpec) -> dict[str, Any]:
+async def inspect(
+    spec: ServerSpec, *, auth_dir: Path | None = None, google: GoogleSigner | None = None
+) -> dict[str, Any]:
     """Connects to one server, as the service would, and lists its tools and levels."""
     if spec.behind is not None:
         raise ConfigError(
             f"{spec.name!r} is reached only by {spec.behind!r}: its tools are never offered"
         )
-    async with ToolHub([(spec.model_copy(update={"added": True}), client_target(spec))]) as hub:
+    servers = [(spec.model_copy(update={"added": True}), client_target(spec))]
+    async with ToolHub(servers, auth_dir=auth_dir, google=google) as hub:
         problem = hub.problems.get(spec.name)
         tools = [
             {

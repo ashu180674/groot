@@ -219,7 +219,7 @@ class MadeTools:
         if not tool.on:
             raise ToolError(
                 f"{tool.plan.name} is turned off: only the user can turn it on, in "
-                "Settings, Made by Groot"
+                "Tools on the board"
             )
         ran = await self._run(tool.plan, tool.id, arguments, call_id, call)
         failed = _kind(ran.outcome.content) if ran.outcome.is_error else ""

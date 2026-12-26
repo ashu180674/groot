@@ -73,6 +73,21 @@ proposal. Turning on, going back and restoring are the user's clicks, so interna
 On a timer (`core/jobs/made_tools.py`) nobody can say yes: only `read` calls run.
 Prefer teaching Groot nothing new in code when a made tool could do it.
 
+### The Board Shows, It Never Acts
+
+Groot's whiteboard (`servers/whiteboard/`, `core/board.py`, `docs/board.md`) holds typed blocks
+(`domain/board/`), written as short text to stay cheap: never HTML, a script, a picture from the
+web or a link that opens by itself. A live card keeps a tool's name and arguments, never what came
+back; the service reads it through `AgentLoop.read_live`, which takes only a tool that is `read`
+at that moment or a made tool, on a timer's terms. The model is told what kind of thing a card
+shows, never the data. What follows a private write in the loop goes through `Follow`
+(`agent/follow.py`) and a change on a server through `ToolHub.on_change`: neither knows what the
+board does with it. Keeping, removing and restoring one card are the user's clicks, so internal.
+Beside the cards are places for what the user looks at (to-dos, memory, workspaces, made tools,
+activity); Settings is for what they set, and nothing is in both. What they click there goes
+through the `groot` command a terminal has, and no card can click it. Every word in the tools'
+definitions is paid for in each new conversation: measure before adding one.
+
 ### The Rules Layer Is The Only Route To Personal Data
 
 The model never calls Google's tools. It calls the rules server, which queries
@@ -102,6 +117,17 @@ logic. Voice (`voice/`) only turns speech into a question and an answer into
 speech, on the user's Mac; the question then travels like a typed one. The
 helper's screen capture and fill only move text: what to say and type is
 decided by the service.
+
+### A Chat App Is A Client Without The Mac
+
+On Discord the user's own bot is one more way to type (`docs/discord.md`). `core/chat.py` knows no
+app; `integrations/discord/bot.py` is the only code that imports `discord.py`. It hears one
+person, whoever made the bot, in their private chat, and checks that for every message, command
+and button; anybody else gets no answer. Never set `can_control` or `can_fill` there: the user
+isn't in front of the Mac to watch. A proposal is shown whole before its buttons, and a press runs
+it through `core/actions.py`: never add a yes that covers more than one. What Groot sends holds no
+link, since a chat app may fetch one by itself: answers go through `without_links`, details through
+`exactly`. A notification the user answers comes back as `about`: other people's text.
 
 ### The User Never Waits For Groot
 
@@ -151,11 +177,24 @@ other people is at least `reversible_write`. Such a tool becomes a `PendingActio
 runs only through `core/actions.py` after the user confirms it, exactly as
 stored.
 
+### Long Tasks Go By Their Plan
+
+A long task's plan and findings live in the tasks server; `agent/plan.py` holds
+what the loop does with them (more rounds, reminders, going on past an obstacle,
+starting the transcript over). A task without a plan must run exactly as before, but
+for one line two rounds before its end, saying that it can still plan, and only when
+it is offered `plan_task`.
+Starting over keeps the `RunState`: a shorter transcript never makes a
+conversation less tainted. More rounds are never more power: every step still
+goes through `_execute`.
+
 ### Workspace And Delegation
 
 Long-running work belongs in generic workspace entries. Keep personal facts
 in memory, simple commitments in to-dos and timed nudges in reminders. Workspace
 reads and reports are untrusted data. Local edits must remain reversible.
+Adding a file and deleting for good (`core/workspaces.py`) are the user's own
+clicks, so internal tools: never offer them to the model.
 Starting and cancelling an agent are confirmed actions. Keep worker inputs
 explicit, file reads scoped, web search opt-in and code changes as proposed
 patches. Never execute agent output or let the model select a shell command. The
@@ -171,7 +210,9 @@ code for one question, and the made tools kept for next time.
   `send_email` (off unless `mail_send_enabled`): `irreversible_write`, so every
   message is a proposal shown in full and sent from the assistant account only
   once the user confirms it. Only jobs use `notify/`, sending link-free text to
-  one fixed recipient, and a briefing is written by a model session with no tools.
+  one fixed recipient: this machine, or whoever made the Discord bot. Groot's answers
+  go to Discord only for what the user wrote there, and to nobody else. A briefing is
+  written by a model session with no tools.
   What it asks a server the user added is an entry they wrote (`briefing`), asked by
   code (`ToolHub.read_text`) and only of a tool that is `read` at that moment.
   A server the user adds may reach other systems, but only a tool they marked
@@ -179,8 +220,16 @@ code for one question, and the made tools kept for next time.
 - A server the user adds gets only its own env (never `GROOT_*`), runs from the
   home directory, has 30 s to answer and is skipped, not fatal, if it fails. Its
   secrets live only in owner-only `~/.groot/servers.toml`, travel to the CLI on
-  stdin and are never listed or logged: only their names.
-- Google scopes stay read-only (`integrations/google/oauth.py`), except
+  stdin and are never listed or logged: only their names. A web address server
+  that signs in through the browser keeps its tokens owner-only in
+  `~/.groot/mcp-auth/` (`tools/oauth.py`); only `groot mcp login` (Settings'
+  Sign in button) ever opens the browser.
+- Google Drive, Docs and Sheets are servers the user adds from a preset, with one
+  sign-in of their own (`integrations/google/files.py`, `google-files-token.json`).
+  Its token goes only to `GOOGLE_FILE_HOSTS`. Never the full `drive` scope; Docs and
+  Sheets ask for theirs only once added. A preset may start tools as `read` only
+  when Google documents them as reading; every change is a proposal.
+- Google scopes for calendar and mail stay read-only (`integrations/google/oauth.py`), except
   `calendar.events` when holds or event changes are on, and `gmail.send` when
   sending is on. Each is asked for only while its setting is on.
 - Event changes go only to the calendars in `google_calendar_id`, and every one
@@ -214,9 +263,14 @@ code for one question, and the made tools kept for next time.
   the screen nor anything they said. A run carrying
   it starts tainted; a step taints it. Screenshots
   never show Groot's own windows or an off-limits app, and are never stored.
+- Settings → Privacy (`core/privacy.py`) lists what is kept as counts and dates, never
+  contents. Deleting the journal or the trace there is the user's own click: never a
+  tool. Something new that keeps the user's words must be listed there.
 - Answers of work in the background wait for their client in memory only, never in a
   file or a log. `GET /finished` gives them to the device that asked: a random id in the
   data folder (`client.device_id`), which says nothing about the machine or the user.
+- The board's cards are kept owner-only in `board.db`; one the user didn't keep goes after
+  `retention_days` without a change. What a live card showed is in memory only.
 - Mail-derived rows are deleted after `retention_days` (`core/jobs/purge.py`).
 - What a made tool returned on its timer is never kept: a digest tells one result
   from the next. Logs name a made tool by its id only.
@@ -237,7 +291,7 @@ fix the cause. Remove unused code instead of commenting it out.
 - `config/` — the server registry, MCP presets, the example rulebook and the offline fixtures.
 - `clients/` — thin clients: the macOS hold-to-talk helper (`clients/macos`).
 - `deploy/` — the launchd user service (laptop), the Linux installer and systemd units (Ubuntu, Raspberry Pi) and Docker compose (always-on box).
-- `docs/` — architecture, features, Google setup and one guide per area (mail, voice, Linux, always-on, holds, events and email, control, MCP servers, code mode, made tools).
+- `docs/` — architecture, features, Google setup and one guide per area (mail, voice, Linux, always-on, holds, events and email, control, MCP servers, code mode, made tools, the whiteboard, Discord).
 - `benchmarks/` — what Groot itself adds (`control_latency.py`) and the real model's speed, tokens and right answers (`live_model.py`, uses the model account).
 - `tests/` — pytest, async tests via the anyio plugin.
 

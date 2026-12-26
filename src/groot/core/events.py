@@ -4,6 +4,9 @@ A new trigger (phone message, webhook) is a new model here plus a branch in
 EventHandler.handle. Clients stay thin.
 """
 
+import json
+import textwrap
+from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
@@ -39,7 +42,13 @@ class UserMessage(BaseModel):
     # Where the user can be told of work that goes on in the background: the device
     # whose voice runtime asks for it (core/finished.py). Without it, none does.
     device: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
-    # A voice turn and its steers share this id. A late stop must never
+    # Written in a chat app: the user doesn't see the Mac, or what is on its board.
+    away: bool = False
+    # The message from Groot this one answers, such as a notification.
+    about: str | None = Field(default=None, max_length=4000)
+    # When it was written, if Groot was away then and only gets it now.
+    sent_at: datetime | None = None
+    # A voice or chat turn and its steers share this id. A late stop must never
     # interrupt a different turn, even on the same device.
     voice_turn: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     # What the voice client spent before asking, in milliseconds: waiting for
@@ -63,6 +72,9 @@ class TimerEvent(BaseModel):
 type Event = Annotated[UserMessage | TimerEvent, Field(discriminator="type")]
 
 
+AGENT_RUN = "workspace__start_run"
+
+
 class Proposal(BaseModel):
     """A write the model proposed, shown in full so you can confirm it."""
 
@@ -82,6 +94,36 @@ class Proposal(BaseModel):
             arguments=action.arguments,
             tainted=action.tainted,
         )
+
+    @property
+    def title(self) -> str:
+        """The tool in words: `rules__send_email` is "Send email"."""
+        return self.tool.rpartition("__")[2].replace("_", " ").capitalize()
+
+    @property
+    def cautions(self) -> list[str]:
+        """What to know before saying yes."""
+        lines = []
+        if self.tainted:
+            lines.append(
+                "Groot had read other people's text before this: check it is what you want."
+            )
+        if self.tool == AGENT_RUN:
+            lines.append("Shares the brief and listed entries and files with the agent provider.")
+            lines.append("Usage may cost money.")
+        return lines
+
+    @property
+    def details(self) -> str:
+        """Every argument, in full: this is exactly what runs."""
+        if self.tool == AGENT_RUN:
+            return json.dumps(self.arguments, indent=2, ensure_ascii=False, sort_keys=True)
+        arguments = dict(self.arguments)
+        script = arguments.pop("script", None) if self.tool.startswith("toolbox__") else None
+        lines = [f"  {key}: {value}" for key, value in sorted(arguments.items())]
+        if script is not None:
+            lines.append(f"  script:\n{textwrap.indent(str(script), '    ')}")
+        return "\n".join(lines)
 
 
 class ClientAction(BaseModel):

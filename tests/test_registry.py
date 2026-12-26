@@ -34,6 +34,7 @@ def test_shipped_registry_loads() -> None:
         "todos",
         "tasks",
         "workspace",
+        "whiteboard",
         "desk",
         "computer",
     }

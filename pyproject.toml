@@ -9,6 +9,7 @@ authors = [{ name = "Rajtosh Ranjan" }]
 requires-python = ">=3.13"
 dependencies = [
     "anthropic>=2.18.0",
+    "discord-py>=2.7.1",
     "fastapi>=0.166.0",
     "httpx2>=2.18.1",
     "mcp>=2.3.0",
@@ -16,6 +17,7 @@ dependencies = [
     "pydantic-monty>=1.7.0",
     "pydantic-settings>=2.16.4",
     "pyjwt[crypto]>=2.15.1",
+    "pypdf>=7.4",
     "uvicorn>=0.56.0",
 ]
 

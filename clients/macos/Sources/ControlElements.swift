@@ -219,7 +219,7 @@ enum Elements {
     }
 
     /// The window's own element, or the app's when it can't be told apart.
-    private static func windowElement(_ app: AXUIElement, _ window: ControlWindow) -> AXUIElement {
+    static func windowElement(_ app: AXUIElement, _ window: ControlWindow) -> AXUIElement {
         let windows = AX.value(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
         return windows.first(where: { AX.frame($0) == window.frame }) ?? app
     }
@@ -297,6 +297,39 @@ enum Elements {
             current = parent
         }
         return false
+    }
+}
+
+/// A window's own close, minimize and full-screen buttons. macOS knows them for
+/// every window, wherever the app draws them.
+@MainActor
+enum WindowButtons {
+    private static let attributes = [
+        kAXCloseButtonAttribute, kAXMinimizeButtonAttribute, kAXFullScreenButtonAttribute,
+    ]
+    /// How far outside a button a click still means it: they are tiny, and the
+    /// model aims by eye.
+    nonisolated private static let slack = 4.0
+
+    /// The button of `window` a click at `point` is on, if any.
+    static func button(at point: CGPoint, in window: ControlWindow) -> AXUIElement? {
+        guard window.layer == 0 else { return nil }
+        let element = Elements.windowElement(AXUIElementCreateApplication(window.pid), window)
+        let buttons = attributes.compactMap { attribute in
+            AX.element(element, attribute).flatMap { button in AX.frame(button).map { (button, $0) } }
+        }
+        return index(at: point, in: buttons.map(\.1)).map { buttons[$0].0 }
+    }
+
+    /// Which of `frames` a click at `point` means: the nearest it is on or just beside.
+    nonisolated static func index(at point: CGPoint, in frames: [CGRect]) -> Int? {
+        frames.indices
+            .filter { frames[$0].insetBy(dx: -slack, dy: -slack).contains(point) }
+            .min { distance(point, frames[$0]) < distance(point, frames[$1]) }
+    }
+
+    nonisolated private static func distance(_ point: CGPoint, _ frame: CGRect) -> Double {
+        hypot(point.x - frame.midX, point.y - frame.midY)
     }
 }
 

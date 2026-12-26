@@ -10,7 +10,8 @@ from groot.servers.workspace.store import Notebook
 def main() -> None:
     settings = Settings()
     root = Path(settings.agent_root) if settings.agent_root else None
-    build_server(Notebook(settings.workspace_path, settings.tz), root).run("stdio")
+    book = Notebook(settings.workspace_path, settings.tz, settings.workspace_files)
+    build_server(book, root).run("stdio")
 
 
 if __name__ == "__main__":

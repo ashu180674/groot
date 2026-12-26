@@ -48,6 +48,10 @@ ADDED_LEVELS = frozenset(
     }
 )
 ADDED_DEFAULT = PermissionLevel.IRREVERSIBLE_WRITE
+# The only addresses a server you add may send your Google sign-in to.
+GOOGLE_FILE_HOSTS = frozenset(
+    {"drivemcp.googleapis.com", "docsmcp.googleapis.com", "sheetsmcp.googleapis.com"}
+)
 # A briefing is a short text on a phone: a server fills only so much of it.
 MAX_BRIEFING_ENTRIES = 5
 
@@ -98,8 +102,10 @@ class ServerSpec(BaseModel):
     approval_tools: tuple[str, ...] = ()
     # Reached only by this other Groot server, never by the hub or the model.
     behind: str | None = None
-    # Where a web address server's token comes from: Groot's Google sign-in.
-    auth: Literal["google"] | None = None
+    # Where a web address server's token comes from: a Google sign-in (Groot's own
+    # for calendar and mail, another for Drive, Docs and Sheets if you add them), or
+    # a browser sign-in to the server itself (`tools/oauth.py`), for yours too.
+    auth: Literal["google", "oauth"] | None = None
     # Cannot be turned off: the server it sits behind needs it.
     required: bool = False
     # Added by you rather than shipped with Groot.
@@ -145,6 +151,11 @@ class ServerSpec(BaseModel):
                 f"server {self.name!r}: a server you add can only use read, "
                 "reversible_write or irreversible_write"
             )
+        if self.auth == "google" and urlsplit(self.url or "").hostname not in GOOGLE_FILE_HOSTS:
+            raise ValueError(
+                f"server {self.name!r}: only Google's Drive, Docs and Sheets servers "
+                "get the Google sign-in"
+            )
         if not self.untrusted_content:
             raise ValueError(f"server {self.name!r}: a server you add is always untrusted")
         if (
@@ -154,7 +165,6 @@ class ServerSpec(BaseModel):
             or self.untrusted_tools
             or self.approval_tools
             or self.behind
-            or self.auth
             or self.required
         ):
             raise ValueError(f"server {self.name!r}: only Groot's own servers set those options")
@@ -310,6 +320,7 @@ def _toml(added: Iterable[ServerSpec], disabled: Iterable[str]) -> str:
             "url": spec.url,
             "env": spec.env,
             "headers": spec.headers,
+            "auth": spec.auth,
             "permission": spec.permission.value,
             "tool_permissions": {k: v.value for k, v in sorted(spec.tool_permissions.items())},
             "briefing": [entry.model_dump() for entry in spec.briefing],

@@ -9,6 +9,13 @@
 import AppKit
 import SwiftUI
 
+/// Where the seedling is, in screen points from the top-left of the main display.
+struct BuddyPlace: Equatable {
+    let frame: CGRect
+    /// To the left of the user's cursor, at a screen's right edge, instead of its right.
+    let flipped: Bool
+}
+
 /// The bubble's words; nil when there is nothing to say.
 @MainActor
 final class BuddyMessage: ObservableObject {
@@ -21,6 +28,8 @@ final class BuddyMessage: ObservableObject {
 private struct BuddyView: View {
     @ObservedObject var model: SeedlingModel
     @ObservedObject var message: BuddyMessage
+    @AppStorage(TextSize.key) private var textSize = TextSize.standard
+    @AppStorage(VoiceOutput.key) private var spoken = true
 
     var body: some View {
         HStack(alignment: .top, spacing: 6) {
@@ -34,6 +43,7 @@ private struct BuddyView: View {
         }
         .fixedSize()
         .padding(4)
+        .id("\(textSize.rawValue) \(spoken)")
     }
 
     private var seedling: some View {
@@ -48,7 +58,7 @@ private struct BuddyView: View {
             Text(text)
                 .font(.system(size: Buddy.fontSize))
                 .foregroundStyle(.primary)
-                .lineLimit(12)
+                .lineLimit(Buddy.lines())
                 .frame(width: Buddy.textWidth(text), alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 10)
@@ -64,8 +74,20 @@ private struct BuddyView: View {
 
 @MainActor
 final class Buddy {
-    static let bubbleWidth: CGFloat = 300
-    static let fontSize: CGFloat = 13
+    static var bubbleWidth: CGFloat { bubbleWidth() }
+    static var fontSize: CGFloat { fontSize() }
+
+    /// As wide as its larger text needs to keep the same words on a line.
+    static func bubbleWidth(spoken: Bool = VoiceOutput.isOn) -> CGFloat {
+        (300 * VoiceOutput.textScale(on: spoken)).rounded()
+    }
+
+    static func fontSize(spoken: Bool = VoiceOutput.isOn) -> CGFloat {
+        13 * TextSize.saved.scale * VoiceOutput.textScale(on: spoken)
+    }
+
+    /// More of a long answer shows when none of it is said.
+    static func lines(spoken: Bool = VoiceOutput.isOn) -> Int { spoken ? 12 : 24 }
 
     /// As wide as the text on one line, up to the bubble's width: a short
     /// "Stopped." gets a small bubble, a long answer wraps.
@@ -83,7 +105,18 @@ final class Buddy {
     private static let offset = CGPoint(x: 24, y: 24)
     private let model: SeedlingModel
     private var monitors: [Any] = []
-    private var visible = false
+    private var visible = false {
+        didSet { if visible != oldValue { visibilityChanged?(visible ? place : nil) } }
+    }
+    /// Told where the seedling is when it appears, and nil when it goes: Groot's
+    /// pointer keeps it company.
+    var visibilityChanged: ((BuddyPlace?) -> Void)?
+    private var place: BuddyPlace {
+        let frame = panel.frame, top = CGDisplayBounds(CGMainDisplayID()).height
+        return BuddyPlace(
+            frame: CGRect(x: frame.minX, y: top - frame.maxY, width: frame.width, height: frame.height),
+            flipped: message.flipped)
+    }
     private lazy var panel: NSPanel = {
         let size = Seedling.size
         let panel = NSPanel(
@@ -154,10 +187,11 @@ final class Buddy {
     }
 
     private func show() {
-        visible = true
+        // In place before anyone is told where it is.
         resize()
         follow()
         panel.orderFrontRegardless()
+        visible = true
         let events: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged]
         // Mouse movement needs no permission; keys are never watched here.
         if let global = NSEvent.addGlobalMonitorForEvents(matching: events, handler: { [weak self] _ in
@@ -220,6 +254,9 @@ enum BuddyTests {
         let checks = [
             ("a short message gets a small bubble", short.width < Seedling.size + 120),
             ("a long message wraps", wrapped.height > Seedling.size + 40),
+            ("a response is written larger when it isn't said", Buddy.fontSize(spoken: false) > Buddy.fontSize(spoken: true)),
+            ("and more of it shows", Buddy.lines(spoken: false) > Buddy.lines(spoken: true)),
+            ("and for longer", Panel.readingTime(long, spoken: false) > Panel.readingTime(long, spoken: true)),
             ("a long message keeps to the bubble's width", wrapped.width <= Seedling.size + Buddy.bubbleWidth + 60),
         ]
         for (name, ok) in checks { print("\(ok ? "ok  " : "FAIL") buddy: \(name)") }

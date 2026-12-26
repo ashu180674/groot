@@ -2,10 +2,11 @@
 // panel, the buddy, the menu bar glyph, the app icon) takes its colours, type
 // and shapes from here.
 //
-// One surface: everything Groot shows appears in a single panel at the top of
-// the screen you're on. One character: the seedling, whose leaves show what
-// Groot is doing wherever it appears. One accent: the seedling's green, never
-// the system blue. Pollen yellow means only "waiting for you".
+// Two surfaces: what Groot says or asks appears in a single panel at the top of
+// the screen you're on, and what it draws on the board at its side. One character:
+// the seedling, whose leaves show what Groot is doing wherever it appears. One
+// accent: the seedling's green, never the system blue. Pollen yellow means only
+// "waiting for you".
 
 import AppKit
 import SwiftUI
@@ -23,6 +24,9 @@ enum Palette {
     static let edge = adaptive(light: 0x000000, dark: 0xFFFFFF, alpha: 0.12)
     /// Quiet fills: secondary buttons, the key caps, a row under the pointer.
     static let wash = adaptive(light: 0x1B2A1E, dark: 0xEEF5E6, alpha: 0.07)
+    /// What a card on the board is drawn on: solid, so a chart's colours read the same
+    /// over any window.
+    static let sheet = adaptive(light: 0xFFFFFF, dark: 0x232824)
 
     /// The seedling's own colours, the same in light and dark.
     enum Seedling {
@@ -45,7 +49,7 @@ enum Palette {
         static let dew = Color(hex: 0xEEF5E6)
     }
 
-    private static func adaptive(light: UInt32, dark: UInt32, alpha: CGFloat = 1) -> Color {
+    static func adaptive(light: UInt32, dark: UInt32, alpha: CGFloat = 1) -> Color {
         Color(
             nsColor: NSColor(name: nil) { appearance in
                 let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
@@ -85,16 +89,64 @@ enum Appearance: String, CaseIterable, Identifiable {
     }
 }
 
+/// How large Groot's text is: the helper's own choice, kept on this Mac only.
+/// A view that shows text takes a new size once it is drawn again, so every
+/// window's root is under `followsTextSize()`.
+enum TextSize: String, CaseIterable, Identifiable {
+    case standard, large, larger
+
+    static let key = "textSize"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .standard: "Standard"
+        case .large: "Large"
+        case .larger: "Larger"
+        }
+    }
+
+    var scale: CGFloat {
+        switch self {
+        case .standard: 1
+        case .large: 1.15
+        case .larger: 1.3
+        }
+    }
+
+    static var saved: TextSize {
+        UserDefaults.standard.string(forKey: key).flatMap(TextSize.init(rawValue:)) ?? .standard
+    }
+
+    /// A length that holds text, at the chosen size.
+    static func scaled(_ length: CGFloat) -> CGFloat { (length * saved.scale).rounded() }
+}
+
+private struct TextSizeFollower: ViewModifier {
+    @AppStorage(TextSize.key) private var size = TextSize.standard
+
+    func body(content: Content) -> some View { content.id(size) }
+}
+
 /// Rounded for Groot's own voice (the field, titles, buttons); the plain system
 /// face for what is read at length (answers, arguments).
 enum Typeface {
-    static let field = Font.system(size: 20, weight: .regular, design: .rounded)
-    static let title = Font.system(size: 15, weight: .semibold, design: .rounded)
-    static let lead = Font.system(size: 17, weight: .medium, design: .rounded)
-    static let body = Font.system(size: 14)
-    static let detail = Font.system(size: 12)
-    static let button = Font.system(size: 13, weight: .semibold, design: .rounded)
-    static let key = Font.system(size: 11, weight: .medium, design: .rounded)
+    static var field: Font { sized(20, .regular, .rounded) }
+    static var title: Font { sized(15, .semibold, .rounded) }
+    static var lead: Font { sized(17, .medium, .rounded) }
+    static var body: Font { sized(14) }
+    /// What Groot answers: larger while it isn't said aloud too.
+    static var response: Font { sized(14 * VoiceOutput.textScale()) }
+    static var detail: Font { sized(12) }
+    static var button: Font { sized(13, .semibold, .rounded) }
+    static var key: Font { sized(11, .medium, .rounded) }
+    /// Logs, times and scripts.
+    static var code: Font { sized(11, .regular, .monospaced) }
+
+    static func sized(_ size: CGFloat, _ weight: Font.Weight = .regular, _ design: Font.Design = .default) -> Font {
+        .system(size: size * TextSize.saved.scale, weight: weight, design: design)
+    }
 }
 
 enum Metrics {
@@ -127,9 +179,10 @@ extension NSColor {
 
 // MARK: - Components
 
-/// Capsule buttons. Primary is the one thing to do next; there is at most one.
+/// Capsule buttons. Primary is the one thing to do next, and destructive takes its
+/// place where nothing brings back what goes; there is at most one.
 struct GrootButtonStyle: ButtonStyle {
-    enum Kind { case primary, secondary }
+    enum Kind { case primary, secondary, destructive }
     let kind: Kind
 
     func makeBody(configuration: Configuration) -> some View {
@@ -145,11 +198,19 @@ struct GrootButtonStyle: ButtonStyle {
             configuration.label
                 .font(Typeface.button)
                 .padding(.horizontal, 16)
-                .frame(height: 30)
-                .foregroundStyle(kind == .primary ? Palette.onAccent : Color.primary)
-                .background(Capsule().fill(kind == .primary ? Palette.accent : Palette.wash))
+                .frame(height: TextSize.scaled(30))
+                .foregroundStyle(kind == .secondary ? Color.primary : Palette.onAccent)
+                .background(Capsule().fill(fill))
                 .opacity(isEnabled ? (configuration.isPressed ? 0.75 : 1) : 0.4)
                 .contentShape(Capsule())
+        }
+
+        private var fill: Color {
+            switch kind {
+            case .primary: Palette.accent
+            case .secondary: Palette.wash
+            case .destructive: Palette.problem
+            }
         }
     }
 }
@@ -157,6 +218,28 @@ struct GrootButtonStyle: ButtonStyle {
 extension ButtonStyle where Self == GrootButtonStyle {
     static var primary: GrootButtonStyle { GrootButtonStyle(kind: .primary) }
     static var secondary: GrootButtonStyle { GrootButtonStyle(kind: .secondary) }
+}
+
+/// A switch that shows its colour in a window that isn't in front, as the board never is:
+/// there the Mac's own is grey whether it is on or off.
+struct BoardSwitchStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button { configuration.isOn.toggle() } label: {
+            Capsule()
+                .fill(configuration.isOn ? Palette.accent : Color.secondary.opacity(0.4))
+                .frame(width: 34, height: 20)
+                .overlay(alignment: configuration.isOn ? .trailing : .leading) {
+                    Circle().fill(.white).padding(2).shadow(color: .black.opacity(0.2), radius: 1, y: 0.5)
+                }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityRepresentation { Toggle(isOn: configuration.$isOn) { configuration.label } }
+    }
+}
+
+extension ToggleStyle where Self == BoardSwitchStyle {
+    static var board: BoardSwitchStyle { BoardSwitchStyle() }
 }
 
 /// A key and what it does: "esc  close".
@@ -169,7 +252,7 @@ struct KeyHint: View {
             Text(key)
                 .font(Typeface.key)
                 .padding(.horizontal, 5)
-                .frame(minWidth: 18, minHeight: 17)
+                .frame(minWidth: 18, minHeight: TextSize.scaled(17))
                 .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Palette.wash))
             Text(does).font(Typeface.key)
         }
@@ -238,7 +321,7 @@ private struct FieldChrome: ViewModifier {
             .font(Typeface.body)
             .focused($focused)
             .padding(.horizontal, 9)
-            .frame(height: 28)
+            .frame(height: TextSize.scaled(28))
             .background(
                 RoundedRectangle(cornerRadius: Metrics.fieldRadius, style: .continuous)
                     .fill(isEnabled ? Color(nsColor: .controlBackgroundColor) : Palette.wash)
@@ -253,4 +336,7 @@ private struct FieldChrome: ViewModifier {
 extension View {
     /// Groot's text field: `TextField(...).grootField()`.
     func grootField() -> some View { modifier(FieldChrome()) }
+
+    /// Drawn again, at the new size, when the text size changes.
+    func followsTextSize() -> some View { modifier(TextSizeFollower()) }
 }

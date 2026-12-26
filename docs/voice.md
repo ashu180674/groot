@@ -53,6 +53,17 @@ Apps opened at login get a bare `PATH`, so `build.sh` records where `node` and
 If another app already owns a shortcut, the helper adds ⌃ to it (⌃⌥/ for ⌥/); its
 menu shows the real keys.
 
+## Turning the voice off
+
+When sound is inconvenient, turn off **Speak Responses** in Groot's menu, or
+**Speak responses** in Settings → Voice → Speaking. It applies at once, also to an
+answer being said, and is remembered on this Mac. Groot then says nothing:
+answers, work finished in the background, errors and the question on a
+confirmation card are only shown. Responses are written 1.3 times larger, on top
+of your **Text size**, more of a long one shows, and they stay longer. You
+can still talk to Groot. Two other sounds have their own settings: the
+listening sounds (`voice_chimes`) and reminders (`reminders_aloud`).
+
 ## Conversation mode
 
 1. Press **⌥⇧/** or choose **Arm Groot**. The arming sound plays once the

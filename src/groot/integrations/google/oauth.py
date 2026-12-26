@@ -59,8 +59,11 @@ class OAuthClient:
         return f"http://127.0.0.1:{self.redirect_port}{CALLBACK_PATH}"
 
 
-def login(client: OAuthClient, scopes: tuple[str, ...], token_path: Path) -> None:
-    """Open the browser for consent and store the refresh token."""
+def login(
+    client: OAuthClient, scopes: tuple[str, ...], token_path: Path, *, choose_account: bool = False
+) -> None:
+    """Open the browser for consent and store the refresh token. `choose_account`
+    has Google ask which account, also when only one is signed in there."""
     if not client.client_id or not client.client_secret:
         raise AuthError("set GROOT_GOOGLE_CLIENT_ID and GROOT_GOOGLE_CLIENT_SECRET first")
 
@@ -77,7 +80,8 @@ def login(client: OAuthClient, scopes: tuple[str, ...], token_path: Path) -> Non
                 "response_type": "code",
                 "scope": " ".join(scopes),
                 "access_type": "offline",  # ask for a refresh token
-                "prompt": "consent",  # and get a new one even on re-consent
+                # and get a new one even on re-consent
+                "prompt": "select_account consent" if choose_account else "consent",
                 "code_challenge": challenge.rstrip(b"=").decode(),
                 "code_challenge_method": "S256",
                 "state": state,
@@ -102,7 +106,9 @@ def login(client: OAuthClient, scopes: tuple[str, ...], token_path: Path) -> Non
     payload = _token_payload(response)
     if "refresh_token" not in payload:
         raise AuthError("Google returned no refresh token; revoke the app and sign in again")
-    _write_tokens(token_path, payload, refresh_token=payload["refresh_token"])
+    _write_tokens(
+        token_path, payload, refresh_token=payload["refresh_token"], scope=payload.get("scope", "")
+    )
 
 
 def _wait_for_code(port: int, expected_state: str) -> str:
@@ -159,7 +165,12 @@ class GoogleTokenStore:
                     },
                 )
             payload = _token_payload(response)
-            _write_tokens(self._path, payload, refresh_token=str(tokens["refresh_token"]))
+            _write_tokens(
+                self._path,
+                payload,
+                refresh_token=str(tokens["refresh_token"]),
+                scope=tokens.get("scope", ""),
+            )
             return str(payload["access_token"])
 
     def _read(self) -> dict[str, Any]:
@@ -172,6 +183,14 @@ class GoogleTokenStore:
         return data
 
 
+def granted_scopes(token_path: Path) -> set[str]:
+    """What the user allowed when they signed in; nothing when they haven't."""
+    try:
+        return set(json.loads(token_path.read_text()).get("scope", "").split())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return set()
+
+
 def _token_payload(response: httpx2.Response) -> dict[str, Any]:
     if response.status_code != 200:
         # Google's error body names the problem (invalid_grant means the grant
@@ -181,7 +200,7 @@ def _token_payload(response: httpx2.Response) -> dict[str, Any]:
     return payload
 
 
-def _write_tokens(path: Path, payload: dict[str, Any], *, refresh_token: str) -> None:
+def _write_tokens(path: Path, payload: dict[str, Any], *, refresh_token: str, scope: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.touch(mode=0o600, exist_ok=True)
     path.write_text(
@@ -190,6 +209,7 @@ def _write_tokens(path: Path, payload: dict[str, Any], *, refresh_token: str) ->
                 "refresh_token": refresh_token,
                 "access_token": payload["access_token"],
                 "expires_at": time.time() + float(payload.get("expires_in", 3600)),
+                "scope": scope,
             }
         )
     )

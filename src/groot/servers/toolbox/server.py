@@ -274,7 +274,7 @@ def build_server(
     @server.tool()
     def turn_off_tool(name: str) -> dict[str, Any]:
         """Turn a made tool off when the user asks. Its timers wait too. Only they can
-        turn it on again, in Settings, Made by Groot."""
+        turn it on again, in Tools on the board."""
         tool = named(name)
         store.turn(tool.id, on=False)
         return {"id": tool.id, "turned_off": name}

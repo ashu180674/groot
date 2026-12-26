@@ -94,3 +94,40 @@ def test_calendar_ids_are_comma_separated(tmp_path: Path, value: str, expected: 
 
     # Assert
     assert ids == expected
+
+
+@pytest.mark.parametrize(
+    ("chosen", "kept"),
+    [("macos,discord", "macos"), ("telegram,discord", "none"), ("linux", "linux")],
+)
+def test_an_env_file_that_names_a_channel_groot_no_longer_has_still_works(
+    tmp_path: Path, chosen: str, kept: str
+) -> None:
+    # Act
+    settings = Settings(timezone="UTC", data_dir=tmp_path, notify_channel=chosen, _env_file=None)
+
+    # Assert
+    assert settings.notify_channel == kept
+
+
+@pytest.mark.parametrize(
+    ("chosen", "token", "expected"),
+    [("none", "", ()), ("macos", "", ("macos",)), ("macos", "token", ("macos", "discord"))],
+)
+def test_notifications_go_to_the_chosen_banners_and_to_a_connected_bot(
+    tmp_path: Path, chosen: str, token: str, expected: tuple[str, ...]
+) -> None:
+    # Arrange
+    settings = Settings(
+        timezone="UTC",
+        data_dir=tmp_path,
+        notify_channel=chosen,
+        discord_bot_token=token,
+        _env_file=None,
+    )
+
+    # Act
+    destinations = settings.notify_destinations
+
+    # Assert
+    assert destinations == expected
