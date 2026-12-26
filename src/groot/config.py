@@ -17,7 +17,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 
-NOTIFY_CHANNELS = ("macos", "linux", "telegram", "discord")
+# Banners on the machine Groot runs on. Discord needs no selecting: it is told once connected.
+NOTIFY_CHANNELS = ("macos", "linux")
+# Channels Groot no longer has: an .env from before still names them.
+_FORMER_CHANNELS = frozenset({"telegram", "discord"})
 
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
 
@@ -558,23 +561,14 @@ class Settings(BaseSettings):
     notify_channel: str = setting(
         "none",
         group="Notifications",
-        help="Each selected channel receives briefings, mail alerts, reminders and to-do nudges. "
-        "Clear all to turn notifications off.",
+        help="Banners here for briefings, mail alerts, reminders and to-do nudges. "
+        "Discord gets them all too once you connect it.",
     )
-    telegram_bot_token: SecretStr = setting(
+    discord_bot_token: SecretStr = setting(
         SecretStr(""),
-        group="Notifications",
-        help="Telegram bot token.",
-        examples=("123456789:AAE…",),
-    )
-    telegram_chat_id: str = setting(
-        "", group="Notifications", help="Your Telegram chat id.", examples=("123456789",)
-    )
-    discord_webhook_url: SecretStr = setting(
-        SecretStr(""),
-        group="Notifications",
-        help="Discord webhook URL.",
-        examples=("https://discord.com/api/webhooks/…",),
+        group="Chat Apps",
+        help="The token of a bot you make at discord.com/developers (docs/discord.md). Groot "
+        "answers only whoever made it, in direct messages, and sends them every notification.",
     )
 
     # The calendars to read, comma separated: your own address once it is
@@ -615,7 +609,9 @@ class Settings(BaseSettings):
     def _channels(cls, value: str) -> str:
         if value.strip() == "none":
             return "none"
-        names = {part.strip() for part in value.split(",")}
+        names = {part.strip() for part in value.split(",")} - _FORMER_CHANNELS
+        if not names:
+            return "none"
         if not names.issubset(NOTIFY_CHANNELS):
             raise ValueError(
                 f"choose comma-separated channels from {', '.join(NOTIFY_CHANNELS)} "
@@ -695,12 +691,23 @@ class Settings(BaseSettings):
         return _clock_window(self.quiet_hours) if self.quiet_hours else None
 
     @property
+    def notify_destinations(self) -> tuple[str, ...]:
+        """Where notifications go: the banners chosen, and Discord once it is connected."""
+        banners = () if self.notify_channel == "none" else tuple(self.notify_channel.split(","))
+        return (*banners, "discord") if self.discord_bot_token.get_secret_value() else banners
+
+    @property
     def google_calendar_ids(self) -> list[str]:
         return [part.strip() for part in self.google_calendar_id.split(",") if part.strip()]
 
     @property
     def db_path(self) -> Path:
         return self.data_dir / "groot.db"
+
+    @property
+    def discord_seen_path(self) -> Path:
+        """The id of the last Discord message heard, to find those written since."""
+        return self.data_dir / "discord-seen"
 
     @property
     def trace_db_path(self) -> Path:

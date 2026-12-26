@@ -108,7 +108,7 @@ struct PanelView: View {
                 if failed {
                     ProblemLine(message: text)
                 } else {
-                    Text(text).font(Typeface.body).textSelection(.enabled)
+                    Text(text).font(Typeface.response).textSelection(.enabled)
                 }
             }
         case .confirm(let what, let spoken):
@@ -189,6 +189,8 @@ private struct AskFooter: View {
 private struct AnswerBody: View {
     let answer: Answer
     let review: (Proposal) -> Void
+    // Read so the text is drawn again, at its new size, when this changes.
+    @AppStorage(VoiceOutput.key) private var spoken = true
 
     var body: some View {
         Text(answer.question)
@@ -197,7 +199,8 @@ private struct AnswerBody: View {
             .lineLimit(2)
         FittedScroll {
             Text(answer.text)
-                .font(Typeface.body)
+                .font(Typeface.response)
+                .id(spoken)
                 .lineSpacing(3)
                 .textSelection(.enabled)
         }
@@ -234,7 +237,7 @@ struct ProblemLine: View {
 
     var body: some View {
         Label {
-            Text(message).font(Typeface.body).textSelection(.enabled)
+            Text(message).font(Typeface.response).textSelection(.enabled)
         } icon: {
             Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Palette.problem)
         }

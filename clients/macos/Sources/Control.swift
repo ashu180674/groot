@@ -231,6 +231,22 @@ final class Controller {
             try checkActive()
             return ["ok": true, "note": "Zoomed in: coordinates are now pixels of this picture.", "screen": screen]
         }
+        if !Self.withoutAccessibility.contains(action) && !Permissions.accessibility {
+            throw HelperError("Groot needs Accessibility to act on this Mac: grant it from Groot's menu.")
+        }
+        // Outside apps only the marker moves. Don't raise an app, send a hover
+        // through it or wait for a screen change the marker can't cause.
+        if action == "move", let geometry,
+            let point = try geometry.markerPoint(at: Self.pixel(command), dragging: held.button != nil)
+        {
+            defer { pointer.hide() }
+            try await showPointer(at: point)
+            chosenDisplay = geometry.display
+            if !pointer.stays { try await pause(seconds: 0.6) }
+            var reply: JSON = ["ok": true, "note": "Moved Groot's pointer without sending input to an app."]
+            if command["observe"] as? Bool != false { reply["screen"] = try await screenshot() }
+            return reply
+        }
         let before = targetApp
         let note = try await perform(action, command)
         try checkActive()
@@ -278,9 +294,6 @@ final class Controller {
     }
 
     private func perform(_ action: String, _ command: JSON) async throws -> String {
-        if !Self.withoutAccessibility.contains(action) && !Permissions.accessibility {
-            throw HelperError("Groot needs Accessibility to act on this Mac: grant it from Groot's menu.")
-        }
         if ["type", "key", "key_down"].contains(action) { try await bringForward() }
         switch action {
         case "screenshot":
@@ -312,6 +325,8 @@ final class Controller {
             return Self.windowList()
         case "focus_window":
             return try await focusWindow(app: try Self.string(command, "app"), title: Self.optionalString(command, "title"))
+        case "quit_app":
+            return try await quitApp(try Self.string(command, "name"))
         case "focus":
             return try await focusInfo()
         case "review":
@@ -891,14 +906,57 @@ final class Controller {
         }
         let watch = try await watching(everyDisplay: true)
         if let here { Self.show(here) }
+        // Kept even when it fails: a key meant for this app must not reach the one before it.
         targetApp = app
         try await bringForward()
+        if Self.isWindowless(pid) { throw HelperError(Self.windowless(appName)) }
         if title == nil ? !Self.hasWindowShowing(pid) : here == nil {
             guard try await showFromElsewhere(elsewhere, of: pid) else {
                 throw HelperError("Groot couldn't bring that \(appName) window to the front.")
             }
         }
         return try await settled(watch, "Brought \(appName) to the front.")
+    }
+
+    private static func isWindowless(_ pid: pid_t) -> Bool {
+        !hasWindowShowing(pid) && windows(of: pid).isEmpty && titledWindows(of: pid).isEmpty
+    }
+
+    private static func windowless(_ name: String) -> String {
+        "\(name) is running but shows no window to bring to the front. open_app asks it for one, and quit_app "
+            + "quits it as it is."
+    }
+
+    /// Asks an app to quit, as its own Quit does, in front or not and with a
+    /// window or without. Never forced: it may ask about unsaved work, or refuse.
+    private func quitApp(_ name: String) async throws -> String {
+        let running = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
+        let found: String
+        switch AppNames.match(name, among: running.compactMap(\.localizedName)) {
+        case .one(let match): found = match
+        case .several(let names):
+            throw HelperError("Several open apps match “\(name)”: \(names.prefix(8).joined(separator: ", ")). Nothing was quit.")
+        case .none: throw HelperError("\(name) isn't running.")
+        }
+        let apps = running.filter { $0.localizedName == found }
+        for app in apps {
+            if case .refuse(let reason) = ControlRules.quit(app.bundleIdentifier ?? "") { throw HelperError(reason) }
+        }
+        for app in apps { app.terminate() }
+        let end = ContinuousClock.now + .seconds(5)
+        while let open = apps.first(where: { !$0.isTerminated }) {
+            try checkActive()
+            guard ContinuousClock.now < end else {
+                // What it asks has to be seen, and answered there.
+                targetApp = open
+                try? await bringForward()
+                throw HelperError("\(found) hasn't quit: it may be asking about unsaved work. Look at the screen.")
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        // Its windows fade out, and the next app comes forward.
+        try await pause(seconds: 0.3)
+        return "Quit \(found)."
     }
 
     /// The app's windows on the desktop that is showing, its main one first.
@@ -1457,12 +1515,16 @@ final class Controller {
         let pid = app.processIdentifier
         let inFront = { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid }
         if inFront() { return }
+        // macOS may leave an app with no window behind the one in front.
+        let failure = {
+            HelperError(Self.isWindowless(pid) ? Self.windowless(name) : "Groot couldn't bring \(name) to the front.")
+        }
         let element = AXUIElementCreateApplication(pid)
         guard AXUIElementSetAttributeValue(element, kAXFrontmostAttribute as CFString, kCFBooleanTrue) == .success
-        else { throw HelperError("Groot couldn't bring \(name) to the front.") }
+        else { throw failure() }
         var waited = 0
         while !inFront() {
-            guard waited < 40 else { throw HelperError("Groot couldn't bring \(name) to the front.") }
+            guard waited < 40 else { throw failure() }
             try await Task.sleep(for: .milliseconds(50))
             waited += 1
         }
@@ -1645,6 +1707,17 @@ struct Geometry {
     let bounds: CGRect
     /// Where the picture's top-left pixel is: the display's corner, or a zoom's.
     let origin: CGPoint
+    /// A point for the marker alone, or nil to use the usual guarded window target.
+    func markerPoint(at pixel: (x: Int, y: Int), dragging: Bool) throws -> CGPoint? {
+        let seen = try point(x: pixel.x, y: pixel.y)
+        if windows.contains(where: { $0.frame.contains(seen) }) {
+            return nil
+        }
+        guard !dragging else {
+            throw HelperError("Move within the window where the button is held, or release it first.")
+        }
+        return seen
+    }
 
     func point(x: Int, y: Int) throws -> CGPoint {
         guard (0..<width).contains(x), (0..<height).contains(y) else {
@@ -1672,14 +1745,21 @@ enum GeometryTests {
         let full = Geometry(
             windows: [], width: 1000, height: 600, pointsPerPixel: 2, display: display, bounds: bounds,
             origin: bounds.origin)
+        let crop = CGPoint(x: bounds.minX + 200, y: bounds.minY + 100)
+        let window = ControlWindow(
+            pid: 42, id: 71, layer: 0, frame: CGRect(origin: crop, size: CGSize(width: 200, height: 200)))
         let zoomed = Geometry(
-            windows: [], width: 400, height: 400, pointsPerPixel: 0.5, display: display, bounds: bounds,
-            origin: CGPoint(x: bounds.minX + 200, y: bounds.minY + 100))
+            windows: [window], width: 400, height: 400, pointsPerPixel: 0.5, display: display, bounds: bounds,
+            origin: crop)
 
         // Act
         let corner = try? full.point(x: 100, y: 50)
         let inZoom = try? zoomed.point(x: 40, y: 20)
         let outside = (try? zoomed.point(x: 400, y: 0)) == nil
+        let desktop = try? full.markerPoint(at: (100, 50), dragging: false)
+        let needsWindow = try? zoomed.markerPoint(at: (40, 20), dragging: false) == nil
+        let drag = try? full.markerPoint(at: (100, 50), dragging: true)
+        let pastEdge = try? full.markerPoint(at: (1000, 50), dragging: false)
         let back = zoomed.pixel(of: CGPoint(x: bounds.minX + 220, y: bounds.minY + 110))
         let ending = Patience.opening.untilChange
         let control = Controller(panel: Panel(model: PanelModel(seedling: SeedlingModel())))
@@ -1691,6 +1771,10 @@ enum GeometryTests {
             ("screenshot pixel to point", corner == CGPoint(x: bounds.minX + 200, y: bounds.minY + 100)),
             ("zoom pixel to point", inZoom == CGPoint(x: bounds.minX + 220, y: bounds.minY + 110)),
             ("zoom refuses pixels past its edge", outside),
+            ("the pointer reaches bare desktop", desktop == corner && desktop != nil),
+            ("an app hover still needs a window target", needsWindow == true),
+            ("a held button cannot move onto the desktop", drag == nil),
+            ("the marker stays inside the screenshot", pastEdge == nil),
             ("point back to zoom pixel", back.x == 40 && back.y == 20),
             ("the app of a status icon is forgotten with the question", ControlWindow.statusApp == nil),
             (

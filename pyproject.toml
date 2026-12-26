@@ -9,6 +9,7 @@ authors = [{ name = "Rajtosh Ranjan" }]
 requires-python = ">=3.13"
 dependencies = [
     "anthropic>=2.18.0",
+    "discord-py>=2.7.1",
     "fastapi>=0.166.0",
     "httpx2>=2.18.1",
     "mcp>=2.3.0",

@@ -370,6 +370,7 @@ class AgentLoop:
         on_step: Callable[[str], None] | None = None,
         progress: AgentRun | None = None,
         front: Front | None = None,
+        away: bool = False,
     ) -> AgentRun:
         """Answer one question, the first in `conversation` or a follow-up.
 
@@ -388,6 +389,7 @@ class AgentLoop:
         user still waits for it, or has turned to something else (agent/background.py).
         `background` is for a conversation started so: the run works behind the
         user's windows. `on_step` is told each step on the Mac that was done.
+        `away` says that they asked from a chat app and don't see the Mac.
         """
         image = None
         if screen is not None and screen.image_base64:
@@ -417,6 +419,7 @@ class AgentLoop:
             earlier=earlier,
             recap=recap,
             overhearing=overhearing,
+            away=away,
         )
         captured = image
         if look_first and can_control and image is None:

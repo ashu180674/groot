@@ -32,6 +32,19 @@ struct VoiceSetup {
     var finished = false
 }
 
+/// Whether Groot says its responses aloud: the helper's own choice, kept on this
+/// Mac. Off, the same words are only shown: larger, and for longer.
+enum VoiceOutput {
+    static let key = "spokenResponses"
+
+    static var isOn: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
+
+    static func toggle() { UserDefaults.standard.set(!isOn, forKey: key) }
+
+    /// How much larger a response is written, on top of the chosen text size.
+    static func textScale(on: Bool = isOn) -> CGFloat { on ? 1 : 1.3 }
+}
+
 @MainActor
 final class VoiceLink {
     private var process: Process?
@@ -41,6 +54,8 @@ final class VoiceLink {
     private var question: (id: String, answer: (String, Bool) -> Void)?
     private(set) var ready = false
     private(set) var issue: String?
+    /// What the runtime was last told about saying responses aloud.
+    private var outputOn = true
     /// Whether this start downloaded a model, so its outcome is worth telling.
     private var settingUp = false
     var receive: ((VoiceEvent) -> Void)?
@@ -183,6 +198,14 @@ final class VoiceLink {
         try? input.write(contentsOf: line)
     }
 
+    /// Tells the runtime when spoken responses were turned on or off. Any change to
+    /// the app's settings calls this.
+    func followOutput() {
+        guard ready, outputOn != VoiceOutput.isOn else { return }
+        outputOn = VoiceOutput.isOn
+        send("voice_output", ["on": outputOn])
+    }
+
     // A spoken reply belongs to exactly one visible Mac step. Proposed writes
     // are reviewed separately and never use this path.
     // `answer` gets what was said and whether it sounds meant for the card.
@@ -214,6 +237,9 @@ final class VoiceLink {
         if event.event == "ready" {
             ready = true
             issue = nil
+            // A new runtime speaks until it is told not to.
+            outputOn = true
+            followOutput()
             if settingUp {
                 settingUp = false
                 setupChanged?(VoiceSetup(message: "Voice is ready.", percent: 100, ready: true, finished: true))

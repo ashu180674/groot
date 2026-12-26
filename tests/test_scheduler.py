@@ -1,6 +1,7 @@
 import asyncio
 from datetime import datetime, time, timedelta
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -67,14 +68,20 @@ def test_schedules_from_settings(tmp_path: Path) -> None:
     assert jobs["morning_briefing"].daily_at == time(6, 45)
 
 
-@pytest.mark.parametrize("channels", ["macos", "macos,discord,telegram"])
-def test_reminders_are_checked_once_per_minute_across_channels(
-    tmp_path: Path, channels: str
+@pytest.mark.parametrize(
+    "destinations",
+    [
+        {"notify_channel": "macos"},
+        {"discord_bot_token": "token"},
+        {"notify_channel": "macos", "discord_bot_token": "token"},
+    ],
+    ids=["banners", "discord", "both"],
+)
+def test_reminders_are_checked_once_per_minute_wherever_they_go(
+    tmp_path: Path, destinations: dict[str, Any]
 ) -> None:
     # Arrange
-    settings = Settings(
-        timezone="Asia/Kolkata", data_dir=tmp_path, notify_channel=channels, _env_file=None
-    )
+    settings = Settings(timezone="Asia/Kolkata", data_dir=tmp_path, _env_file=None, **destinations)
 
     # Act
     intervals = [s.every for s in schedules_from(settings) if s.job == "reminders"]

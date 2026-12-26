@@ -34,6 +34,8 @@ def describe_step(tool: str, arguments: Mapping[str, object]) -> str | None:
             return f"Opened {urlsplit(str(arguments.get('url', ''))).hostname or 'a page'}"
         case "focus_window":
             return f"Went to {arguments.get('app', 'a window')}"
+        case "quit_app":
+            return f"Quit {arguments.get('name', 'an app')}"
         case "do_steps":
             return _batch(arguments.get("steps"))
         case _:

@@ -45,7 +45,7 @@ models to the data directory and installs the units under your systemd user
 configuration. It preserves existing settings, including a disabled
 scheduler. Review `.venv/bin/groot settings` before enabling jobs on an
 existing installation. Set up [Google](google-setup.md) and
-[notifications](always-on.md#1-choose-notification-channels) when you want real
+[notifications](always-on.md#1-choose-where-notifications-go) when you want real
 calendar and mail data. For service at boot without logging in, enable lingering
 for this account with `loginctl enable-linger "$USER"` and check audio access
 after reboot.
@@ -115,9 +115,9 @@ chime and are read aloud in the voice that reads your answers:
 .venv/bin/groot notify-test
 ```
 
-A Pi without a desktop can't show a banner. Select the channel together with
-Telegram or Discord, for example `telegram,linux`: the message arrives there and the
-Pi reads reminders aloud. `groot notify-test` then reports that the banner failed,
+A Pi without a desktop can't show a banner. Select the channel anyway and
+[connect Discord](discord.md): the message arrives there and the Pi reads reminders
+aloud. `groot notify-test` then reports that the banner failed,
 and the service logs it for each message. Set `reminders_aloud` to `false` to
 keep reminders quiet.
 

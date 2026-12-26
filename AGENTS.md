@@ -118,6 +118,17 @@ speech, on the user's Mac; the question then travels like a typed one. The
 helper's screen capture and fill only move text: what to say and type is
 decided by the service.
 
+### A Chat App Is A Client Without The Mac
+
+On Discord the user's own bot is one more way to type (`docs/discord.md`). `core/chat.py` knows no
+app; `integrations/discord/bot.py` is the only code that imports `discord.py`. It hears one
+person, whoever made the bot, in their private chat, and checks that for every message, command
+and button; anybody else gets no answer. Never set `can_control` or `can_fill` there: the user
+isn't in front of the Mac to watch. A proposal is shown whole before its buttons, and a press runs
+it through `core/actions.py`: never add a yes that covers more than one. What Groot sends holds no
+link, since a chat app may fetch one by itself: answers go through `without_links`, details through
+`exactly`. A notification the user answers comes back as `about`: other people's text.
+
 ### The User Never Waits For Groot
 
 Anything that can take long goes on in the background, and the user is told once it is
@@ -213,7 +224,9 @@ code for one question, and the made tools kept for next time.
   `send_email` (off unless `mail_send_enabled`): `irreversible_write`, so every
   message is a proposal shown in full and sent from the assistant account only
   once the user confirms it. Only jobs use `notify/`, sending link-free text to
-  one fixed recipient, and a briefing is written by a model session with no tools.
+  one fixed recipient: this machine, or whoever made the Discord bot. Groot's answers
+  go to Discord only for what the user wrote there, and to nobody else. A briefing is
+  written by a model session with no tools.
   What it asks a server the user added is an entry they wrote (`briefing`), asked by
   code (`ToolHub.read_text`) and only of a tool that is `read` at that moment.
   A server the user adds may reach other systems, but only a tool they marked
@@ -295,7 +308,7 @@ fix the cause. Remove unused code instead of commenting it out.
 - `config/` — the server registry, MCP presets, the example rulebook and the offline fixtures.
 - `clients/` — thin clients: the macOS hold-to-talk helper (`clients/macos`).
 - `deploy/` — the launchd user service (laptop), the Linux installer and systemd units (Ubuntu, Raspberry Pi) and Docker compose (always-on box).
-- `docs/` — architecture, features, Google setup and one guide per area (mail, voice, Linux, always-on, holds, events and email, control, MCP servers, code mode, made tools, the whiteboard).
+- `docs/` — architecture, features, Google setup and one guide per area (mail, voice, Linux, always-on, holds, events and email, control, MCP servers, code mode, made tools, the whiteboard, Discord).
 - `benchmarks/` — what Groot itself adds (`control_latency.py`) and the real model's speed, tokens and right answers (`live_model.py`, uses the model account).
 - `tests/` — pytest, async tests via the anyio plugin.
 

@@ -631,6 +631,7 @@ def test_the_helpers_window_text_is_read() -> None:
         ("type_text", {"text": "hunter2", "field": "To"}, "Typed 7 characters in “To”"),
         ("press_key", {"key": "w", "modifiers": ["command"]}, "Pressed command+w"),
         ("open_url", {"url": "https://example.com/a?token=x"}, "Opened example.com"),
+        ("quit_app", {"name": "Preview"}, "Quit Preview"),
         ("screenshot", {}, None),
         ("wait_for", {"app": "Mail", "text": "Sent"}, None),
         (

@@ -28,18 +28,16 @@ def test_notification_checkboxes_round_trip_through_settings(
 ) -> None:
     # Arrange
     monkeypatch.setattr("groot.settings_catalog.sys.platform", "darwin")
-    with env.open("a") as file:
-        file.write("GROOT_DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/1/token\n")
 
     # Act
-    change(env, "notify_channel", "macos, discord,macos")
+    change(env, "notify_channel", "macos, macos")
     data = catalog(Settings(_env_file=env), env)
 
     # Assert
     row = next(entry for entry in data["settings"] if entry["name"] == "notify_channel")
     assert row["kind"] == "multiselect"
-    assert row["choices"] == ["macos", "telegram", "discord"]
-    assert row["value"] == "macos,discord"
+    assert row["choices"] == ["macos"]
+    assert row["value"] == "macos"
     assert row["default"] == "none"
 
 
@@ -81,7 +79,7 @@ def test_linux_is_never_offered_what_needs_a_mac(
 
 @pytest.mark.parametrize(
     ("name", "value"),
-    [("voice_tts", "say"), ("voice_chimes", "system"), ("notify_channel", "telegram,macos")],
+    [("voice_tts", "say"), ("voice_chimes", "system"), ("notify_channel", "linux,macos")],
 )
 def test_linux_refuses_a_choice_that_needs_a_mac(
     env: Path, monkeypatch: pytest.MonkeyPatch, name: str, value: str

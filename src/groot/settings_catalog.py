@@ -24,8 +24,7 @@ from pydantic_settings import SettingsError
 from groot import envfile
 from groot.config import NOTIFY_CHANNELS, Settings
 from groot.core.quiet import preview
-from groot.errors import ConfigError, GrootError, NotifyError
-from groot.notify.registry import build_notifier
+from groot.errors import ConfigError, GrootError
 
 if TYPE_CHECKING:
     from groot.llm.base import StructuredModel
@@ -155,8 +154,6 @@ def _choice_labels() -> dict[str, dict[str, str]]:
         "notify_channel": {
             "macos": "macOS",
             "linux": "Linux",
-            "telegram": "Telegram",
-            "discord": "Discord",
         },
         "voice_tts": dict(TTS_LABELS),
         "voice_stt": {
@@ -372,17 +369,6 @@ def change(path: Path, name: str, value: str | None) -> None:
             raise ConfigError(f"{name} not changed: {reasons}") from None
         except SettingsError:
             raise ConfigError(f"Cannot read the proposed setting {name}") from None
-        if name in {
-            "notify_channel",
-            "telegram_bot_token",
-            "telegram_chat_id",
-            "discord_webhook_url",
-        }:
-            # Validate selected destinations before the helper restarts the service.
-            try:
-                build_notifier(updated)
-            except NotifyError as exc:
-                raise ConfigError(str(exc)) from None
         current = getattr(updated, name)
         if isinstance(current, SecretStr):
             current = current.get_secret_value()

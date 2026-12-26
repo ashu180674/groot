@@ -1,9 +1,9 @@
 """Linux notifications: a desktop banner, and for reminders a chime and a voice.
 
 The banner is `notify-send` (libnotify) and needs a desktop session. A machine
-without one (a Raspberry Pi with only a speaker) can't show it, so select
-Telegram or Discord as well there: they carry the text and this one reads
-reminders aloud. Only for a Groot on this machine.
+without one (a Raspberry Pi with only a speaker) can't show it, so connect
+Discord as well there: it carries the text and this one reads reminders aloud.
+Only for a Groot on this machine.
 """
 
 import html

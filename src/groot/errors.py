@@ -25,5 +25,9 @@ class NotifyError(GrootError):
     """A notification could not be delivered."""
 
 
+class ChatError(GrootError):
+    """The chat app could not be reached, or refused a message."""
+
+
 class VoiceError(GrootError):
     """Speech could not be recorded, recognised or spoken."""

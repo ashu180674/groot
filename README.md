@@ -19,7 +19,7 @@ It works from your calendar and mail through rules you own, on hardware you own.
 ---
 
 Groot is a single-user assistant that runs as a local service. Ask by voice or
-by typing, from a Mac, Linux, a terminal or your phone.
+by typing, from a Mac, Linux, a terminal, or your phone through Discord.
 
 - **Your rules come first.** A rulebook you write filters mail before the model sees it.
 - **Outside changes need your yes.** Events, email and changes to other services are shown in full and run only once you confirm them.
@@ -34,6 +34,7 @@ by typing, from a Mac, Linux, a terminal or your phone.
 | **Voice** | Hold a key to talk, or say "Hey Groot" and keep the conversation going | [Voice](docs/voice.md) |
 | **Reminders, to-dos, memory** | "Every weekday at 9, remind me to stretch" | [Features](docs/features.md#5-reminders-and-to-dos) |
 | **Briefings and alerts** | A morning summary, mail alerts and heads-ups about deadlines and clashes | [Briefings](docs/always-on.md) |
+| **From your phone** | Message your own Discord bot: it answers, acts once you press Run, and sends every notification | [Discord](docs/discord.md) |
 | **Events and email** | "Move my 1:1 with Ariel to Friday" | [Events and email](docs/events-and-email.md) |
 | **Your Mac** | "What does this error mean?" "Open YouTube and play…" | [Mac control](docs/control.md) |
 | **Notebook and background runs** | "Ask Claude Code to compare these approaches" | [Notebook](docs/workspace.md) |
@@ -93,7 +94,8 @@ key you exported in a terminal, so [sign in with `ant auth login`](docs/setup.md
 - [Set up your profile, model, reminders and background service](docs/setup.md)
 - [Connect Google Calendar and Gmail](docs/google-setup.md)
 - [Install on Ubuntu or a Raspberry Pi](docs/linux.md)
-- [Run on an always-on box, and ask from your phone](docs/always-on.md)
+- [Talk to Groot on Discord, from any phone](docs/discord.md)
+- [Run on an always-on box](docs/always-on.md)
 
 Reminders, briefings and alerts are off until you
 [turn on the scheduler](docs/setup.md#turn-on-reminders-and-briefings).
@@ -138,7 +140,7 @@ Read more: [your data](docs/features.md#17-your-data) ·
 
 | | |
 | --- | --- |
-| **Set up** | [Setup](docs/setup.md) · [Google](docs/google-setup.md) · [Mac helper and voice](docs/voice.md) · [Linux](docs/linux.md) · [Always-on box](docs/always-on.md) · [Claude plan (OCP)](docs/ocp.md) |
+| **Set up** | [Setup](docs/setup.md) · [Google](docs/google-setup.md) · [Mac helper and voice](docs/voice.md) · [Discord](docs/discord.md) · [Linux](docs/linux.md) · [Always-on box](docs/always-on.md) · [Claude plan (OCP)](docs/ocp.md) |
 | **Use** | [Features](docs/features.md) · [Commands](docs/features.md#14-command-line-groot) · [Mail rules](docs/mail.md) · [Events and email](docs/events-and-email.md) · [Calendar holds](docs/holds.md) · [Mac control](docs/control.md) · [Notebook](docs/workspace.md) · [MCP servers](docs/mcp-servers.md) · [Made tools](docs/made-tools.md) · [Whiteboard](docs/board.md) |
 | **Tune** | [Every setting](docs/features.md#19-every-setting) · [Choosing a model](docs/model-comparison.md) · [Performance and tokens](docs/performance.md) · [Code mode](docs/code-mode.md) |
 | **Build** | [Architecture](docs/architecture.md) · [HTTP API](docs/features.md#15-http-api) · [Contributing](CONTRIBUTING.md) · [Agent guidelines](AGENTS.md) |

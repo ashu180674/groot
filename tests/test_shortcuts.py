@@ -83,11 +83,35 @@ def test_keys_go_to_one_app_and_never_to_the_system() -> None:
     assert system_wide == []
 
 
+def test_the_users_own_pointer_is_never_moved() -> None:
+    # Arrange
+    sources = [p.read_text() for p in Path(HELPER).glob("*.swift")]
+
+    # Act
+    moving = [text for text in sources if re.search(r"CGWarpMouse|CGDisplayMoveCursor", text)]
+
+    # Assert
+    assert moving == []
+
+
+def test_an_app_is_asked_to_quit_and_never_forced() -> None:
+    # Arrange: forced, an app loses unsaved work without asking.
+    sources = [p.read_text() for p in Path(HELPER).glob("Control*.swift")]
+
+    # Act
+    forced = [text for text in sources if re.search(r"forceTerminate|\bkill\(", text)]
+
+    # Assert
+    assert any(".terminate()" in text for text in sources)
+    assert forced == []
+
+
 @pytest.mark.parametrize(
     ("task", "way"),
     [
         ("find an app", "call open_app with the name or a part of it"),
         ("switch to an open app", "already open use focus_window"),
+        ("quit an app with no window", "use quit_app: it works when the app has no window"),
         ("open Spotlight", "Spotlight (command+space)"),
         ("reopen a closed tab", "shift+cmd+t reopens"),
         ("find a file", "cmd+f finds files"),

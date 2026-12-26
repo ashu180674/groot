@@ -215,6 +215,11 @@ class FocusWindowStep(_Step):
     title: WindowTitle | None = None
 
 
+class QuitAppStep(_Step):
+    action: Literal["quit_app"]
+    name: AppName
+
+
 type BatchStep = Annotated[
     ClickStep
     | MoveStep
@@ -229,12 +234,13 @@ type BatchStep = Annotated[
     | WaitForStep
     | OpenAppStep
     | OpenUrlStep
-    | FocusWindowStep,
+    | FocusWindowStep
+    | QuitAppStep,
     Field(discriminator="action"),
 ]
 # Steps that put another window in front: positions read off the last
 # screenshot mean nothing after one.
-_OPENS = (OpenAppStep, OpenUrlStep, FocusWindowStep)
+_OPENS = (OpenAppStep, OpenUrlStep, FocusWindowStep, QuitAppStep)
 
 
 def build_server(helper: Helper) -> MCPServer:
@@ -317,9 +323,10 @@ def build_server(helper: Helper) -> MCPServer:
 
     @server.tool()
     async def move_pointer(x: Coordinate, y: Coordinate) -> CallToolResult:
-        """Hover Groot's pointer at (x, y) to show a tooltip or open a hover menu.
-        While a button is held (mouse_down), this drags. The user's own pointer
-        never moves."""
+        """Move Groot's pointer anywhere in the latest screenshot, including the
+        desktop. Outside app windows this only shows the pointer. In apps it can
+        reveal a tooltip or hover menu. With a button held, this drags within the
+        same window. The user's own pointer never moves."""
         return await step({"action": "move", "x": x, "y": y})
 
     @server.tool()
@@ -456,8 +463,8 @@ def build_server(helper: Helper) -> MCPServer:
         opening a page, waiting for its search field, typing in it and pressing
         return. Each step is an object with "action" (click, move_pointer,
         type_text, press_key, scroll, hold_key, release_key, mouse_down, mouse_up,
-        wait, wait_for, open_app, open_url, focus_window) and that tool's
-        arguments. After opening an app, a page or a window in it, click and type
+        wait, wait_for, open_app, open_url, focus_window, quit_app) and
+        that tool's arguments. After opening an app, a page or a window in it, click and type
         by name (`element`, `field`): positions belong to the old screen. It stops
         at the first step that fails and shows the screen then. Every step goes
         through the same checks as on its own."""
@@ -537,6 +544,13 @@ def build_server(helper: Helper) -> MCPServer:
         return await step(
             window_command(FocusWindowStep(action="focus_window", app=app, title=title)), done
         )
+
+    @server.tool()
+    async def quit_app(name: AppName, done: Done | None = None) -> CallToolResult:
+        """Quit an open app by its name, only when the user asked: in front or not, and
+        with no window too. It asks about unsaved work itself: if it hasn't quit,
+        look at the screen and leave that answer to the user."""
+        return await step(quit_command(QuitAppStep(action="quit_app", name=name)), done)
 
     @server.tool()
     async def read_focus() -> CallToolResult:
@@ -708,6 +722,10 @@ def window_command(step: FocusWindowStep) -> dict[str, Any]:
     return command
 
 
+def quit_command(step: QuitAppStep) -> dict[str, Any]:
+    return {"action": "quit_app", "name": step.name.strip()}
+
+
 def wait_for_command(step: WaitForStep) -> dict[str, Any]:
     return {
         "action": "wait_for",
@@ -770,6 +788,8 @@ def batch_command(step: BatchStep) -> dict[str, Any]:
             return url_command(step)
         case FocusWindowStep():
             return window_command(step)
+        case QuitAppStep():
+            return quit_command(step)
 
 
 def ending(command: dict[str, Any], done: str | None) -> dict[str, Any]:

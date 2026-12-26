@@ -28,7 +28,9 @@ a subscription, Groot stops and tells you. Groot doesn't download the media.
 
 ## Working alongside Groot
 
-A green arrow marks each click, scroll or drag. Your pointer
+A green arrow marks each click, scroll or drag. Try “Move your pointer to
+the bottom-right corner.” Groot can point anywhere on the display. Over the
+desktop it only shows the arrow. Your pointer
 stays yours: Groot sends its clicks and keys to the app itself and never moves
 your mouse. Clicks pass through the arrow, and it goes away when the step
 ends. Turn on **Always show Groot's pointer** (Settings → General, kept on this
@@ -506,6 +508,14 @@ each: `open_app` finds installed apps by name in the index Spotlight uses,
 `focus_window` switches windows and desktops, and it searches for files in
 Finder. An app name that fits several apps opens none: Groot is told which ones
 fit. Asking for one of those shortcuts is refused with what to use instead.
+
+## Quitting apps
+
+"Quit Preview" asks the app to quit, as its own Quit does (`quit_app`). It works
+when the app is behind others or has no window at all, which macOS may refuse to
+bring to the front. It is never forced: an app with unsaved work asks you, and if it
+hasn't quit after five seconds Groot shows you instead of saying it is done. Finder
+and the off-limits apps are never quit.
 
 ## Pointing things out
 

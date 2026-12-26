@@ -25,6 +25,8 @@ drives it.
 - Long work goes on in the background, so Groot is free for the next question.
   How it ended is shown at once and said when nobody is talking: never over the
   user or an answer.
+- With the voice off (`voice_output`), nothing is said: the client shows the
+  same words, and the microphone works as before.
 """
 
 import contextlib
@@ -122,8 +124,10 @@ class Spoken:
     """A reply being said: the sentences the service streams while the model
     writes them, then whatever the whole result leaves to say."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, whole: bool = False) -> None:
         self.turn = uuid.uuid4().hex
+        # Nothing is said as it comes, so it is ready only once it has ended.
+        self._whole = whole
         self.cancelled = threading.Event()
         self._lines: queue.Queue[str | None] = queue.Queue()
         self._said: list[str] = []
@@ -141,7 +145,8 @@ class Spoken:
         if not self.cancelled.is_set() and text.strip():
             self._said.append(text)
             self._lines.put(text)
-            self.ready.set()
+            if not self._whole:
+                self.ready.set()
 
     def end(self) -> None:
         self.ended = True
@@ -226,6 +231,10 @@ class VoiceRuntime:
         self._hold_screen: str | None = None
         self._hear_stop = threading.Event()
         self._speech = threading.Lock()
+        # The user turned spoken responses off: they are shown, never said.
+        self._muted = False
+        # Set while the synthesizer may be saying something.
+        self._sounding = threading.Event()
         # Set while the helper needs the microphone or the speaker (a
         # confirmation card): a task's steer listener lets go of it meanwhile.
         self._yield_mic = threading.Event()
@@ -323,6 +332,10 @@ class VoiceRuntime:
                 self._stop_answer.set()
                 self._hear_stop.set()
                 self._engines.synthesizer.stop()
+            case "voice_output":
+                self._muted = command.get("on") is False
+                if self._muted:
+                    self._background(self._hush)
             case "proceed":
                 # Only the helper can acknowledge the focused field and open
                 # its guarded control endpoint for this particular question.
@@ -423,7 +436,7 @@ class VoiceRuntime:
                 continue
             told, reply = work["id"], work["result"]
             self._emit({"event": "finished", "text": work["question"], "reply": reply})
-            spoken = client.spoken_reply(reply)
+            spoken = None if self._muted else client.spoken_reply(reply)
             if spoken and work["client"] in ("", self._abilities.name):
                 # It comes out of the blue: say what it is about, unless it does so itself.
                 about = f"About “{truncate(work['question'], ABOUT_LIMIT)}”: "
@@ -443,7 +456,7 @@ class VoiceRuntime:
 
     def _tell_news(self) -> None:
         news = self._take_news()
-        self._set("speaking")
+        self._speaking()
         self._speak_reply(news)
         self._set("idle")
 
@@ -506,11 +519,14 @@ class VoiceRuntime:
     def _reply_to(self, question: str, *, screen: str | None) -> None:
         """Answers one question asked on its own, outside a conversation."""
         if not question:
-            self._speak("I didn't catch that.")
+            unheard = "I didn't catch that."
+            if self._muted:
+                self._emit({"event": "notice", "message": unheard})
+            self._speak(unheard)
         else:
             spoken = self._answer(question, screen=screen, in_session=False)
             if spoken is not None:
-                self._set("speaking")
+                self._speaking()
                 self._speak_reply(spoken)
         self._abandon()
         self._set("idle")
@@ -871,7 +887,7 @@ class VoiceRuntime:
             event["new_conversation"] = True
         if screen:
             event["screen"] = client.take_screen(Path(screen))
-        spoken = Spoken()
+        spoken = Spoken(whole=self._muted)
         self._inflight = spoken
         event["voice_turn"] = spoken.turn
         listener = (
@@ -1006,15 +1022,36 @@ class VoiceRuntime:
 
     # Speaking and feedback
 
+    def _say_aloud(self, text: str) -> None:
+        """The one way anything is said, so the voice being off holds for all of it."""
+        self._sounding.set()
+        try:
+            if not self._muted:
+                self._engines.synthesizer.speak(text)
+        finally:
+            self._sounding.clear()
+
+    def _hush(self) -> None:
+        """Ends what is being said when the voice is turned off. A stop can land
+        before the synthesizer starts, so it is repeated until it ends."""
+        while self._muted and self._sounding.is_set():
+            self._engines.synthesizer.stop()
+            self._closed.wait(READ_TIMEOUT)
+
+    def _speaking(self) -> None:
+        if not self._muted:
+            self._set("speaking")
+
     def _speak(self, text: str) -> None:
         with self._speech:
             if not self._stop_answer.is_set():
-                self._engines.synthesizer.speak(text)
+                self._say_aloud(text)
 
     def _speak_reply(self, spoken: Spoken) -> None:
+        # Also with the voice off, to its end: leaving early would stop the run.
         with self._speech:
             for piece in spoken.pieces(self._stop_answer.is_set):
-                self._engines.synthesizer.speak(piece)
+                self._say_aloud(piece)
 
     def _speak_over(self, source: FrameSource, spoken: Spoken) -> list[bytes]:
         """Says the text with the microphone open. When someone stops it, it
@@ -1022,7 +1059,7 @@ class VoiceRuntime:
         the question from; otherwise nothing."""
         if self._stop_answer.is_set():
             return []
-        self._set("speaking")
+        self._speaking()
         recent: deque[bytes] = deque(maxlen=round(TALK_OVER_SECONDS / FRAME_SECONDS))
         done = threading.Event()
         halt = threading.Event()
@@ -1031,7 +1068,7 @@ class VoiceRuntime:
         def speak() -> None:
             try:
                 for piece in spoken.pieces(lambda: halt.is_set() or self._stop_answer.is_set()):
-                    self._engines.synthesizer.speak(piece)
+                    self._say_aloud(piece)
             except GrootError as exc:
                 failure.append(exc)
             finally:
@@ -1063,7 +1100,7 @@ class VoiceRuntime:
     def _say(self, text: str, identifier: object) -> None:
         # The microphone stays yielded: the helper's `hear_one` follows at once.
         with self._speech:
-            self._engines.synthesizer.speak(text)
+            self._say_aloud(text)
         self._emit({"event": "said", "id": identifier})
 
     def _reset(self) -> None:
@@ -1084,7 +1121,7 @@ class VoiceRuntime:
         self._set("error")
         self._emit({"event": "error", "message": message})
         with contextlib.suppress(GrootError), self._speech:
-            self._engines.synthesizer.speak(message)
+            self._say_aloud(message)
         self._set("armed" if self.armed else "idle")
 
 

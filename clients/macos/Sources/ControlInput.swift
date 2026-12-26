@@ -172,6 +172,7 @@ final class ControlPointer {
     private var resident = false
     /// Where it is, or last was, in screen points from the top-left of the main display.
     private var position: CGPoint?
+    private var tip: CGPoint?
     private lazy var panel: NSPanel = {
         let panel = NSPanel(
             contentRect: NSRect(origin: .zero, size: Self.size),
@@ -182,7 +183,19 @@ final class ControlPointer {
         panel.ignoresMouseEvents = true
         panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        panel.contentView = NSHostingView(rootView: ZStack(alignment: .topLeading) {
+        return panel
+    }()
+
+    /// Turn the arrow inward near a display edge so the tip can reach the
+    /// last pixel without the rest of the arrow disappearing off screen.
+    nonisolated static func tip(at point: CGPoint, in bounds: CGRect) -> CGPoint {
+        CGPoint(
+            x: point.x + size.width - 3 > bounds.maxX ? size.width - 3 : 3,
+            y: point.y + size.height - 3 > bounds.maxY ? size.height - 3 : 3)
+    }
+
+    private static func arrow(tip: CGPoint) -> NSView {
+        NSHostingView(rootView: ZStack(alignment: .topLeading) {
             Path { path in
                 path.move(to: CGPoint(x: 3, y: 3))
                 path.addLine(to: CGPoint(x: 12, y: 27))
@@ -192,9 +205,10 @@ final class ControlPointer {
             }
             .fill(Palette.Seedling.leafLight)
             .stroke(Palette.Seedling.ink, style: StrokeStyle(lineWidth: 2, lineJoin: .round))
-        }.frame(width: Self.size.width, height: Self.size.height).shadow(color: .black.opacity(0.25), radius: 1, y: 1))
-        return panel
-    }()
+        }.frame(width: size.width, height: size.height)
+            .scaleEffect(x: tip.x == 3 ? 1 : -1, y: tip.y == 3 ? 1 : -1)
+            .shadow(color: .black.opacity(0.25), radius: 1, y: 1))
+    }
 
     /// Follows the setting from now on, and the displays it may be on.
     func start() {
@@ -210,7 +224,7 @@ final class ControlPointer {
     /// Whether it stays on screen between steps: with the setting on, while the buddy shows.
     nonisolated static func stays(setting: Bool, buddyShown: Bool) -> Bool { setting && buddyShown }
 
-    private var stays: Bool { Self.stays(setting: Self.alwaysVisible, buddyShown: buddy != nil) }
+    var stays: Bool { Self.stays(setting: Self.alwaysVisible, buddyShown: buddy != nil) }
 
     /// Shows or hides it as the setting and the buddy say. Any change to the app's settings
     /// calls this, so it does nothing when nothing about the pointer changed.
@@ -249,7 +263,16 @@ final class ControlPointer {
     }
 
     func show(at point: CGPoint) {
-        panel.setFrameTopLeftPoint(CGPoint(x: point.x - 3, y: CGDisplayBounds(CGMainDisplayID()).height - point.y + 3))
+        var display = CGMainDisplayID()
+        var count: UInt32 = 0
+        CGGetDisplaysWithPoint(point, 1, &display, &count)
+        let offset = Self.tip(at: point, in: CGDisplayBounds(display))
+        if tip != offset {
+            panel.contentView = Self.arrow(tip: offset)
+            tip = offset
+        }
+        panel.setFrameTopLeftPoint(
+            CGPoint(x: point.x - offset.x, y: CGDisplayBounds(CGMainDisplayID()).height - point.y + offset.y))
         position = point
         if !visible {
             panel.orderFrontRegardless()
@@ -339,6 +362,8 @@ enum ControlInputTests {
         let near = ControlPointer.path(from: from, to: CGPoint(x: 101, y: 100))
         let still = ControlPointer.path(from: from, to: from)
         let screens = [CGRect(x: 0, y: 0, width: 1000, height: 800), CGRect(x: 1000, y: 0, width: 1000, height: 800)]
+        let bottom = ControlPointer.tip(at: CGPoint(x: 500, y: 799), in: screens[0])
+        let corner = ControlPointer.tip(at: CGPoint(x: 1999, y: 799), in: screens[1])
         let place = { (x: Double, flipped: Bool) in
             BuddyPlace(frame: CGRect(x: x, y: 300, width: Seedling.size, height: Seedling.size), flipped: flipped)
         }
@@ -382,6 +407,8 @@ enum ControlInputTests {
                 Double(far.count) <= (ControlPointer.longest * ControlPointer.frameRate).rounded()),
             ("a short glide still shows", near.count >= 2 && near.last == CGPoint(x: 101, y: 100)),
             ("no glide when already there", still == [from]),
+            ("the arrow points down at the bottom edge", bottom == CGPoint(x: 3, y: 29)),
+            ("the arrow stays visible at a second display's corner", corner == CGPoint(x: 29, y: 29)),
             ("the pointer stays while the buddy shows", ControlPointer.stays(setting: true, buddyShown: true)),
             ("not when only the menu bar icon does", !ControlPointer.stays(setting: true, buddyShown: false)),
             ("nor with its setting off", !ControlPointer.stays(setting: false, buddyShown: true)),

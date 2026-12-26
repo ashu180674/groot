@@ -205,8 +205,9 @@ final class Panel: NSObject, NSWindowDelegate {
     private var shown = 0
 
     /// How long a message stays: long enough to read, then out of the way.
-    static func readingTime(_ text: String) -> TimeInterval {
-        min(12, max(4, 2 + Double(text.count) * 0.05))
+    /// Longer when nothing is said aloud: reading is then the only way to get it.
+    static func readingTime(_ text: String, spoken: Bool = VoiceOutput.isOn) -> TimeInterval {
+        min(spoken ? 12 : 40, max(4, 2 + Double(text.count) * (spoken ? 0.05 : 0.07)))
     }
 
     /// Answers and outcomes leave by themselves after a few seconds; anything

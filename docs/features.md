@@ -50,6 +50,7 @@ Contents:
 | **Working in the background** | "Archive the newsletters in Mail in the background": Groot reads a window behind the others and presses its buttons by name while you keep working, shows its latest step in the menu, and tells you when it's done. See [In the background](control.md#in-the-background). |
 | **Picking up a task** | "Continue the task" goes on with one that was stopped or cut off in the last day, from the steps it had done. See [Picking up a task](control.md#picking-up-a-task). |
 | **Spoken answers from the terminal** | `groot ask --speak "..."` prints the answer and also says it aloud. |
+| **Voice off** | **Speak Responses** in the menu (or Settings → Voice) turns Groot's voice off or on at once. Off, answers are only shown, in larger text and for longer, and you can still ask by voice. See [voice.md](voice.md#turning-the-voice-off). |
 | **Answers you don't want to hear** | "Answer without speaking" shows the answer in the panel and doesn't read it aloud. |
 | **Plain-language dates** | "Tomorrow", "Thursday", "since this morning" are worked out from the current date, time and your time zone, which are sent with every question. |
 | **Follow-up questions** | Ask again within 5 minutes of an answer and Groot carries on the same conversation, by voice, typed or from the terminal: "What's on Friday?" then "And the second one?" Start with "new question" (or "new topic") to start fresh; saying only that just clears the conversation. **New Conversation** in the helper's menu, `groot new-conversation` and `groot ask --new` do the same. Ordinary follow-ups start fresh after 10 questions. An armed session continues across sleep and wake until you disarm or request a fresh conversation. An unfinished answer or a service restart clears the transcript. `GROOT_CONVERSATION_MINUTES` sets the window; 0 turns follow-ups off. |
@@ -57,7 +58,7 @@ Contents:
 | **Short, plain answers** | Plain text, no markdown, in as few lines as the question needs. |
 | **Clear fallbacks** | If the model refuses, runs too long or can't finish within its tool-call limit (`GROOT_MAX_TOOL_ROUNDS`, default 8), you get a plain sentence saying so instead of nothing. |
 | **Works in the background** | You never have to wait for Groot. What takes longer than 10 seconds (`GROOT_BACKGROUND_AFTER_SECONDS`), and making a tool from the start, goes on by itself: Groot says so, you ask or do something else, and it tells you once it is done. Asking the next question doesn't stop the last one either. Say "in the background" to have it do so at once. Up to three at a time; only steps on your Mac keep it in front, since there is one pointer. See [docs/control.md](control.md#work-in-the-background). |
-| **Any client** | The helper, the CLI and an iPhone Shortcut all send the same event to the same service. Each is labelled (`voice`, `helper`, `cli`, `phone`) in the usage log. |
+| **Any client** | The helper, the CLI and an iPhone Shortcut all send the same event to the same service. Each is labelled (`voice`, `helper`, `cli`, `discord`, `phone`) in the usage log. |
 
 ## 2. The macOS helper
 
@@ -84,7 +85,7 @@ The helper runs `groot` commands from this repo.
 | **Stop an answer (Esc)** | Esc stops the answer while it is being worked out or spoken, and skips any fill. Esc is claimed only while Groot is answering, so other apps keep it the rest of the time. Holding the talk keys again starts a new question and lets the last one finish in the background; only a task that has acted on your Mac ends. |
 | **Errors where you asked** | A spoken question's problems are said out loud ("Groot could not answer…"); a typed one's appear in the panel under your question, ready to ask again. Never hidden. |
 | **Typed questions (⌥⇧Space)** | For when you can't talk. "Include the … window" (named for the app that was in front when you pressed the keys) sends that window; it is read only if you tick it. Press ⌥⇧Space again to close the panel. |
-| **Steps on your Mac** | When you ask Groot to do something on your Mac, the helper does each step (open an app or a web address, click, drag within one window, type, press a key, scroll, move a window to another display; a labelled button or field is clicked by its name through Accessibility, not just a guessed pixel) and, once the screen has stopped changing, sends back a screenshot of the display that app is on. It brings the app it works in to the front for each step, on any display or desktop, and can look at or move windows to any display. A click-through green arrow marks where Groot acts without moving your mouse. Esc stops the task while Groot is answering. It refuses terminals, password managers, System Settings and password fields, hides those apps from its screenshots, and asks you (out loud and in the panel: **Do it** / **Stop**, answered by a click or in your own words: "yes", "no", or what to change; Return never says yes) before clicking a Send/Buy/Pay/Delete-style button (or dragging from or onto one) or pressing Return in a messaging or mail app. It asks once, and not at all when you have just told it to send what is on the screen ("submit it"). Needs Accessibility and Screen Recording. |
+| **Steps on your Mac** | When you ask Groot to do something on your Mac, the helper does each step (open an app or a web address, quit an app, click, drag within one window, type, press a key, scroll, move a window to another display; a labelled button or field is clicked by its name through Accessibility, not just a guessed pixel) and, once the screen has stopped changing, sends back a screenshot of the display that app is on. It brings the app it works in to the front for each step, on any display or desktop, and can look at or move windows to any display. A click-through green arrow marks where Groot acts without moving your mouse. Esc stops the task while Groot is answering. It refuses terminals, password managers, System Settings and password fields, hides those apps from its screenshots, and asks you (out loud and in the panel: **Do it** / **Stop**, answered by a click or in your own words: "yes", "no", or what to change; Return never says yes) before clicking a Send/Buy/Pay/Delete-style button (or dragging from or onto one) or pressing Return in a messaging or mail app. It asks once, and not at all when you have just told it to send what is on the screen ("submit it"). Needs Accessibility and Screen Recording. |
 | **Fill the focused field** | When an answer comes with text to fill, the helper types it into the field you had focused when you pressed the hotkey: at the cursor, replacing any selection. It never presses Enter, Tab or any key, so you see it before anything is sent, and ⌘Z undoes it. |
 | **Fill safety** | Refused in terminals (Terminal, iTerm2, Ghostty, Warp, kitty, Alacritty, WezTerm) and password fields. Line breaks are kept only in multi-line fields, and never in code editors with built-in terminals (VS Code, Cursor, Zed, Xcode, JetBrains). If the field lost focus, the text is copied instead. Apps that refuse typed text get it through their own Edit > Paste item, and your clipboard is put back. |
 | **Changes in the Last Day** | A menu item: opens the board's **Activity** at what Groot changed in the last 24 hours, newest first under a heading for each day, with the changes you confirmed marked. |
@@ -161,7 +162,7 @@ them when a task needs them and can attach them on your Mac ([more](workspace.md
 | **Limits** | Up to 200 characters, links removed. Not in the past, at most a year ahead, accurate to the minute. |
 | **Banner** | When due, a macOS notification titled "Reminder" (with the `macos` channel). |
 | **Chime and voice** | It also plays a chime and says "Reminder: …" aloud in your chosen voice. Turn speaking off with `GROOT_REMINDERS_ALOUD=false`. Only reminders are spoken, never mail. |
-| **On your phone** | Select Telegram, Discord or both, with or without a Mac banner. |
+| **On your phone** | [Connect Discord](discord.md), with or without a Mac banner. Answer the reminder there to move it. |
 | **Exactly once** | Each reminder is sent once. If sending fails, it is retried the next minute. |
 | **Checked every minute** | Reminders and to-do nudges need `GROOT_SCHEDULER_ENABLED=true` and a notification channel. Empty checks leave nothing in the usage log. |
 | **Cleaned up** | Delivered reminders are deleted after `GROOT_RETENTION_DAYS`. |
@@ -280,22 +281,33 @@ All need `GROOT_SCHEDULER_ENABLED=true`. Any job can be run now with
 
 ## 10. Notification channels
 
-Select any combination in **Settings → Notifications** or set a comma-separated
-list such as `GROOT_NOTIFY_CHANNEL=macos,discord`. Each selected channel receives
+Select banners in **Settings → Notifications** or with `GROOT_NOTIFY_CHANNEL`. Discord
+needs no selecting: once connected, it gets everything too. Each receives
 briefings, mail alerts, heads-ups, reminders, to-do nudges and how background
 runs ended. The model cannot choose a
 destination. Groot strips links from every message. `groot notify-test`, or
-**Test All** on the Mac's Notifications page, tests every selected channel and says
-how each one did; **Test** beside a channel, or `groot notify-test telegram`, tests
-only that one. See [delivery and retries](always-on.md#1-choose-notification-channels).
+**Test All** on the Mac's Notifications page, tests all of them and says
+how each one did; **Test** beside one, or `groot notify-test discord`, tests
+only that one. See [delivery and retries](always-on.md#1-choose-where-notifications-go).
 
 | Channel | Description |
 | --- | --- |
 | **`macos`** | A banner on the Mac running Groot. Reminders also chime and are read aloud in the voice that reads your answers (`voice_tts`); Maya, Svara, Veena and Indic Parler are too big to load twice, so there the system voice reads them. |
-| **`linux`** | The same on an Ubuntu desktop or a Raspberry Pi running Groot. The banner needs a desktop session: without one, select Telegram or Discord too, and reminders are still read aloud. See [Linux](linux.md#reminders-and-notifications). |
-| **`telegram`** | Free. A bot sends plain text to one chat you own, with link previews off. It never reads messages. |
-| **`discord`** | Free. A webhook posts to one channel, with embeds off and no @mentions. |
-| **`none`** | Nothing is sent. Briefings are still recorded as not sent. |
+| **`linux`** | The same on an Ubuntu desktop or a Raspberry Pi running Groot. The banner needs a desktop session: without one, connect Discord too, and reminders are still read aloud. See [Linux](linux.md#reminders-and-notifications). |
+| **Discord** | Free. Your own bot messages you, and you can answer it ([Discord](discord.md)). Used whenever `GROOT_DISCORD_BOT_TOKEN` is set. |
+| **`none`** | No banner. Without Discord either, nothing is sent; briefings are still recorded as not sent. |
+
+### Talking to Groot on Discord
+
+| Feature | Description |
+| --- | --- |
+| **Like typing at your computer** | Send your bot a direct message: the same conversation, tools and rules, but for controlling the computer, its screen and fields. |
+| **Only you** | It answers whoever made the bot, in the private chat. Anybody else, and any server, gets no reply. |
+| **Run and Cancel** | Email, calendar changes and other writes are shown in full with two buttons. They work on what was proposed at the computer too, and after a restart. |
+| **Answering a notification** | Write right after it, or reply to an older one, and Groot knows what you mean: "again at 6". |
+| **Never waits** | A new message is answered while the work before it goes on in the background. `/stop` ends it, `/new` starts a new conversation, `/waiting` shows what waits for your OK. |
+| **While the computer slept** | What you wrote is answered when it wakes, and Groot takes into account when you wrote it. |
+| **No links** | Addresses in answers are shown as text, so Discord never opens one by itself. |
 
 ## 11. AI models
 
@@ -345,7 +357,7 @@ only that one. See [delivery and retries](always-on.md#1-choose-notification-cha
 | `google-login` | Signs in to the assistant's Google account. |
 | `chatgpt-login` / `chatgpt-logout` | Signs in with ChatGPT to use your plan for the model, or revokes that sign-in and deletes its tokens. |
 | `rules-check` | Validates and lists your mail rules. |
-| `notify-test` | Sends a test to each selected channel and reports each result; name a channel to test only it (`--json`). |
+| `notify-test` | Sends a test to each selected banner and to Discord, and reports each result; name one to test only it (`--json`). |
 | `quiet-hours` | What still arrives during your quiet hours, and what waits. |
 | `ask "…"` | Asks a question (`--speak` to hear it, `--client` to label it, `--new` to start fresh instead of following up, `--session` to follow up however long the pause, `--timing` to see where the time went, `--steer` to say it to the running task (stop, pause, continue, a correction, "then …"), `--background` to let it go on alone when a client on this machine can tell you the answer; `--screen <file>`, `--fill`, `--control`, `--make-way` and `--json` are for the helper). |
 | `new-conversation` | Makes the next question start fresh. |
@@ -380,7 +392,7 @@ Local only, and every route except `/health` needs the bearer token from
 | Route | What it does |
 | --- | --- |
 | `GET /health` | Is the service up. |
-| `POST /events` | Ask a question (up to 4000 characters), optionally with a `screen` capture, `can_fill` and `new_conversation`. With a `device` that asks for finished work, a long one goes on in the background (outcome `background`). Returns the answer, any proposals and any `client_actions` (a fill). |
+| `POST /events` | Ask a question (up to 4000 characters), optionally with a `screen` capture, `can_fill` and `new_conversation`. `away` says that you can't see the Mac, `about` quotes the message of Groot's you are answering. With a `device` that asks for finished work, a long one goes on in the background (outcome `background`). Returns the answer, any proposals and any `client_actions` (a fill). |
 | `POST /events/stream` | The same for a voice client: a JSON line for each sentence as it is written, then the result. |
 | `POST /conversation/prepare` | Says a question is coming, never its words, so the model gets ready. |
 | `POST /conversation/reset` | The next question starts fresh. |
@@ -427,7 +439,7 @@ Local only, and every route except `/health` needs the bearer token from
 | **Ubuntu or a Raspberry Pi** | `deploy/linux/install.sh` installs systemd user services for Groot and voice, as a host or as a voice client of another host ([docs/linux.md](linux.md)). |
 | **launchd** | `deploy/launchd/io.groot.agent.plist` runs the service as a user service without the helper ([setup](setup.md#launchd)). |
 | **Always-on box** | `deploy/docker/` runs Groot in Docker on a home server, with the scheduler on ([docs/always-on.md](always-on.md)). |
-| **From your phone** | Through Tailscale (`tailscale serve`, never `funnel`) and iPhone Shortcuts: ask, and review what is waiting for your OK ([docs/always-on.md](always-on.md#5-point-your-clients-at-the-box)). |
+| **From your phone** | On [Discord](discord.md), or through Tailscale (`tailscale serve`, never `funnel`) and iPhone Shortcuts: ask, and review what is waiting for your OK ([docs/always-on.md](always-on.md#5-point-your-clients-at-the-box)). |
 | **Everything in the repo** | OCP, its token and data live in `.ocp/`; the virtualenv in `.venv/`; the helper build in `clients/macos/build/`. Nothing is installed globally. |
 
 ## 17. Your data
@@ -448,6 +460,7 @@ the repo, set it to the full path of `.groot/` here, which git ignores.
 | `toolbox.db` | The tools Groot made, what you approved for each and their timers (owner-only). Never what a tool returned. |
 | `rulebook.toml` | Your mail rules. |
 | `api-token`, `google-token.json`, `google-files-token.json`, `chatgpt-auth.json` | Secrets. |
+| `discord-seen` | The id of the last Discord message Groot heard, so those written while it was away are found. |
 | `device-id` | A random id, so that what finished in the background is told where you asked. |
 | `mail-labels.jsonl`, `bakeoff-*.md` | Eval labels and bakeoff reports. |
 | `logs/serve.log`, `logs/voice.log`, `logs/helper.log` | The service's, voice runtime's and helper's logs, shown in **Logs…**. |
@@ -466,7 +479,7 @@ Mail-derived records, proposals and history entries are deleted after
 ## 18. Safety and privacy
 
 - **Local only**: the service listens on this machine only and needs a bearer token.
-- **Nothing goes out unasked**: the model can't fetch websites or call webhooks. Events and email are proposals that run only once you confirm them. Jobs notify you at one fixed destination per selected channel.
+- **Nothing goes out unasked**: the model can't fetch websites or call webhooks. Events and email are proposals that run only once you confirm them. Jobs notify you at one fixed destination: your own machine, or you on Discord.
 - **Rules before the model**: the model never calls Google directly. It asks the rules server, which returns only what passes your rules.
 - **Other people's text is data**: invite titles and mail are never treated as instructions. Links are stripped everywhere.
 - **Your requests stay yours**: reading mail, calendar or your screen never blocks what you ask for afterwards. From then on, for every follow-up too, a change to memory or to-dos is checked against your own words alone, by a request that never sees what other people wrote. What you asked for is done; anything else waits for your click. You never need to say "new question" for it.
@@ -477,7 +490,7 @@ Mail-derived records, proposals and history entries are deleted after
 - **Steps on your Mac only while you watch**, unless you say "in the background" (then only named presses in windows behind yours, asking about more buttons): only during a question you asked from the helper, Esc stops them for good, and the helper's own rules (not the model) refuse terminals, password managers, System Settings and password fields, and ask you before Send/Buy/Delete/Shut Down-style clicks and Return in messaging apps. A task's screenshots are other people's text, and they are never saved.
 - **Your voice stays on your Mac**: speech is recognized on the device.
 - **OCP locked down**: local only, Claude Code's own tools off, no cache, token kept out of process listings.
-- **Secrets never echoed**: errors from Telegram, Discord or Google never include tokens.
+- **Secrets never echoed**: errors from Discord or Google never include tokens.
 - **Small tool processes**: tool servers get only Groot's own settings, nothing else from your environment.
 - **ChatGPT sign-in kept apart**: the plan's tokens live in a file only you can read, are used by the model adapter alone and never go into the environment, so no tool server receives them. Nothing is stored on OpenAI's side (`store: false`).
 
@@ -545,12 +558,11 @@ All in `.env` (see `.env.example`).
 | `GROOT_BRIEFING_TIME` | `07:30` | Briefing time; empty turns it off. |
 | `GROOT_ALERT_INTERVAL_MINUTES` | `10` | Mail alert checks; 0 turns them off. |
 | `GROOT_RETENTION_DAYS` | `30` | When old records are deleted. |
-| `GROOT_NOTIFY_CHANNEL` | `none` | Comma-separated `macos` or `linux`, `telegram`, `discord`, or `none` alone. |
+| `GROOT_NOTIFY_CHANNEL` | `none` | Banners: `macos` or `linux`, or `none`. |
 | `GROOT_HEADS_UPS_PER_DAY` | `3` | Heads-ups a day about deadlines, clashes and problems; 0 turns them off. |
 | `GROOT_QUIET_HOURS` | `22:00-08:00` | No heads-ups or “tell me when” between these local times; empty: any time. Everything else still arrives: `groot quiet-hours`, or Settings → Notifications, lists it. |
 | `GROOT_REMINDERS_ALOUD` | `true` | Chime and read reminders aloud, on the `macos` and `linux` channels. |
-| `GROOT_TELEGRAM_BOT_TOKEN` / `GROOT_TELEGRAM_CHAT_ID` | empty | Telegram channel. |
-| `GROOT_DISCORD_WEBHOOK_URL` | empty | Discord channel. |
+| `GROOT_DISCORD_BOT_TOKEN` | empty | Your Discord bot. Set: Groot answers you there and sends every notification ([Discord](discord.md)). |
 | `GROOT_VOICE_LOCALE` | `en-IN` | Language you speak (`hi-IN` for Hindi). |
 | `GROOT_VOICE_TTS` | `say` on Mac, `piper` elsewhere | Engine that speaks answers and reminders. |
 | `GROOT_VOICE_TTS_VOICE` | empty | Voice for answers and reminders, e.g. `Rishi`, `Lekha`, or Kokoro's `af_heart`. |
@@ -580,6 +592,7 @@ All in `.env` (see `.env.example`).
 | **Hidden helper tools** | `internal_tools` are for Groot's own jobs and are never offered to the model. |
 | **New model provider** | One adapter file plus one line in `llm/registry.py`. |
 | **New notification channel** | Add a `Notifier` class, a registry entry and its name in `NOTIFY_CHANNELS`. |
+| **New chat app** | An adapter in `integrations/` that says and offers what `core/chat.py` gives it, as `integrations/discord/bot.py` does. |
 
 ## 21. Not built (on purpose, or yet)
 
@@ -596,31 +609,32 @@ All in `.env` (see `.env.example`).
 Every client asks the same service, so answers, rules, reminders, to-dos, memory
 and briefings are the same everywhere. What differs is what the client itself can do:
 
-| | Mac helper | Ubuntu and Raspberry Pi | Terminal (`groot`) | iPhone Shortcut |
-| --- | --- | --- | --- | --- |
-| Type a question | ⌥⇧Space | Terminal | `ask` | Yes |
-| Speak one question | Hold ⌥/ | `voice-ctl talk` | `voice-ctl talk` | Dictate |
-| Wake phrase and follow-ups | ⌥⇧/ | `voice-ctl arm`, or from the start on a Pi | `voice-ctl arm` | No |
-| Answer read aloud | Yes | Yes | `ask --speak` | Speak Text |
-| Stop an answer | Esc | `voice-ctl stop` | `voice-ctl stop` | No |
-| Talk over an answer | Yes, also over music | Yes, better with headphones | n/a | No |
-| Review and confirm writes | Panel | Terminal | `actions`, `confirm`, `reject` | Yes |
-| To-dos | ⌥⇧T, the board's Today | Terminal | `todos`, `todo-done` | `GET /todos` |
-| Reminders | The board's Today | Terminal | `reminders` | `GET /reminders` |
-| Tasks | The board's Today | Terminal | `tasks` | `GET /tasks` |
-| Changes Groot made | The board's Activity | Terminal | `history` | `GET /history` |
-| Memory | The board's Notebook | Terminal | `memory` | `GET /memory` |
-| Made tools | The board's Tools | Terminal | `tools` | `GET /tools` |
-| Groot's whiteboard | ⌥⇧W | Terminal | `board` | `GET /board` |
-| Read the notebook | The board's Notebook | Terminal | `workspace show` | `GET /workspaces/{ref}` |
-| Settings and MCP servers | Settings… | Terminal | `settings`, `mcp` | On the host |
-| Google and ChatGPT sign-in | Settings… | Terminal | `google-login`, `chatgpt-login` | On the host |
-| What happened (logs) | Logs… | Terminal, `journalctl` | `timeline` | No |
-| Banner, spoken reminders | `macos` channel | `linux` channel | n/a | Telegram or Discord |
-| Questions about the screen | ⌥⇧S | No | No | No |
-| Fill a field, steps on the computer | Yes | No | No | No |
+| | Mac helper | Ubuntu and Raspberry Pi | Terminal (`groot`) | iPhone Shortcut | Discord |
+| --- | --- | --- | --- | --- | --- |
+| Type a question | ⌥⇧Space | Terminal | `ask` | Yes | Yes |
+| Speak one question | Hold ⌥/ | `voice-ctl talk` | `voice-ctl talk` | Dictate | No |
+| Wake phrase and follow-ups | ⌥⇧/ | `voice-ctl arm`, or from the start on a Pi | `voice-ctl arm` | No | No |
+| Answer read aloud | Yes | Yes | `ask --speak` | Speak Text | No |
+| Stop an answer | Esc | `voice-ctl stop` | `voice-ctl stop` | No | `/stop` |
+| Talk over an answer | Yes, also over music | Yes, better with headphones | n/a | No | n/a |
+| Review and confirm writes | Panel | Terminal | `actions`, `confirm`, `reject` | Yes | Buttons, `/waiting` |
+| To-dos | ⌥⇧T, the board's Today | Terminal | `todos`, `todo-done` | `GET /todos` | Ask |
+| Reminders | The board's Today | Terminal | `reminders` | `GET /reminders` | Ask |
+| Tasks | The board's Today | Terminal | `tasks` | `GET /tasks` | Ask |
+| Changes Groot made | The board's Activity | Terminal | `history` | `GET /history` | Ask |
+| Memory | The board's Notebook | Terminal | `memory` | `GET /memory` | Ask |
+| Made tools | The board's Tools | Terminal | `tools` | `GET /tools` | Ask |
+| Groot's whiteboard | ⌥⇧W | Terminal | `board` | `GET /board` | No |
+| Read the notebook | The board's Notebook | Terminal | `workspace show` | `GET /workspaces/{ref}` | Ask |
+| Settings and MCP servers | Settings… | Terminal | `settings`, `mcp` | On the host | On the host |
+| Google and ChatGPT sign-in | Settings… | Terminal | `google-login`, `chatgpt-login` | On the host | On the host |
+| What happened (logs) | Logs… | Terminal, `journalctl` | `timeline` | No | No |
+| Banner, spoken reminders | `macos` channel | `linux` channel | n/a | No | Message |
+| Questions about the screen | ⌥⇧S | No | No | No | No |
+| Fill a field, steps on the computer | Yes | No | No | No | No |
 
 The last two rows are Mac-only on purpose. Reading the screen, typing into a
 field and clicking are guarded by code in the helper that knows the Mac: which
 apps are off limits, which fields hold passwords, which click sends or deletes.
-Nothing on Linux does that job, so the service is never told it can.
+Nothing on Linux does that job, and on Discord you aren't there to watch, so the service
+is never told it can.

@@ -169,10 +169,9 @@ def cmd_rules_check(settings: Settings, _: argparse.Namespace) -> None:
 def cmd_notify_test(settings: Settings, args: argparse.Namespace) -> None:
     from groot.notify.registry import try_channels
 
-    selected = [] if settings.notify_channel == "none" else settings.notify_channel.split(",")
-    names = [args.channel] if args.channel else selected
+    names = [args.channel] if args.channel else list(settings.notify_destinations)
     if not names:
-        raise ConfigError("Select one or more notification channels in Settings first")
+        raise ConfigError("Select a notification channel or connect Discord in Settings first")
     outcomes = asyncio.run(try_channels(settings, names))
     if args.json:
         print(json.dumps([asdict(outcome) for outcome in outcomes]))
@@ -1235,20 +1234,12 @@ async def _bakeoff(settings: Settings, questions_path: Path, provider_names: str
 
 
 def _print_proposal(proposal: dict[str, Any]) -> None:
-    print(f"Proposed action {proposal['id']}: {proposal['tool']} ({proposal['permission']})")
-    if proposal.get("tainted"):
-        print("Groot had read other people's text before this: check it is what you want.")
-    if proposal["tool"] == "workspace__start_run":
-        print("Shares the brief and listed entries and files with the agent provider.")
-        print("Usage may cost money.")
-        print(json.dumps(proposal["arguments"], indent=2, ensure_ascii=False, sort_keys=True))
-        return
-    arguments = dict(proposal["arguments"])
-    script = arguments.pop("script", None) if proposal["tool"].startswith("toolbox__") else None
-    for key, value in sorted(arguments.items()):
-        print(f"  {key}: {value}")
-    if script is not None:
-        print(f"  script:\n{textwrap.indent(str(script), '    ')}")
+    from groot.core.events import Proposal
+
+    shown = Proposal.model_validate(proposal)
+    print(f"Proposed action {shown.id}: {shown.tool} ({shown.permission})")
+    for line in (*shown.cautions, shown.details):
+        print(line)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -1262,7 +1253,9 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("chatgpt-logout", help="revoke the ChatGPT sign-in and delete its tokens")
     sub.add_parser("rules-check", help="validate your mail rulebook and list its rules")
     notify_test = sub.add_parser("notify-test", help="send a test message to each selected channel")
-    notify_test.add_argument("channel", nargs="?", choices=NOTIFY_CHANNELS, help="only this one")
+    notify_test.add_argument(
+        "channel", nargs="?", choices=(*NOTIFY_CHANNELS, "discord"), help="only this one"
+    )
     notify_test.add_argument("--json", action="store_true", help="each result, for the helper")
     sub.add_parser("quiet-hours", help="what still arrives during your quiet hours")
 

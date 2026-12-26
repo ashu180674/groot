@@ -119,6 +119,8 @@ _TAKES_LONG = "This is taking a while. I'll keep at it and tell you when it's do
 _KEPT_STEPS = frozenset({"open_app", "open_url"})
 # How much of an answer from the background the conversation is told.
 NOTE_CHARS = 600
+# The same for a message of Groot's that the user answers.
+ABOUT_CHARS = 2_000
 # The same for the first run of a tool it made: an error comes at its end.
 FIRST_RUN_CHARS = 2_000
 
@@ -894,7 +896,9 @@ class EventHandler:
         if conversation.questions == 0 and not conversation.recent and not trace.fresh:
             self._look_back(trace, conversation, question)
         notes, tainted = self._conversations.take_notes(trace.now, in_session=event.in_session)
-        conversation.notes.extend([*notes, *self._background.notes()])
+        conversation.notes.extend([*notes, *self._background.notes(), *_circumstances(event)])
+        # What they answer may quote others, as an alert about mail does.
+        tainted = tainted or event.about is not None
         conversation.state.read_untrusted = conversation.state.read_untrusted or tainted
         self._trace.step(trace.id, "conversation", "follow-up" if trace.followup else "new")
         await self._set_task(active.task_id, "active")
@@ -1025,6 +1029,7 @@ class EventHandler:
                 on_step=stepped,
                 progress=run,
                 front=active.front,
+                away=event.away,
             )
         except GrootError:
             # The transcript may be half-written: the conversation is dropped,
@@ -1291,6 +1296,20 @@ class EventHandler:
         )
         timings.add(OTHER, max(0.0, latency - run.timings.total_ms()))
         return timings.as_ms()
+
+
+def _circumstances(event: UserMessage) -> list[str]:
+    """What the model is told about a message from a chat, beside its words."""
+    notes = []
+    if event.about is not None:
+        about = html.escape(redact_text(event.about, ABOUT_CHARS))
+        notes.append(f"The user is answering this message you sent them: “{about}”")
+    if event.sent_at is not None:
+        notes.append(
+            f"They wrote this at {event.sent_at:%A %d %B %Y, %H:%M}. You were offline and only "
+            "got it now: say so if it is too late for what they asked."
+        )
+    return notes
 
 
 _TASK_STATUS = {

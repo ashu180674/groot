@@ -176,6 +176,11 @@ enum ControlRules {
         return .allow
     }
 
+    /// Asking an app to quit, as its own Quit does: it still asks about unsaved work.
+    static func quit(_ bundleID: String) -> ControlDecision {
+        bundleID == finder ? .refuse("Finder is always running: close its windows instead.") : app(bundleID)
+    }
+
     static func click(_ spot: Spot) -> ControlDecision { press(spot, doing: "Click") }
 
     /// A click by name alone, with no position anyone chose: asks when either
@@ -324,6 +329,12 @@ enum ControlRules {
             ("delete a character", key("delete", modifiers: [], app: "Finder", bundleID: "com.apple.finder"), .allow),
             ("command+delete in a text editor", key("delete", modifiers: ["command"], app: "TextEdit",
                                                     bundleID: "com.apple.TextEdit"), .allow),
+            ("quitting an app", quit("com.apple.Preview"), .allow),
+            ("quitting a password manager", quit("com.apple.Passwords"),
+             .refuse("Groot doesn't control password managers.")),
+            ("quitting Groot", quit("local.groot.helper"), .refuse("Groot doesn't control System Settings or itself.")),
+            ("quitting Finder", quit("com.apple.finder"),
+             .refuse("Finder is always running: close its windows instead.")),
             ("stroke on a canvas", drag(from: canvas, to: canvas), .allow),
             ("file onto Trash", drag(from: Spot(label: "Notes.txt", app: "Finder", bundleID: "com.apple.finder"),
                                      to: Spot(label: "Trash", app: "Dock", bundleID: "com.apple.dock")),

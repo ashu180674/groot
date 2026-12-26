@@ -136,6 +136,8 @@ enum Typeface {
     static var title: Font { sized(15, .semibold, .rounded) }
     static var lead: Font { sized(17, .medium, .rounded) }
     static var body: Font { sized(14) }
+    /// What Groot answers: larger while it isn't said aloud too.
+    static var response: Font { sized(14 * VoiceOutput.textScale()) }
     static var detail: Font { sized(12) }
     static var button: Font { sized(13, .semibold, .rounded) }
     static var key: Font { sized(11, .medium, .rounded) }

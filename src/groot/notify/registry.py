@@ -10,7 +10,6 @@ from groot.notify.discord import DiscordNotifier
 from groot.notify.linux import LinuxNotifier
 from groot.notify.macos import MacNotifier
 from groot.notify.speech import Reader
-from groot.notify.telegram import TelegramNotifier
 
 # Voices light enough for the service to load beside the voice runtime. On a Mac
 # the ones that take gigabytes leave reminders to the system voice.
@@ -18,10 +17,14 @@ LIGHT_VOICES = frozenset({"kokoro", "piper", "espeak"})
 
 
 def build_notifier(settings: Settings) -> Notifier:
-    if settings.notify_channel == "none":
-        return NullNotifier()
-    channels = [_channel(name, settings) for name in settings.notify_channel.split(",")]
-    return channels[0] if len(channels) == 1 else MultiNotifier(channels)
+    channels = [_channel(name, settings) for name in settings.notify_destinations]
+    match channels:
+        case []:
+            return NullNotifier()
+        case [only]:
+            return only
+        case _:
+            return MultiNotifier(channels)
 
 
 @dataclass(frozen=True)
@@ -62,11 +65,7 @@ def _channel(name: str, settings: Settings) -> Notifier:
             )
         case "linux":
             return LinuxNotifier(Reader(settings))
-        case "telegram":
-            return TelegramNotifier(
-                settings.telegram_bot_token.get_secret_value(), settings.telegram_chat_id
-            )
         case "discord":
-            return DiscordNotifier(settings.discord_webhook_url.get_secret_value())
+            return DiscordNotifier(settings.discord_bot_token.get_secret_value())
         case _:
             raise ConfigError("Unknown notification channel")

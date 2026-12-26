@@ -8,55 +8,27 @@ adds a timer as a second event source, and sends you three kinds of message:
 - **Alerts**: sender and subject, when one of your `alert` rules fires. No model is involved. Each message alerts once.
 - **Heads-ups**: deadlines coming up, events that clash and things that failed, each said once, a few times a day at most. No model is involved.
 
-All go to your selected channels. Each service has one fixed destination
-you own. Only Groot's jobs post automatically, with links removed and previews off.
+All go to the banners you selected and, once you connect it, to Discord. Only Groot's
+jobs post automatically, with links removed and previews off.
 
-Telegram and Discord are free, but their servers see the text. Briefings
-contain your schedule and mail subjects, so keep the chat private.
+## 1. Choose where notifications go
 
-## 1. Choose notification channels
+**Discord** reaches your phone, and lets you talk to Groot from there. Make a bot as in
+[Discord](discord.md) and set its token in `.env`:
 
-**Telegram** (recommended: a private chat with your own bot, pushed to your phone):
+```sh
+GROOT_DISCORD_BOT_TOKEN=<token>
+```
 
-1. In Telegram, message **@BotFather**, send `/newbot`, and copy the token it gives you.
-2. Open a chat with your new bot and send it any message.
-3. Find your chat id. Open
-   `https://api.telegram.org/bot<token>/getUpdates` in a browser and copy
-   `"chat":{"id": ...}`.
-4. In `.env`:
+It then gets every notification, without selecting it anywhere. It is free, but
+Discord's servers see the text: briefings contain your schedule and mail subjects.
 
-   ```sh
-   GROOT_NOTIFY_CHANNEL=telegram
-   GROOT_TELEGRAM_BOT_TOKEN=<token>
-   GROOT_TELEGRAM_CHAT_ID=<chat id>
-   ```
+**Banners** show on the machine Groot runs on: `GROOT_NOTIFY_CHANNEL=macos`, or on
+[Ubuntu or a Raspberry Pi](linux.md#reminders-and-notifications), `linux`. On a Mac,
+select them in **Settings → Notifications**. `none` turns them off. Restart the service
+after manual `.env` edits.
 
-The bot only sends to that chat id and never reads messages, so nobody else
-can make it say anything.
-
-**Discord** (a channel in a private server):
-
-1. Create a server with only you in it, and a channel such as `#groot`.
-2. Channel settings → Integrations → Webhooks → New Webhook → Copy Webhook URL.
-3. In `.env`:
-
-   ```sh
-   GROOT_NOTIFY_CHANNEL=discord
-   GROOT_DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/...
-   ```
-
-The webhook URL is a secret: anyone holding it can post to that channel.
-Turn on notifications for the channel in the Discord app.
-
-To use both, keep both sets of credentials and set
-`GROOT_NOTIFY_CHANNEL=telegram,discord` on a single line. On a Mac, you can also
-select **macOS** in **Settings → Notifications** for local banners; on
-[Ubuntu or a Raspberry Pi](linux.md#reminders-and-notifications), `linux`. Save the
-credentials before selecting a remote channel. Clear all checkboxes or set
-`GROOT_NOTIFY_CHANNEL=none` to disable delivery. Restart the service after manual
-`.env` edits.
-
-Run `uv run groot notify-test` (or **Test All** in the Mac's settings) to send a test to each selected channel and see how each did.
+Run `uv run groot notify-test` (or **Test All** in the Mac's settings) to send a test to each of them and see how each did.
 It reports any failures. For scheduled jobs, one successful delivery counts
 as sent. Groot logs the names of failed channels and does not resend that
 item to them. If all channels fail, due reminders and to-dos remain pending.
@@ -115,6 +87,10 @@ run missed while the box was down fires once when it comes back.
 `GROOT_SERVICE_URL=https://<box>.<tailnet>.ts.net` and copy the box's
 `api-token` into `~/.groot/api-token`. The helper's hotkeys now ask the box. You
 can stop the laptop's launchd service.
+
+**Your phone.** The easiest way is [Discord](discord.md): it needs neither Tailscale nor a
+shortcut, and works on any phone. To keep what you say off Discord's servers, use
+Shortcuts instead.
 
 **iPhone (Shortcuts).** New shortcut:
 
