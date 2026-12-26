@@ -282,15 +282,13 @@ struct Proposal: Decodable {
 }
 
 /// One change Groot made, from `groot history --json`.
-struct HistoryEntry: Decodable, Identifiable {
+struct HistoryEntry: Decodable {
     let at: String
     let what: String
     let detail: String
     let confirmed: Bool
     /// Confirmed, but it did not work. Missing from a service that is not up to date.
     let failed: Bool?
-
-    var id: String { at + what + detail }
 
     var date: Date? { ISODate.parse(at) }
 
@@ -300,6 +298,26 @@ struct HistoryEntry: Decodable, Identifiable {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm"
         return formatter.string(from: date)
+    }
+}
+
+/// The times in lists of Groot's own, which arrive as "Fri 18 Dec 2026 18:00", local.
+enum ListedMoment {
+    /// "Today, 18:00" or "Fri 18 Dec, 18:00", with the year only when it isn't this one.
+    static func words(_ text: String) -> String {
+        let reader = DateFormatter()
+        reader.locale = Locale(identifier: "en_US_POSIX")
+        reader.dateFormat = "EEE dd MMM yyyy HH:mm"
+        guard let date = reader.date(from: text) else { return text }
+        let calendar = Calendar.current
+        let writer = DateFormatter()
+        writer.dateFormat = "HH:mm"
+        let time = writer.string(from: date)
+        if calendar.isDateInToday(date) { return "Today, \(time)" }
+        if calendar.isDateInYesterday(date) { return "Yesterday, \(time)" }
+        if calendar.isDateInTomorrow(date) { return "Tomorrow, \(time)" }
+        writer.dateFormat = calendar.isDate(date, equalTo: .now, toGranularity: .year) ? "EEE d MMM, HH:mm" : "EEE d MMM yyyy, HH:mm"
+        return writer.string(from: date)
     }
 }
 

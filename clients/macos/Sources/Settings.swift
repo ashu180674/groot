@@ -131,13 +131,12 @@ private struct Section: Identifiable {
     let title, symbol, about: String
     var id: String { title }
 
+    static let toolWriting = "Made by Groot"
+
     static let known = [
         Section(title: "General", symbol: "gearshape", about: "How Groot looks, your time zone, and when a question follows up."),
         Section(title: "Model", symbol: "sparkles", about: "Which model answers, and how hard it works."),
-        Section(title: TokensPane.title, symbol: "chart.bar.xaxis", about: "Model usage recorded by the local Groot service."),
-        Section(title: MemoryPane.title, symbol: "brain", about: MemoryPane.about),
-        Section(title: WorkspacePane.title, symbol: "folder", about: WorkspacePane.about),
-        Section(title: MadeToolsPane.title, symbol: "wand.and.stars", about: MadeToolsPane.about),
+        Section(title: toolWriting, symbol: "wand.and.stars", about: "Which model writes the small tools Groot makes for you."),
         Section(title: "Google", symbol: "calendar", about: "The assistant's Google account: calendars and mail."),
         Section(title: "Holds", symbol: "calendar.badge.clock", about: "Time Groot proposes to keep free on your calendar."),
         Section(title: "Schedule", symbol: "clock", about: "When briefings and mail alerts happen."),
@@ -149,7 +148,7 @@ private struct Section: Identifiable {
     ]
 
     static func all(in catalog: Catalog) -> [Section] {
-        let groups = catalog.settings.map(\.group).reduce(into: [MCPPane.title, MemoryPane.title, WorkspacePane.title, MadeToolsPane.title, TokensPane.title]) { seen, group in
+        let groups = catalog.settings.map(\.group).reduce(into: [MCPPane.title]) { seen, group in
             if !seen.contains(group) { seen.append(group) }
         }
         let titles = known.map(\.title)
@@ -841,12 +840,13 @@ struct CardTitle: View {
     }
 }
 
-/// The line along the bottom: what is happening, or what went wrong.
-private struct StatusBar: View {
+/// What is happening, how it went, or what went wrong.
+struct StatusLine: View {
     let busy: Bool
     let failed: Bool
     let message: String
-    var idle = "Changes restart the affected local services."
+    /// Said while there is nothing to report.
+    var idle = ""
     var progress: Double?
 
     var body: some View {
@@ -864,8 +864,23 @@ private struct StatusBar: View {
                 .font(Typeface.detail)
                 .foregroundStyle(failed ? Palette.problem : Color.secondary)
                 .lineLimit(2)
-            Spacer()
+            Spacer(minLength: 0)
         }
+    }
+}
+
+/// The line along the bottom of the window.
+private struct StatusBar: View {
+    let busy: Bool
+    let failed: Bool
+    let message: String
+    var progress: Double?
+
+    var body: some View {
+        StatusLine(
+            busy: busy, failed: failed, message: message, idle: "Changes restart the affected local services.",
+            progress: progress
+        )
         .padding(.horizontal, 20)
         .frame(minHeight: 38)
     }
@@ -874,10 +889,8 @@ private struct StatusBar: View {
 private struct SettingsView: View {
     @ObservedObject var preferences: Preferences
     @ObservedObject var servers: MCPModel
-    @ObservedObject var memory: MemoryModel
-    @ObservedObject var made: MadeToolsModel
-    @ObservedObject var workspace: WorkspaceModel
     @ObservedObject var privacy: PrivacyModel
+    let openBoard: (BoardPlace) -> Void
     @State private var group = "General"
     @State private var query = ""
     @AppStorage(TextSize.key) private var textSize = TextSize.standard
@@ -933,18 +946,17 @@ private struct SettingsView: View {
                 }
                 if group == MCPPane.title {
                     MCPPane(model: servers).disabled(!catalog.service_here)
-                } else if group == TokensPane.title {
-                    if catalog.service_here { TokensPane() }
-                } else if group == MemoryPane.title {
-                    MemoryPane(model: memory)
-                } else if group == WorkspacePane.title {
-                    WorkspacePane(model: workspace)
                 } else if group == PrivacyPane.title {
                     settings(catalog)
-                    PrivacyPane(model: privacy) { group = $0 }
-                } else if group == MadeToolsPane.title {
+                    PrivacyPane(model: privacy, openBoard: openBoard)
+                } else if group == Section.toolWriting {
                     settings(catalog)
-                    MadeToolsPane(model: made)
+                    HStack {
+                        Text("The tools themselves are on the board.").font(Typeface.detail).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Show the Tools") { openBoard(.tools) }.buttonStyle(.secondary)
+                    }
+                    .padding(.horizontal, 4)
                 } else {
                     settings(catalog)
                     if catalog.service_here { extras(catalog) }
@@ -1084,18 +1096,8 @@ private struct SettingsView: View {
             StatusBar(busy: preferences.busy, failed: preferences.failed, message: preferences.message)
         } else if group == MCPPane.title {
             StatusBar(busy: servers.busy || servers.testing != nil, failed: servers.failed, message: servers.message)
-        } else if group == TokensPane.title {
-            StatusBar(busy: false, failed: false, message: "", idle: "Local counts only. Provider billing and limits may differ.")
         } else if group == PrivacyPane.title, !privacy.message.isEmpty, !preferences.busy {
             StatusBar(busy: privacy.busy, failed: privacy.failed, message: privacy.message)
-        } else if group == WorkspacePane.title {
-            StatusBar(
-                busy: workspace.busy, failed: workspace.failed, message: workspace.message,
-                idle: "Groot can use what is here from the next question.")
-        } else if group == MemoryPane.title {
-            StatusBar(
-                busy: memory.busy, failed: memory.failed, message: memory.message,
-                idle: "What you add here applies from the next question.")
         } else {
             StatusBar(busy: preferences.busy, failed: preferences.failed, message: preferences.message,
                       progress: preferences.progress)
@@ -1108,17 +1110,14 @@ final class SettingsWindow {
     private let window: NSWindow
     private let preferences: Preferences
     private let servers: MCPModel
-    private let memory = MemoryModel()
-    private let made = MadeToolsModel()
-    private let workspace = WorkspaceModel()
     private let privacy = PrivacyModel()
 
-    init(apply: @escaping (String, String) async -> Void) {
+    init(apply: @escaping (String, String) async -> Void, openBoard: @escaping (BoardPlace) -> Void) {
         preferences = Preferences(apply: apply)
         // A server change is a service change: the same restart as a service setting.
         servers = MCPModel { await apply("service", "mcp_servers") }
         window = NSWindow(contentViewController: NSHostingController(
-            rootView: SettingsView(preferences: preferences, servers: servers, memory: memory, made: made, workspace: workspace, privacy: privacy)))
+            rootView: SettingsView(preferences: preferences, servers: servers, privacy: privacy, openBoard: openBoard)))
         window.title = "Groot Settings"
         // The sidebar runs up under the window's buttons.
         window.styleMask.insert(.fullSizeContentView)

@@ -22,6 +22,7 @@ from groot.core.history import History
 from groot.core.jobs.base import Job, JobResult
 from groot.core.memories import Memories
 from groot.core.privacy import Privacy
+from groot.core.reminders import ReminderList
 from groot.core.tasks import TaskBoard
 from groot.core.todos import TodoList
 from groot.core.toolbox import Toolbox
@@ -32,6 +33,8 @@ from groot.errors import LLMError
 from groot.llm.base import LLMSession, ModelTurn, TextSink
 from groot.servers.desk.server import build_server as build_desk_server
 from groot.servers.memory.server import build_server as build_memory_server
+from groot.servers.reminders.server import build_server as build_reminders_server
+from groot.servers.reminders.store import ReminderStore
 from groot.servers.todos.server import build_server as build_todos_server
 from groot.servers.todos.store import TodoStore
 from groot.servers.toolbox.store import ToolboxStore
@@ -110,6 +113,10 @@ def build_client(settings: Settings, provider: ScriptedProvider) -> TestClient:
         servers = [
             (spec, clock_server()),
             (shipped_spec("todos"), todos),
+            (
+                shipped_spec("reminders"),
+                build_reminders_server(ReminderStore(None), tz=IST, retention=timedelta(days=30)),
+            ),
             (shipped_spec("desk"), build_desk_server()),
             (shipped_spec("memory"), build_memory_server(s.profile_path)),
             (shipped_spec("workspace"), build_workspace_server(notebook)),
@@ -134,6 +141,7 @@ def build_client(settings: Settings, provider: ScriptedProvider) -> TestClient:
                 request_log=log,
                 actions=ActionExecutor(hub, store, ttl=timedelta(minutes=30)),
                 todos=TodoList(hub),
+                reminders=ReminderList(hub),
                 tasks=TaskBoard(hub),
                 history=History(hub, writes, store),
                 memories=Memories(hub),
@@ -353,6 +361,31 @@ def test_todos_can_be_listed_and_ticked_off(settings: Settings) -> None:
         assert remaining == []
         assert again.status_code == 404
         assert unauthenticated.status_code == 401
+
+
+def test_reminders_can_be_listed_and_cancelled(settings: Settings) -> None:
+    # Arrange
+    at = (datetime.now(IST) + timedelta(days=1)).replace(tzinfo=None).isoformat(timespec="minutes")
+    asked: dict[str, object] = {"text": "Stretch", "at": at, "repeat": "daily"}
+    provider = ScriptedProvider(
+        settings, [tool_turn(("reminders__create_reminder", asked)), text_turn("Set.")]
+    )
+    with build_client(settings, provider) as client:
+        client.post("/events", json={"text": "Remind me to stretch"}, headers=auth(settings))
+
+        # Act
+        (reminder,) = client.get("/reminders", headers=auth(settings)).json()
+        cancelled = client.delete(f"/reminders/{reminder['id']}", headers=auth(settings))
+        remaining = client.get("/reminders", headers=auth(settings)).json()
+        again = client.delete(f"/reminders/{reminder['id']}", headers=auth(settings))
+        anyone = client.get("/reminders")
+
+    # Assert
+    assert (reminder["text"], reminder["repeats"][:9]) == ("Stretch", "every day")
+    assert cancelled.status_code == 204
+    assert remaining == []
+    assert again.status_code == 404
+    assert anyone.status_code == 401
 
 
 def test_facts_can_be_added_listed_and_forgotten(client: TestClient, settings: Settings) -> None:

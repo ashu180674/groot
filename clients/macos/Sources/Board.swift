@@ -1,10 +1,12 @@
-// Groot's board: the glass sheet at the side of the screen that it draws on. It comes
+// Groot's board: the glass sheet at the side of the screen that it draws on, with your
+// day, the notebook, its tools and what it did in tabs beside the drawings. It comes
 // in when Groot has something to show and stays until you put it away (⌥⇧W, Esc or
 // its close button), so what Groot says out loud and what you look at can differ.
 // Like the panel it never activates the helper: the app you were in stays in front.
 // What is on it is in BoardModel.swift, its look in BoardView.swift.
 
 import AppKit
+import Combine
 import SwiftUI
 
 private final class BoardPanel: NSPanel {
@@ -17,9 +19,10 @@ private final class BoardPanel: NSPanel {
 
 @MainActor
 final class Board: NSObject, NSWindowDelegate {
-    let model = BoardModel()
+    let model: BoardModel
     private let link = BoardLink()
     private let seedling: SeedlingModel
+    private var settling: AnyCancellable?
     /// Out of the way while Groot does something on this Mac.
     private var isAside = false
     private var returns = false
@@ -32,8 +35,10 @@ final class Board: NSObject, NSWindowDelegate {
     private nonisolated static let margin: CGFloat = 14
     private static let slide: CGFloat = 36
 
-    init(seedling: SeedlingModel) {
+    /// `todos` is the panel's own list, so both show the same.
+    init(seedling: SeedlingModel, todos: TodoModel) {
         self.seedling = seedling
+        model = BoardModel(todos: todos)
         super.init()
         UserDefaults.standard.register(defaults: [Self.opensKey: true])
         link.receive = { [weak self] contents in self?.model.receive(contents) }
@@ -43,6 +48,8 @@ final class Board: NSObject, NSWindowDelegate {
         model.emptied = { [weak self] in
             if self?.model.section == .board { self?.hide() }
         }
+        settling = seedling.$state.dropFirst().removeDuplicates().filter { $0 == .idle }
+            .sink { [weak self] _ in self?.model.catchUp() }
     }
 
     private lazy var window: BoardPanel = {
@@ -85,6 +92,12 @@ final class Board: NSObject, NSWindowDelegate {
         if window.isVisible { hide() } else { show() }
     }
 
+    /// Shows one place on it, for something else that leads there.
+    func show(at place: BoardPlace) {
+        model.turn(to: place)
+        show()
+    }
+
     func show() {
         guard !isAside else {
             returns = true
@@ -102,14 +115,14 @@ final class Board: NSObject, NSWindowDelegate {
             window.animator().alphaValue = 1
             window.animator().setFrame(frame, display: true)
         }
-        model.look(true)
+        model.appear(true)
     }
 
     func hide() {
         returns = false
         guard window.isVisible else { return }
         window.orderOut(nil)
-        model.look(false)
+        model.appear(false)
     }
 
     /// A step on the Mac is about to run: its clicks must land on the app below.

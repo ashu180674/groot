@@ -218,7 +218,7 @@ def test_history_route(settings: Settings) -> None:
         # Act
         response = client.get("/history?days=1", headers=auth(settings))
         unauthorised = client.get("/history")
-        too_far = client.get("/history?days=31", headers=auth(settings))
+        longer_than_kept = client.get("/history?days=3650", headers=auth(settings))
 
     # Assert
     assert response.status_code == 200
@@ -229,7 +229,7 @@ def test_history_route(settings: Settings) -> None:
         False,
     )
     assert unauthorised.status_code == 401
-    assert too_far.status_code == 422
+    assert longer_than_kept.json() == response.json()
 
 
 def test_cli_prints_one_line_per_entry(

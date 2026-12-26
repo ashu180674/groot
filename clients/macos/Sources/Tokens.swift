@@ -1,3 +1,5 @@
+// The tokens Groot used, on the board under Activity, as `groot tokens` counts them on
+// this machine: a provider's own bill and limits may weigh them differently.
 import SwiftUI
 
 private struct TokenCounts: Decodable, Identifiable {
@@ -18,58 +20,53 @@ private struct TokenReport: Decodable {
     let instant, instantOk, unreported: Int
 }
 
-struct TokensPane: View {
-    static let title = "Token Usage"
-    @State private var days = 7
-    @State private var revision = 0
-    @State private var report: TokenReport?
-    @State private var failed = false
+@MainActor
+final class TokensModel: ObservableObject {
+    @Published var days = 7
+    @Published fileprivate var report: TokenReport?
+    @Published private(set) var problem = ""
+
+    func reload() async {
+        let asked = days
+        let output = await Groot.run(["tokens", "--days", String(asked), "--json"])
+        guard asked == days else { return }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        guard output.status == 0, let found = try? decoder.decode(TokenReport.self, from: Data(output.stdout.utf8))
+        else { return problem = "Couldn't load the token counts. \(output.error)" }
+        problem = ""
+        report = found
+    }
+}
+
+struct TokensView: View {
+    @ObservedObject var model: TokensModel
     @State private var freshOnly = true
     @State private var hovered: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Picker("Period", selection: $days) {
-                    Text("Today").tag(1)
-                    Text("7 days").tag(7)
-                    Text("30 days").tag(30)
-                }.labelsHidden().pickerStyle(.segmented).frame(width: 240)
-                Spacer()
-                Button { revision += 1 } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
-                }.buttonStyle(.secondary)
-            }
-            if let report {
+        LibraryList(problem: model.problem) {
+            DaysPicker(first: "Today", days: $model.days)
+            if let report = model.report {
                 summary(report)
                 trend(report.daily)
                 breakdown("By activity", report.activity)
                 breakdown("By model", report.models)
                 metrics(report)
-            } else if failed {
-                ProblemLine(message: "Couldn’t load local token counts. Try Refresh.")
-            } else {
-                ProgressView().frame(maxWidth: .infinity)
+                LibraryNote("Counted on this Mac. Your provider's bill and limits may differ.")
+            } else if model.problem.isEmpty {
+                ProgressView().controlSize(.small)
             }
         }
-        .task(id: [days, revision]) {
-            failed = false
-            report = nil
+        .onChange(of: model.days) {
             hovered = nil
-            let response = await Groot.run(["tokens", "--days", String(days), "--json"])
-            guard !Task.isCancelled else { return }
-            let decoder = JSONDecoder()
-            decoder.keyDecodingStrategy = .convertFromSnakeCase
-            guard response.status == 0,
-                  let value = try? decoder.decode(TokenReport.self, from: Data(response.stdout.utf8))
-            else { failed = true; return }
-            report = value
+            Task { await model.reload() }
         }
     }
 
     private func summary(_ report: TokenReport) -> some View {
         let u = report.usage
-        return Card {
+        return BoardSheet {
             VStack(spacing: 12) {
                 HStack {
                     metric("Total tokens", u.total.formatted())
@@ -83,7 +80,7 @@ struct TokensPane: View {
                     metric("Cache writes", u.writes.formatted(), small: true)
                     metric("Output", u.output.formatted(), small: true)
                 }
-            }.padding(16)
+            }
         }
     }
 
@@ -99,7 +96,7 @@ struct TokensPane: View {
         let value: (TokenCounts) -> Int = { freshOnly ? $0.fresh : $0.total }
         let peak = max(1, days.map(value).max() ?? 0)
         let selected = days.first(where: { $0.name == hovered }) ?? days.last
-        return Card {
+        return BoardSheet {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Text("Daily usage").font(Typeface.title)
@@ -130,13 +127,13 @@ struct TokensPane: View {
                     Spacer()
                     if days.count > 1 { Text(days.last?.name ?? "") }
                 }.foregroundStyle(.secondary).font(Typeface.key)
-            }.padding(16)
+            }
         }
     }
 
     @ViewBuilder private func breakdown(_ label: String, _ rows: [TokenCounts]) -> some View {
         if !rows.isEmpty {
-            Card {
+            BoardSheet {
                 Grid(alignment: .trailing, horizontalSpacing: 12, verticalSpacing: 10) {
                     GridRow {
                         Text(label).font(Typeface.title).frame(maxWidth: .infinity, alignment: .leading)
@@ -152,13 +149,13 @@ struct TokensPane: View {
                             Text(row.total.formatted())
                         }.help("Cache reads \(row.cached.formatted())  ·  Writes \(row.writes.formatted())  ·  Output \(row.output.formatted())")
                     }
-                }.font(Typeface.detail).monospacedDigit().padding(16)
+                }.font(Typeface.detail).monospacedDigit()
             }
         }
     }
 
     private func metrics(_ r: TokenReport) -> some View {
-        Card {
+        BoardSheet {
             VStack(alignment: .leading, spacing: 9) {
                 Text("Efficiency").font(Typeface.title)
                 LabeledContent("Tokens per successful question", value: r.successful == 0 ? "—" : (r.successfulTokens / r.successful).formatted())
@@ -175,7 +172,7 @@ struct TokensPane: View {
                 LabeledContent("Preparation · separate from totals", value: "\(r.preparation.requests) calls")
                 Text("\(r.preparation.total.formatted()) reported tokens · \(r.unreported) calls without usage data")
                     .foregroundStyle(.secondary)
-            }.font(Typeface.detail).monospacedDigit().padding(16)
+            }.font(Typeface.detail).monospacedDigit()
         }
     }
 }

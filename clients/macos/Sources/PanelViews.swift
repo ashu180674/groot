@@ -74,8 +74,6 @@ struct PanelView: View {
         case .result(let title, _, _): title
         case .confirm: "Should Groot do this?"
         case .countdown: "Groot is about to do this"
-        case .tasks: "Tasks"
-        case .history: "Changes in the last day"
         default: ""
         }
     }
@@ -119,10 +117,6 @@ struct PanelView: View {
             Gutter { CountdownBody(what: what, deadline: deadline, answer: model.confirm) }
         case .todos:
             Gutter { TodoList(model: model.todos) }
-        case .tasks:
-            Gutter { TaskList(model: model.tasks) }
-        case .history(let entries):
-            Gutter { HistoryList(entries: entries) }
         }
     }
 }
@@ -374,76 +368,5 @@ enum ReviewCountdown {
         ]
         for (name, ok) in checks { print("\(ok ? "ok  " : "FAIL") review: \(name)") }
         return checks.allSatisfy { $0.1 }
-    }
-}
-
-// MARK: - History
-
-private struct HistoryList: View {
-    let entries: [HistoryEntry]?
-
-    /// Newest first, under a heading for each day.
-    private var days: [(day: String, entries: [HistoryEntry])] {
-        let newest = (entries ?? []).sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
-        return newest.reduce(into: []) { days, entry in
-            let day = entry.date.map(ISODate.day) ?? ""
-            if days.last?.day == day {
-                days[days.count - 1].entries.append(entry)
-            } else {
-                days.append((day, [entry]))
-            }
-        }
-    }
-
-    var body: some View {
-        if let entries {
-            if entries.isEmpty {
-                Text("Groot changed nothing in the last day.").font(Typeface.body).foregroundStyle(.secondary)
-            } else {
-                FittedScroll {
-                    VStack(alignment: .leading, spacing: 16) {
-                        ForEach(days, id: \.day) { day in
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text(day.day)
-                                    .font(Typeface.key)
-                                    .foregroundStyle(.secondary)
-                                Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 10) {
-                                    ForEach(day.entries) { entry in
-                                        GridRow {
-                                            Text(entry.time)
-                                                .font(Typeface.detail.monospacedDigit())
-                                                .foregroundStyle(.secondary)
-                                            HistoryRow(entry: entry)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            ProgressView().controlSize(.small)
-        }
-    }
-}
-
-private struct HistoryRow: View {
-    let entry: HistoryEntry
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 6) {
-                Text(entry.what).font(Typeface.body)
-                if entry.failed == true { Tag("Failed") } else if entry.confirmed { Tag("You confirmed") }
-            }
-            if !entry.detail.isEmpty {
-                Text(entry.detail)
-                    .font(Typeface.detail)
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-            }
-        }
-        .fixedSize(horizontal: false, vertical: true)
     }
 }

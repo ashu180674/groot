@@ -145,7 +145,7 @@ shared with ChatGPT and Codex: once it runs out, Groot can't answer at all. Only
 your own questions use it, never a briefing or another job.
 
 A new conversation is prepared with every tool, so it serves the first
-question whatever Smart context picks for it. The Token Usage
+question whatever Smart context picks for it. The Tokens
 page counts completed preparations separately, including those for which the
 provider returned no token usage.
 
@@ -203,7 +203,7 @@ stage and call counts before proposing a fix.
 
 ## Token usage
 
-Open **Settings → Token Usage** on the service Mac, or run
+Open **Activity → Tokens** on [Groot's board](board.md) on the service Mac, or run
 `groot tokens --days 7`. Add `--json` for the same aggregate data the helper
 uses. Today, 7 days and 30 days include the current calendar day in Groot's
 time zone. Refresh to include new requests. The report reads local counts

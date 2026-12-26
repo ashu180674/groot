@@ -18,6 +18,7 @@ from groot.cli import (
     cmd_board,
     cmd_client_settings,
     cmd_confirm,
+    cmd_reminders,
     cmd_tasks,
     cmd_tools,
 )
@@ -118,8 +119,9 @@ RATE_TOOL = {
 class Service:
     """Stands in for the running service and keeps what was asked of it."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, reminders: object = None) -> None:
         self.asked: list[tuple[str, str, object]] = []
+        self._reminders = reminders
         monkeypatch.setattr(client, "request", self._request)
 
     def _request(
@@ -128,6 +130,8 @@ class Service:
         if (method, path) == ("GET", "/tools"):
             gone = {"id": "e5f6a7b8", "name": "dice", "purpose": "Rolls a die."}
             return {"tools": [RATE_TOOL], "deleted": [gone], "why_not": ""}
+        if (method, path) == ("GET", "/reminders"):
+            return self._reminders
         self.asked.append((method, path, payload))
         return {"status": "executed", "output": "first\nsecond"}
 
@@ -238,6 +242,44 @@ def test_a_task_in_the_background_is_stopped(
     # Assert
     assert service.asked == [("POST", "/tasks/t1a2b3/stop", None)]
     assert capsys.readouterr().out == "Stopped.\n"
+
+
+def test_reminders_are_listed_with_when_they_repeat(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Arrange
+    once = {"id": "r1", "text": "Call the bank", "at": "Fri 09 Jan 2026 17:00"}
+    often = {
+        "id": "r2",
+        "text": "Stretch",
+        "at": "Mon 05 Jan 2026 11:00",
+        "repeats": "every weekday at 11:00",
+        "until": "2026-01-30",
+    }
+    Service(monkeypatch, [once, often])
+
+    # Act
+    cmd_reminders(settings, _parser().parse_args(["reminders"]))
+
+    # Assert
+    assert capsys.readouterr().out.splitlines() == [
+        "[r1] Call the bank  (Fri 09 Jan 2026 17:00)",
+        "[r2] Stretch  (Mon 05 Jan 2026 11:00, then every weekday at 11:00 until 2026-01-30)",
+    ]
+
+
+def test_a_reminder_is_cancelled(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Arrange
+    service = Service(monkeypatch)
+
+    # Act
+    cmd_reminders(settings, _parser().parse_args(["reminders", "cancel", "r1"]))
+
+    # Assert
+    assert service.asked == [("DELETE", "/reminders/r1", None)]
+    assert capsys.readouterr().out == "Cancelled.\n"
 
 
 @pytest.mark.parametrize(

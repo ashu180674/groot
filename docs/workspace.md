@@ -50,8 +50,8 @@ is made if you asked for it and shown to you first if you didn't.
 
 ## Your own files
 
-Settings → **Workspace** shows every workspace with its documents. Make a
-workspace there, then drop files on it or choose **Add Files…**. From a terminal:
+**Notebook** on [Groot's board](board.md) (⌥⇧W) shows every workspace with its documents.
+Make a workspace there, then drop files on it or choose **Add Files…**. From a terminal:
 `groot workspace add Jobs ~/Documents/resume.pdf`.
 
 - Groot keeps its **own copy**, so the original can move or change. Adding a file

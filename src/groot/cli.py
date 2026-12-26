@@ -402,6 +402,23 @@ def cmd_todos(settings: Settings, args: argparse.Namespace) -> None:
         print(f"[{todo['id']}] {todo['text']}{due}")
 
 
+def cmd_reminders(settings: Settings, args: argparse.Namespace) -> None:
+    if args.action == "cancel":
+        client.request(settings, "DELETE", f"/reminders/{quote(args.reminder_id, safe='')}")
+        print("Cancelled.")
+        return
+    reminders: list[dict[str, Any]] = client.request(settings, "GET", "/reminders")
+    if args.json:
+        print(json.dumps(reminders))
+        return
+    if not reminders:
+        print("No reminders to come.")
+    for reminder in reminders:
+        repeats = f", then {reminder['repeats']}" if "repeats" in reminder else ""
+        until = f" until {reminder['until']}" if "until" in reminder else ""
+        print(f"[{reminder['id']}] {reminder['text']}  ({reminder['at']}{repeats}{until})")
+
+
 def cmd_tasks(settings: Settings, args: argparse.Namespace) -> None:
     if args.action == "stop":
         client.request(settings, "POST", f"/tasks/{quote(args.task_id, safe='')}/stop")
@@ -1099,6 +1116,11 @@ def cmd_tokens(settings: Settings, args: argparse.Namespace) -> None:
 
     if not 1 <= args.days <= 365:
         raise ConfigError("Choose between 1 and 365 days.")
+    if settings.service_url:
+        raise ConfigError(
+            "Groot runs on another machine, and the counts are kept there. "
+            "Run `groot tokens` on that one."
+        )
     conn = connect(settings.db_path)
     try:
         report = token_report(conn, datetime.now(settings.tz), args.days)
@@ -1304,6 +1326,11 @@ def _parser() -> argparse.ArgumentParser:
     reject.add_argument("action_id")
     todos = sub.add_parser("todos", help="list your open to-dos")
     todos.add_argument("--json", action="store_true", help="machine-readable, for the helper")
+    reminders = sub.add_parser("reminders", help="your reminders still to come")
+    reminders.add_argument("--json", action="store_true", help="machine-readable, for the helper")
+    reminders_sub = reminders.add_subparsers(dest="action")
+    reminders_cancel = reminders_sub.add_parser("cancel", help="cancel one, and all its repeats")
+    reminders_cancel.add_argument("reminder_id")
     tasks = sub.add_parser("tasks", help="queued, running and recent tasks, with notes")
     tasks.add_argument("--json", action="store_true", help="machine-readable, for the helper")
     tasks_sub = tasks.add_subparsers(dest="action")
@@ -1498,6 +1525,7 @@ COMMANDS: dict[str, Callable[[Settings, argparse.Namespace], None]] = {
     "confirm": cmd_confirm,
     "reject": cmd_reject,
     "todos": cmd_todos,
+    "reminders": cmd_reminders,
     "tasks": cmd_tasks,
     "background": cmd_background,
     "todo-done": cmd_todo_done,

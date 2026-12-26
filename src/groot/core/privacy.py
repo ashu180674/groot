@@ -60,7 +60,7 @@ class Privacy:
                 "Facts about you",
                 "What you told Groot to remember, and what it learned from your own words.",
                 str(settings.profile_path),
-                "Until you forget them, one by one, in Settings → Memory.",
+                "Until you forget them, one by one, in Notebook on the board.",
                 count=await self._count("memory__list_memories", "facts"),
             ),
             Kept(
@@ -84,7 +84,7 @@ class Privacy:
                 "Tools Groot made",
                 "Their scripts, what each is for in your words, and their timers.",
                 str(settings.toolbox_path),
-                "Until you delete them, in Settings → Made by Groot, then "
+                "Until you delete them, in Tools on the board, then "
                 + _days(settings.retention_days),
                 count=await self._count("toolbox__made_tools", "tools"),
             ),
@@ -152,7 +152,7 @@ class Privacy:
             "Documents in your workspaces",
             "Your notes and research, agents' reports, and copies of the files you added.",
             str(self._settings.workspace_path),
-            "Until you delete them, in Settings → Workspace.",
+            "Until you delete them, in Notebook on the board.",
             count=None if spaces is None else sum(len(space["documents"]) for space in spaces),
         )
 

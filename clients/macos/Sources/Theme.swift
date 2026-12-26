@@ -177,9 +177,10 @@ extension NSColor {
 
 // MARK: - Components
 
-/// Capsule buttons. Primary is the one thing to do next; there is at most one.
+/// Capsule buttons. Primary is the one thing to do next, and destructive takes its
+/// place where nothing brings back what goes; there is at most one.
 struct GrootButtonStyle: ButtonStyle {
-    enum Kind { case primary, secondary }
+    enum Kind { case primary, secondary, destructive }
     let kind: Kind
 
     func makeBody(configuration: Configuration) -> some View {
@@ -196,10 +197,18 @@ struct GrootButtonStyle: ButtonStyle {
                 .font(Typeface.button)
                 .padding(.horizontal, 16)
                 .frame(height: TextSize.scaled(30))
-                .foregroundStyle(kind == .primary ? Palette.onAccent : Color.primary)
-                .background(Capsule().fill(kind == .primary ? Palette.accent : Palette.wash))
+                .foregroundStyle(kind == .secondary ? Color.primary : Palette.onAccent)
+                .background(Capsule().fill(fill))
                 .opacity(isEnabled ? (configuration.isPressed ? 0.75 : 1) : 0.4)
                 .contentShape(Capsule())
+        }
+
+        private var fill: Color {
+            switch kind {
+            case .primary: Palette.accent
+            case .secondary: Palette.wash
+            case .destructive: Palette.problem
+            }
         }
     }
 }
@@ -207,6 +216,28 @@ struct GrootButtonStyle: ButtonStyle {
 extension ButtonStyle where Self == GrootButtonStyle {
     static var primary: GrootButtonStyle { GrootButtonStyle(kind: .primary) }
     static var secondary: GrootButtonStyle { GrootButtonStyle(kind: .secondary) }
+}
+
+/// A switch that shows its colour in a window that isn't in front, as the board never is:
+/// there the Mac's own is grey whether it is on or off.
+struct BoardSwitchStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button { configuration.isOn.toggle() } label: {
+            Capsule()
+                .fill(configuration.isOn ? Palette.accent : Color.secondary.opacity(0.4))
+                .frame(width: 34, height: 20)
+                .overlay(alignment: configuration.isOn ? .trailing : .leading) {
+                    Circle().fill(.white).padding(2).shadow(color: .black.opacity(0.2), radius: 1, y: 0.5)
+                }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityRepresentation { Toggle(isOn: configuration.$isOn) { configuration.label } }
+    }
+}
+
+extension ToggleStyle where Self == BoardSwitchStyle {
+    static var board: BoardSwitchStyle { BoardSwitchStyle() }
 }
 
 /// A key and what it does: "esc  close".

@@ -1,6 +1,6 @@
-// Settings → Workspace: every workspace Groot has, what is in each, and adding
-// your own files for Groot to use. It reads and changes them only through
-// `groot workspace`; Groot keeps its own copy of a file you add.
+// Your workspaces, in the board's Notebook: what is in each, making and deleting
+// them, and adding your own files for Groot to use. It reads and changes them only
+// through `groot workspace`; Groot keeps its own copy of a file you add.
 import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -45,10 +45,10 @@ struct WorkspaceDocument: Decodable, Identifiable {
 }
 
 @MainActor
-final class WorkspaceModel: ObservableObject {
-    @Published var spaces: [Workspace] = []
-    @Published var loaded = false
-    @Published var busy = false
+final class WorkspaceModel: ReportingModel {
+    @Published private(set) var spaces: [Workspace] = []
+    @Published private(set) var loaded = false
+    @Published private(set) var busy = false
     @Published var message = ""
     @Published var failed = false
 
@@ -78,8 +78,26 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
-    func delete(_ id: String, title: String) {
-        Task { _ = await change(["workspace", "delete", "--yes", "--", id], doing: "Deleting \(title)…") }
+    /// What to say yes to before a workspace goes, for good.
+    func deleting(_ space: Workspace) -> BoardQuestion {
+        let count = space.documents.count
+        let what = count == 0 ? "It is empty."
+            : "Its \(count == 1 ? "document goes" : "\(count) documents go") with it, and Groot's copies of your files."
+        return deleting(space.id, title: space.title, what: what) {}
+    }
+
+    /// The same for one document; `then` runs as soon as you say yes.
+    func deleting(_ document: WorkspaceDocument, then: @escaping () -> Void) -> BoardQuestion {
+        let what = document.file == nil ? "Groot can no longer use it."
+            : "Groot's copy goes. Your own file stays where it is."
+        return deleting(document.id, title: document.title, what: what, then: then)
+    }
+
+    private func deleting(_ id: String, title: String, what: String, then: @escaping () -> Void) -> BoardQuestion {
+        BoardQuestion(title: "Delete \(title)?", text: "\(what) This can't be undone.", yes: "Delete", isFinal: true) {
+            then()
+            Task { _ = await self.change(["workspace", "delete", "--yes", "--", id], doing: "Deleting \(title)…") }
+        }
     }
 
     /// Ends with the command's own last line, such as "Added resume.pdf."
@@ -105,174 +123,61 @@ final class WorkspaceModel: ObservableObject {
     }
 }
 
-struct WorkspacePane: View {
-    static let title = "Workspace"
-    static let about = "Your notes, reports and files, for Groot to use in any task."
-
-    @ObservedObject var model: WorkspaceModel
-    @State private var draft = ""
-    @State private var deleting: Deleting?
-
-    private struct Deleting {
-        let id, title, what: String
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Card {
-                HStack(spacing: 10) {
-                    TextField("A new workspace, like “Job applications”", text: $draft)
-                        .grootField()
-                        .onSubmit(make)
-                    Button("Make Workspace", action: make)
-                        .buttonStyle(.primary)
-                        .disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty || model.busy)
-                }
-                .padding(14)
-            }
-            if model.loaded {
-                if model.spaces.isEmpty {
-                    note("No workspaces yet. Make one, then add files such as your resume.")
-                }
-                ForEach(model.spaces) { space in
-                    SpaceCard(
-                        space: space, busy: model.busy,
-                        add: { model.add($0, to: space) },
-                        deleteSpace: {
-                            let count = space.documents.count
-                            let what = count == 0 ? "It is empty."
-                                : "Its \(count == 1 ? "document goes" : "\(count) documents go") with it, and Groot's copies of your files."
-                            deleting = Deleting(id: space.id, title: space.title, what: what)
-                        },
-                        deleteDocument: {
-                            let what = $0.file == nil ? "Groot can no longer use it."
-                                : "Groot's copy goes. Your own file stays where it is."
-                            deleting = Deleting(id: $0.id, title: $0.title, what: what)
-                        })
-                }
-                note(
-                    "Groot reads PDF, Word, PowerPoint and text files, and can attach any file. "
-                        + "What it reads for a task goes to your model provider.")
-            } else if model.failed {
-                HStack {
-                    note("Groot's service didn't answer.")
-                    Spacer()
-                    Button("Try Again") { Task { await model.reload() } }.buttonStyle(.secondary)
-                }
-            } else {
-                ProgressView().controlSize(.small).padding(4)
-            }
-        }
-        .task { await model.reload() }
-        .alert(
-            "Delete \(deleting?.title ?? "")?",
-            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-            presenting: deleting
-        ) { entry in
-            Button("Delete", role: .destructive) { model.delete(entry.id, title: entry.title) }
-            Button("Cancel", role: .cancel) {}
-        } message: { entry in
-            Text("\(entry.what) This can't be undone.")
-        }
-    }
-
-    private func note(_ text: String) -> some View {
-        Text(text)
-            .font(Typeface.detail)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 4)
-    }
-
-    private func make() {
-        let title = draft.trimmingCharacters(in: .whitespaces)
-        guard !title.isEmpty, !model.busy else { return }
-        Task { if await model.make(title) { draft = "" } }
-    }
-}
-
 /// One workspace: its documents, and a place to drop files.
-private struct SpaceCard: View {
+struct SpaceSection: View {
     let space: Workspace
-    let busy: Bool
-    let add: ([URL]) -> Void
-    let deleteSpace: () -> Void
-    let deleteDocument: (WorkspaceDocument) -> Void
-    @State private var dropping = false
+    @ObservedObject var model: WorkspaceModel
+    let open: (String) -> Void
+    let ask: (BoardQuestion) -> Void
+    @State private var isUnderFiles = false
 
     var body: some View {
-        Card {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(space.title).font(Typeface.button)
-                    if !space.summary.isEmpty {
-                        Text(space.summary)
-                            .font(Typeface.detail)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+        VStack(alignment: .leading, spacing: 6) {
+            LibraryHeading(title: space.title) {
+                HStack(spacing: 4) {
+                    IconButton(symbol: "doc.badge.plus", help: "Add files to \(space.title)", action: choose)
+                    IconButton(symbol: "trash", help: "Delete \(space.title)") { ask(model.deleting(space)) }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Button("Add Files…", action: choose).buttonStyle(.secondary).disabled(busy)
-                IconButton(symbol: "trash", help: "Delete \(space.title)", action: deleteSpace).disabled(busy)
+                .disabled(model.busy)
             }
-            .padding(14)
-            if space.documents.isEmpty {
-                Divider().padding(.leading, 14)
-                Text("Empty. Drop files here.")
+            if !space.summary.isEmpty {
+                Text(space.summary)
                     .font(Typeface.detail)
                     .foregroundStyle(.secondary)
-                    .padding(14)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 4)
             }
-            ForEach(space.documents) { document in
-                Divider().padding(.leading, 14)
-                row(document)
+            LibraryRows {
+                if space.documents.isEmpty { LibraryNote("Empty. Drop files here.") }
+                ForEach(space.documents) { document in
+                    if document.id != space.documents.first?.id { Divider().padding(.leading, 14) }
+                    LibraryRow(symbol: document.symbol, title: document.title, detail: document.about) { open(document.id) }
+                }
             }
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: Metrics.cardRadius, style: .continuous)
-                .strokeBorder(Palette.accent, lineWidth: dropping ? 2 : 0)
+            .overlay {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Palette.accent, lineWidth: isUnderFiles ? 2 : 0)
+            }
         }
         .dropDestination(for: URL.self) { urls, _ in
             let files = urls.filter(\.isFileURL)
-            guard !files.isEmpty, !busy else { return false }
-            add(files)
+            guard !files.isEmpty, !model.busy else { return false }
+            model.add(files, to: space)
             return true
-        } isTargeted: { dropping = $0 }
+        } isTargeted: { isUnderFiles = $0 }
     }
 
-    private func row(_ document: WorkspaceDocument) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: document.symbol)
-                .foregroundStyle(Palette.accent)
-                .frame(width: 18)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(document.title).font(Typeface.body).lineLimit(1).truncationMode(.middle)
-                if !document.summary.isEmpty {
-                    Text(document.summary).font(Typeface.detail).foregroundStyle(.secondary).lineLimit(2)
-                }
-                Text(document.about).font(Typeface.detail).foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            // Only when the service, and so the copy, is on this Mac.
-            if let file = document.file, FileManager.default.fileExists(atPath: file) {
-                IconButton(symbol: "arrow.up.forward", help: "Open \(document.title)") {
-                    NSWorkspace.shared.open(URL(fileURLWithPath: file))
-                }
-            }
-            IconButton(symbol: "trash", help: "Delete \(document.title)") { deleteDocument(document) }
-                .disabled(busy)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-    }
-
+    /// The board never brings the helper to the front, but a file chooser has to be
+    /// there to type in: the app you were in comes back after it.
     private func choose() {
+        let front = NSWorkspace.shared.frontmostApplication
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         panel.message = "Groot keeps a copy in \(space.title)."
         panel.prompt = "Add"
-        if panel.runModal() == .OK { add(panel.urls) }
+        NSApp.activate(ignoringOtherApps: true)
+        if panel.runModal() == .OK { model.add(panel.urls, to: space) }
+        front?.activate()
     }
 }
