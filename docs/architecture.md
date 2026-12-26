@@ -36,19 +36,19 @@ those.
 | `domain/` | Shared concepts: `CalendarEvent`, `MailMessage`, verdicts, permission levels and the policy, text hygiene, request timings | config, errors |
 | `llm/` | The neutral model interface, the Anthropic, ChatGPT-plan, OpenAI and OpenAI-compatible (OCP) adapters, the ChatGPT sign-in, Claude Code and Codex run from their command lines (`agent_cli.py`), the registry | config, errors, domain |
 | `tools/` | The server registry (Groot's own `config/servers.toml` and yours in `~/.groot/servers.toml`), managing it (`manage.py`, for `groot mcp` and Settings), the one MCP connection (`connect.py`), the hub, and the sandbox for code the model writes (`sandbox.py`) | config, domain, llm |
-| `storage/` | SQLite schema and repositories: request log with stage timings, pending actions, the write log, alerts, briefings, what heads-ups told, the journal of what was asked and answered (its own `journal.db`), the conversation trace (its own `trace.db`, written on a background thread) | domain, llm |
+| `storage/` | SQLite schema and repositories: request log with stage timings, pending actions, the write log, alerts, briefings, what heads-ups told, the journal of what was asked and answered (its own `journal.db`), the conversation trace (its own `trace.db`, written on a background thread), findings and improvements (their own `improve.db`), and a read-only scan of all of it for failures and slowdowns (`telemetry.py`) | domain, llm |
 | `memory/` | Reading `profile.md`, what you wrote apart from what was learned | config |
 | `agent/` | The loop, what may go on in the background (`background.py`), prompts, instant commands, code mode (`code.py`, `code_run.py`, `signatures.py`), the tools Groot makes for itself (`made.py`) and who writes them (`writer.py`), mail triage | domain, llm, tools, storage |
 | `core/` | Events, `handle(event)`, answers of work in the background until a client has told them (`finished.py`), jobs, the scheduler, action confirmation, evals, the `groot perf` report, what is due (`deadlines.py`), what a new conversation is told of earlier ones (`recap.py`), the conversation timeline's wording (`timeline.py`) | agent and everything below it |
 | `integrations/` | Vendor clients: Google OAuth, Calendar MCP, Gmail MCP | domain, errors, tools.connect |
-| `servers/` | First-party MCP servers (`rules`, `memory`, `recall`, `reminders`, `todos`, `tasks`, `workspace`, `computer`, `desk`), each runnable as `python -m` | domain, integrations, llm.agent_cli, memory, storage.journal, tools.registry |
+| `servers/` | First-party MCP servers (`rules`, `memory`, `recall`, `reminders`, `todos`, `tasks`, `workspace`, `improve`, `computer`, `desk`), each runnable as `python -m` | domain, integrations, llm.agent_cli, memory, storage.journal, storage.improvements, tools.registry |
 | `voice/` | Shared microphone, wake detection, endpointing, transcription, speech engines, steering a running task, client commands | client, config, domain, errors |
 | `client.py` | Authenticated service requests for CLI and voice | api.auth, config, domain, errors |
 | `notify/` | Jobs deliver to each selected channel with one fixed destination per channel | config, errors, domain, voice (the engines that read a reminder aloud) |
 | `settings_catalog.py`, `envfile.py` | Settings schema and validated atomic edits for CLI and Mac | config, registries, errors |
 | `bootstrap.py` | Wiring everything together: the only composition root | everything above |
 | `api/` | HTTP routes and bearer auth | core, bootstrap |
-| `cli.py` | The `groot` command | anything |
+| `cli.py`, `improve_cli.py`, `modelbench.py` | The `groot` command; `groot improve`; the model benchmark and its made-up world | anything |
 
 Dependencies point down this table and never form a cycle. Vendor SDKs are
 imported only in `llm/<vendor>.py` and `integrations/<vendor>/`, and the agent

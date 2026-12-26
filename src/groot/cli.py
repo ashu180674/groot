@@ -21,7 +21,7 @@ from urllib.parse import quote, urlsplit
 
 from pydantic import ValidationError
 
-from groot import client
+from groot import client, improve_cli
 from groot.api.auth import create_token
 from groot.config import LOOPBACK_HOSTS, REPO_ROOT, Settings
 from groot.core.events import JobName
@@ -909,6 +909,43 @@ async def _bakeoff(settings: Settings, questions_path: Path, provider_names: str
 # Plumbing
 
 
+def cmd_bench_models(settings: Settings, args: argparse.Namespace) -> None:
+    from groot import modelbench
+
+    candidates = [modelbench.parse_candidate(text, settings) for text in args.models or [""]]
+    metered = [c.name for c in candidates if modelbench.is_metered(c, settings)]
+    if metered and not args.metered:
+        raise GrootError(
+            f"each request to {', '.join(metered)} may be billed: pass --metered if that is fine"
+        )
+    tasks = [task for task in modelbench.TASKS if not args.tasks or task.name in args.tasks]
+    if not tasks:
+        names = ", ".join(task.name for task in modelbench.TASKS)
+        raise GrootError(f"no such task; there are: {names}")
+    about = {
+        "Models": ", ".join(f"{c.name} ({c.provider})" for c in candidates),
+        "Tasks": f"{len(tasks)}, {args.repeats} time(s) each",
+        "Asked": "one after the other" if args.one_by_one else "all models at the same time",
+        "When": f"{datetime.now(settings.tz):%Y-%m-%d %H:%M %Z}",
+    }
+    runs = len(candidates) * len(tasks) * args.repeats
+    print(f"{runs} tasks for {len(candidates)} model(s), on made-up data.", flush=True)
+    # What goes wrong is in the report; the lines about each request would bury it.
+    logging.disable(logging.WARNING)
+    attempts = asyncio.run(
+        modelbench.run_bench(
+            settings,
+            candidates,
+            tasks=tasks,
+            repeats=args.repeats,
+            at_once=not args.one_by_one,
+            say=lambda line: print(line, flush=True),
+        )
+    )
+    report = modelbench.save(attempts, about, args.out or settings.data_dir / "benchmarks")
+    print(f"\n{report.read_text()}\nSaved {report} and .json beside it.")
+
+
 def _print_proposal(proposal: dict[str, Any]) -> None:
     print(f"Proposed action {proposal['id']}: {proposal['tool']} ({proposal['permission']})")
     if proposal.get("tainted"):
@@ -918,6 +955,8 @@ def _print_proposal(proposal: dict[str, Any]) -> None:
         print("Usage may cost money.")
         print(json.dumps(proposal["arguments"], indent=2, ensure_ascii=False, sort_keys=True))
         return
+    if proposal["tool"] == "improve__start":
+        print("Sends this finding and a copy of Groot's code to Claude, on your subscription.")
     arguments = dict(proposal["arguments"])
     script = arguments.pop("script", None) if proposal["tool"].startswith("toolbox__") else None
     for key, value in sorted(arguments.items()):
@@ -1109,9 +1148,19 @@ def _parser() -> argparse.ArgumentParser:
     perf = sub.add_parser("perf", help="where Groot's time goes, stage by stage, and what helps")
     perf.add_argument("--days", type=int, default=7, help="how far back")
     perf.add_argument("--slowest", type=int, default=5, help="how many slow questions to list")
+    improve_cli.add_parser(sub)
     label = sub.add_parser("label-mail", help="label recent mail surface or ignore")
     label.add_argument("--days", type=int, default=7, choices=range(1, 15), metavar="1-14")
     sub.add_parser("eval-mail", help="score Groot's triage against your labels")
+    bench = sub.add_parser("bench-models", help="compare models on made-up tasks, graded for you")
+    bench.add_argument(
+        "models", nargs="*", help="[provider:]model[@effort]; default: the one you use"
+    )
+    bench.add_argument("--repeats", type=int, default=3, choices=range(1, 21), metavar="1-20")
+    bench.add_argument("--task", action="append", dest="tasks", help="only this task (repeatable)")
+    bench.add_argument("--one-by-one", action="store_true", help="never two models at a time")
+    bench.add_argument("--metered", action="store_true", help="allow models billed per request")
+    bench.add_argument("--out", type=Path, help="folder for the report")
     bakeoff = sub.add_parser("bakeoff", help="ask the same questions of several models")
     bakeoff.add_argument("questions", type=Path, help="a text file, one question per line")
     bakeoff.add_argument("--providers", default="anthropic,openai")
@@ -1150,9 +1199,11 @@ COMMANDS: dict[str, Callable[[Settings, argparse.Namespace], None]] = {
     "tokens": cmd_tokens,
     "perf": cmd_perf,
     "backlog": cmd_backlog,
+    "improve": improve_cli.cmd_improve,
     "label-mail": cmd_label_mail,
     "eval-mail": cmd_eval_mail,
     "bakeoff": cmd_bakeoff,
+    "bench-models": cmd_bench_models,
 }
 
 

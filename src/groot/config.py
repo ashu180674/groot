@@ -237,6 +237,19 @@ class Settings(BaseSettings):
         group="Advanced",
         help="Absolute folder for files shared with confirmed agent runs. Empty disables files.",
     )
+    # Groot improving itself (servers/improve): the checkout it copies and works from.
+    improve_repo: Path = setting(
+        REPO_ROOT,
+        group="Advanced",
+        help="The git checkout of Groot that `groot improve` copies. It is only read.",
+    )
+    improve_agent_minutes: int = setting(
+        20,
+        group="Advanced",
+        help="Minutes a coding agent may take for one attempt at an improvement.",
+        ge=1,
+        le=120,
+    )
     servers_file: Path = setting(
         REPO_ROOT / "config" / "servers.toml", group="Advanced", help="The tool server registry."
     )
@@ -689,6 +702,10 @@ class Settings(BaseSettings):
     @property
     def tasks_path(self) -> Path:
         return self.data_dir / "tasks.db"
+
+    @property
+    def improve_path(self) -> Path:
+        return self.data_dir / "improve.db"
 
     @property
     def workspace_path(self) -> Path:

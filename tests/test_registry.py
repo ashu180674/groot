@@ -6,6 +6,7 @@ import pytest
 from groot.config import REPO_ROOT
 from groot.domain.permissions import PermissionLevel
 from groot.errors import ConfigError
+from groot.storage.telemetry import OWN_SERVERS
 from groot.tools.registry import load_servers
 
 
@@ -34,9 +35,11 @@ def test_shipped_registry_loads() -> None:
         "todos",
         "tasks",
         "workspace",
+        "improve",
         "desk",
         "computer",
     }
+    assert set(specs) == OWN_SERVERS
     rules, memory, reminders = specs["rules"], specs["memory"], specs["reminders"]
     # Google is reached only by the rules server, with the Google sign-in.
     for name in ("google_calendar", "gmail"):
@@ -61,6 +64,14 @@ def test_shipped_registry_loads() -> None:
     assert memory.permission_for("remember") is PermissionLevel.PRIVATE_WRITE
     assert memory.permission_for("forget") is PermissionLevel.PRIVATE_WRITE
     assert memory.asked_only
+    # Work on Groot's own code is proposed first.
+    improve = specs["improve"]
+    assert improve.permission_for("start") is PermissionLevel.IRREVERSIBLE_WRITE
+    assert improve.permission_for("anything_new") is PermissionLevel.IRREVERSIBLE_WRITE
+    # By voice Groot has nearly always seen the screen: looking and noting still work.
+    assert improve.permission_for("report") is PermissionLevel.PRIVATE_WRITE
+    assert improve.permission_for("overview") is PermissionLevel.PRIVATE_WRITE
+    assert not improve.asked_only
     # Reminders are Groot's own list: no confirmation; delivery is Groot's own job.
     assert reminders.permission_for("create_reminder") is PermissionLevel.PRIVATE_WRITE
     assert reminders.permission_for("cancel_reminder") is PermissionLevel.PRIVATE_WRITE

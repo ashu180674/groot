@@ -10,15 +10,18 @@ import functools
 import inspect
 import threading
 from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
+type Lifespan = Callable[[MCPServer], AbstractAsyncContextManager[None]]
+
 
 class LocalServer(MCPServer):
-    def __init__(self, name: str, *, instructions: str) -> None:
+    def __init__(self, name: str, *, instructions: str, lifespan: Lifespan | None = None) -> None:
         self._turn = threading.Lock()
-        super().__init__(name, instructions=instructions)
+        super().__init__(name, instructions=instructions, lifespan=lifespan)
 
     def add_tool(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
         # An `async` tool waits for something elsewhere, such as a website: it must not

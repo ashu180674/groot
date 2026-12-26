@@ -302,6 +302,8 @@ destination. Groot strips links from every message. `groot notify-test`, or
 | --- | --- |
 | **`groot stats`** | Week by week: questions you started, voice questions, follow-ups, tokens, typical speed. |
 | **`groot perf`** | Where the time goes, stage by stage: the model's rounds, each tool, Mac steps, and voice's pause and speech to text. Lists the slowest questions and what would help. `groot ask --timing` shows one answer's breakdown. Names and milliseconds only. See [performance.md](performance.md). |
+| **Improves itself** | `groot improve run` finds failures and slow spots in the logs, has Claude Code fix one in a private copy, runs every check and brings you a report to accept or reject. Also by asking Groot. Nothing is pushed. See [self-improvement.md](self-improvement.md). |
+| **Compares models** | `groot bench-models` gives several models the same 14 made-up tasks and grades them by what happened: done right, speed, rounds and tokens. See [model-comparison.md](model-comparison.md). |
 | **Label your mail** | `groot label-mail --days 7`: mark recent mail surface or ignore with one key each. |
 | **Score the triage** | `groot eval-mail` compares Groot's picks with yours and shows every disagreement with its reason. Target: 27 of 30. |
 
@@ -338,7 +340,9 @@ destination. Groot strips links from every message. `groot notify-test`, or
 | `perf` | Where the time goes (`--days N`, `--slowest N`). |
 | `backlog` | Writes the performance backlog (`--watch` refreshes it every 15 minutes). |
 | `label-mail` / `eval-mail` | Label mail, then score triage. |
-| `bakeoff <file>` | Compares models. |
+| `improve` | Findings and work on Groot itself: `analyze`, `add`, `plan`, `start`, `run`, `show`, `accept`, `reject`, `cancel`, `dismiss`. |
+| `bench-models [model@effort …]` | Compares models on made-up tasks, graded for you (`--repeats N`, `--task`, `--one-by-one`). |
+| `bakeoff <file>` | Compares models on your questions. |
 | `client-settings` | Prints the settings the helper needs. |
 
 ## 15. HTTP API
@@ -394,6 +398,8 @@ the repo, set it to the full path of `.groot/` here, which git ignores.
 | `reminders.db` | Your reminders. |
 | `todos.db` | Your to-dos. |
 | `tasks.db` | Tasks you asked for: title, status, your corrections, progress and context notes. Finished ones go after `GROOT_TASK_RETENTION_DAYS` (7). |
+| `improve.db`, `improve/` | What Groot found wrong with itself (counts and times only), and the report, diff and check logs of each improvement. Kept until you delete them. |
+| `benchmarks/` | Reports of `groot bench-models`. |
 | `workspace.db` | Notebook entries, revision history, full-text search and agent runs. |
 | `profile.md` | Your memory: what you wrote, then what Groot learned. |
 | `toolbox.db` | The tools Groot made, what you approved for each and their timers (owner-only). Never what a tool returned. |
@@ -476,6 +482,8 @@ All in `.env` (see `.env.example`).
 | `GROOT_TRACE_RETENTION_DAYS` | `7` | Days the timeline is kept. |
 | `GROOT_TASK_RETENTION_DAYS` | `7` | Days finished tasks are kept. |
 | `GROOT_LEARN_FROM_TALK` | `true` | Learn lasting facts from what you say, without being told to. |
+| `GROOT_IMPROVE_REPO` | this checkout | The git checkout `groot improve` copies. |
+| `GROOT_IMPROVE_AGENT_MINUTES` | `20` | Minutes a coding agent may take for one attempt. |
 | `GROOT_GOOGLE_SOURCE` | `fixture` | `google` for real data, `fixture` for samples. |
 | `GROOT_FIXTURES_DIR` | `config/fixtures` | Sample data. |
 | `GROOT_GOOGLE_CLIENT_ID` / `GROOT_GOOGLE_CLIENT_SECRET` | empty | Google sign-in app. |

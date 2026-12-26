@@ -123,6 +123,18 @@ untrusted_content = true
 tool_permissions = { performance_backlog = "read", find = "read", read = "read", edit = "private_write", runs = "read", start_run = "irreversible_write", cancel_run = "irreversible_write", untold_runs = "read", mark_runs_told = "private_write" }
 internal_tools = ["untold_runs", "mark_runs_told"]
 
+[servers.improve]
+module = "groot.servers.improve"
+# Groot improving its own code: what its logs show, and tasks it gives itself.
+# Looking and noting a bug touch only Groot's own data and never wait for a yes,
+# even once Groot has seen the screen, as by voice it nearly always has. Starting
+# sends the brief and a copy of Groot's code to the coding agent, so it is
+# proposed first, with the note's exact words: that is where you catch one that
+# isn't yours. Accepting a change is not a tool: you do that yourself, with
+# `groot improve accept`.
+permission = "irreversible_write"
+tool_permissions = { overview = "private_write", report = "private_write", start = "irreversible_write", cancel = "private_write" }
+
 [servers.desk]
 module = "groot.servers.desk"
 # The helper types the text into the field you had focused. It never submits
