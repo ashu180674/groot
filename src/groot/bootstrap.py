@@ -1,5 +1,6 @@
 """Composition root: the one place that wires settings, storage, tools, model and jobs."""
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
@@ -14,6 +15,7 @@ from groot.agent.plan import START_OVER_TOKENS
 from groot.config import Settings
 from groot.core.actions import ActionExecutor
 from groot.core.board import Board
+from groot.core.chat import Chat
 from groot.core.events import JobName
 from groot.core.finished import Finished
 from groot.core.handler import EventHandler
@@ -33,7 +35,7 @@ from groot.core.tasks import TaskBoard
 from groot.core.todos import TodoList
 from groot.core.toolbox import Toolbox, after_confirming
 from groot.core.workspaces import Workspaces
-from groot.errors import ConfigError
+from groot.errors import ChatError, ConfigError
 from groot.integrations.google.files import GoogleFiles
 from groot.llm.base import StructuredModel
 from groot.llm.openai_compatible import local_text_provider
@@ -300,6 +302,33 @@ async def open_services(settings: Settings) -> AsyncIterator[Services]:
                 )
     finally:
         conn.close()
+
+
+async def talk_on_discord(settings: Settings, services: Services) -> None:
+    """The user's chat with Groot on Discord, for as long as the service runs. Whatever
+    goes wrong with it stays in it: the rest of Groot goes on."""
+    # Loaded only by those who use it: it brings an HTTP client of its own.
+    from groot.integrations.discord.bot import DiscordBot
+
+    bot = DiscordBot(settings.discord_bot_token.get_secret_value(), settings.discord_seen_path)
+    chat = Chat(
+        services.handler,
+        services.actions,
+        services.finished,
+        bot,
+        tz=settings.tz,
+        client="discord",
+    )
+    telling = asyncio.create_task(chat.tell_finished())
+    try:
+        await bot.run(chat)
+    except ChatError as exc:
+        log.error("Discord is off until Groot restarts: %s", exc)
+    except Exception:
+        log.exception("Discord is off until Groot restarts")
+    finally:
+        telling.cancel()
+        await asyncio.gather(telling, return_exceptions=True)
 
 
 def _why_none_run(settings: Settings, sandbox: Sandbox | None) -> str:

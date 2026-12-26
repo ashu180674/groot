@@ -46,6 +46,8 @@ class FakeMac:
         self.typed = self.folder = self.found = ""
         self.closed_tab = False
         self.focused = False
+        # An app that is open with no window, as Preview often is.
+        self.running = "Preview"
         self.steps = 0
         if showing is not None:
             self._go(f"https://www.youtube.com/results?search_query={showing}")
@@ -98,6 +100,26 @@ class FakeMac:
         else:
             self.page = "app"
         return f"Opened {self.app}."
+
+    def _quit_app(self, command: dict[str, Any]) -> str:
+        if command["name"] != self.running:
+            raise ToolError(f"{command['name']} isn't running.")
+        self.running = ""
+        return f"Quit {command['name']}."
+
+    def _focus_window(self, command: dict[str, Any]) -> str:
+        if command["app"] == self.running:
+            raise ToolError(
+                f"{self.running} is running but shows no window to bring to the front. open_app "
+                "asks it for one, and quit_app quits it as it is."
+            )
+        return self._open_app({"name": command["app"]})
+
+    def _windows(self, command: dict[str, Any]) -> str:
+        return (
+            f"1. {self.app} — display 1, this desktop\n"
+            f"Open, with no window to list: {self.running or 'none'}."
+        )
 
     def _wait_for(self, command: dict[str, Any]) -> str:
         if self.page in ("results", "home", "watch") and "search" in command["element"].lower():

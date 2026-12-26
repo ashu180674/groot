@@ -50,7 +50,7 @@ answers from the sample files in `config/fixtures/`.
 ## Turn on reminders and briefings
 
 Reminders, to-do nudges, briefings, mail alerts and heads-ups need the scheduler
-and at least one notification channel:
+and somewhere to arrive, a banner or Discord:
 
 ```sh
 uv run groot settings set scheduler_enabled true
@@ -63,9 +63,9 @@ Restart the service, then send yourself a test:
 uv run groot notify-test
 ```
 
-For Telegram or Discord, alone or together with banners, see
-[notification channels](always-on.md#1-choose-notification-channels). To keep the
-banner without the chime and speech, set `GROOT_REMINDERS_ALOUD=false`.
+To get them on your phone too, and to talk to Groot from there,
+[connect Discord](discord.md). To keep the banner without the chime and speech, set
+`GROOT_REMINDERS_ALOUD=false`.
 
 ## Keep it running
 

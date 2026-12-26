@@ -70,9 +70,7 @@ def test_reminders_say_when_they_are_also_read_aloud(tmp_path: Path) -> None:
     # Arrange
     aloud = make(tmp_path, reminders_aloud=True)
     silent = make(tmp_path, reminders_aloud=False)
-    remote = make(
-        tmp_path, notify_channel="telegram", telegram_bot_token="1:a", telegram_chat_id="1"
-    )
+    remote = make(tmp_path, notify_channel="none", discord_bot_token="token")
 
     # Act
     details = [

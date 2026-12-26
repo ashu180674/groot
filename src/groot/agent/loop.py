@@ -333,6 +333,7 @@ class AgentLoop:
         overhearing: bool = False,
         progress: AgentRun | None = None,
         front: Front | None = None,
+        away: bool = False,
     ) -> AgentRun:
         """Answer one question, the first in `conversation` or a follow-up.
 
@@ -349,6 +350,7 @@ class AgentLoop:
         `overhearing` says the words were heard without Groot's name: when they
         weren't meant for it, the run ends as OVERHEARD. `front` says whether the
         user still waits for it, or has turned to something else (agent/background.py).
+        `away` says that they asked from a chat app and don't see the Mac.
         """
         image = None
         if screen is not None and screen.image_base64:
@@ -376,6 +378,7 @@ class AgentLoop:
             earlier=earlier,
             recap=recap,
             overhearing=overhearing,
+            away=away,
         )
         captured = image
         if look_first and can_control and image is None:

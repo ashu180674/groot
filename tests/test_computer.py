@@ -884,6 +884,7 @@ async def test_steps_in_a_row_refuse_an_action_that_is_not_a_step() -> None:
             {"app": "Safari", "title": "Budget"},
             {"action": "focus_window", "app": "Safari", "title": "Budget"},
         ),
+        ("quit_app", {"name": " Preview "}, {"action": "quit_app", "name": "Preview"}),
         (
             "wait_for",
             {"element": "Export"},
@@ -1081,6 +1082,7 @@ async def test_the_helper_link_keeps_one_client_for_every_step(tmp_path: Path) -
         ("open_url", {"url": "https://example.com"}),
         ("move_window", {"display": 2}),
         ("focus_window", {"app": "Notes"}),
+        ("quit_app", {"name": "Notes"}),
         ("do_steps", {"steps": [{"action": "press_key", "key": "tab"}]}),
     ],
 )
@@ -1317,6 +1319,7 @@ async def test_a_batch_can_open_a_page_and_work_in_it_by_name() -> None:
         {"action": "open_url", "url": "https://example.com"},
         {"action": "open_app", "name": "Notes"},
         {"action": "focus_window", "app": "Notes"},
+        {"action": "quit_app", "name": "Notes"},
     ],
 )
 @pytest.mark.parametrize(

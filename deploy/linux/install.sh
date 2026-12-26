@@ -24,8 +24,8 @@ if [[ ! -e .env ]]; then
     zone=$(timedatectl show --property=Timezone --value)
     .venv/bin/groot settings set timezone "$zone"
     .venv/bin/groot settings set scheduler_enabled true
-    # A desktop can show briefings and reminders itself; without one, choose
-    # Telegram or Discord (docs/always-on.md).
+    # A desktop can show briefings and reminders itself; without one, connect
+    # Discord (docs/discord.md).
     if [[ -n ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]] && command -v notify-send >/dev/null; then
         .venv/bin/groot settings set notify_channel linux
     fi

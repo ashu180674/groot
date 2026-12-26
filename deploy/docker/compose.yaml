@@ -2,7 +2,7 @@
 #
 # Uses the host's network and binds to 127.0.0.1 only. Your phone and laptop
 # reach it through `tailscale serve`, never through an open port. Briefings go
-# to the Telegram or Discord chat set in .env. See docs/always-on.md.
+# to you on Discord, with the bot set in .env. See docs/always-on.md.
 name: groot
 
 services:

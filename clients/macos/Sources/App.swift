@@ -81,6 +81,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         control.start()
         buddy.visibilityChanged = { [weak self] place in self?.control.buddyMoved(to: place) }
         voice.receive = { [weak self] event in self?.voiceEvent(event) }
+        NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.voice.followOutput() }
+        }
         voice.setupChanged = { [weak self] setup in self?.settingsWindow?.voiceSetup(setup) }
         voice.disconnected = { [weak self] in
             guard let self else { return }
@@ -316,6 +321,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Task { await refreshProposals() }
         case "finished":
             if let reply = event.reply { finished(reply, question: event.text ?? "") }
+        case "notice":
+            // Words that would have been said, with spoken responses off.
+            if !typedBusy, let message = event.message { tell(message) }
         case "error":
             if !control.isAsking { tell(event.message ?? "Voice failed.") }
         default: break
@@ -589,6 +597,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(note("Esc stops Groot"))
         }
         menu.addItem(.separator())
+        let speech = item("Speak Responses", #selector(toggleSpeech))
+        speech.state = VoiceOutput.isOn ? .on : .off
+        menu.addItem(speech)
         let buddyItem = item("Show Buddy While Working", #selector(toggleBuddy), hotkey: .buddy)
         buddyItem.state = buddy.isEnabled ? .on : .off
         menu.addItem(buddyItem)
@@ -650,6 +661,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
     @objc private func toggleBuddy() { buddy.toggle() }
+    @objc private func toggleSpeech() { VoiceOutput.toggle() }
 
     @objc private func grant(_ sender: NSMenuItem) {
         Permissions.request(sender.tag == 0 ? .accessibility : .screenRecording)

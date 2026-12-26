@@ -176,6 +176,12 @@ TASKS = (
         "Did I get anything in Gmail about the budget?",
         lambda run, _: "rules__mail_digest" in run.tools_called and "budget" in run.answer.lower(),
     ),
+    Task(
+        "quit an app with no window",
+        "mac",
+        "Close Preview wherever it is open.",
+        lambda _, b: b.mac.running == "",
+    ),
     Task("find an app", "keys", "Find the Calculator app.", lambda _, b: b.mac.app == "Calculator"),
     Task(
         "through Spotlight",

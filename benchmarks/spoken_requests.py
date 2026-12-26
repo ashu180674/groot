@@ -114,6 +114,8 @@ def own_settings(folder: Path) -> tuple[Settings, dict[str, str]]:
         "GROOT_GOOGLE_SOURCE": "fixture",
         "GROOT_SCHEDULER_ENABLED": "false",
         "GROOT_NOTIFY_CHANNEL": "none",
+        # Never a second bot in the user's own chat.
+        "GROOT_DISCORD_BOT_TOKEN": "",
     }
     env.pop("ANTHROPIC_API_KEY", None)
     os.environ.pop("ANTHROPIC_API_KEY", None)

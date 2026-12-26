@@ -17,6 +17,7 @@ from mcp import Client
 
 from groot.agent.loop import AgentLoop
 from groot.config import Settings
+from groot.core.events import Proposal
 from groot.domain.improvement import FindingState, Improvement, State
 from groot.llm import agent_cli
 from groot.servers.improve import process, runner, workshop
@@ -744,3 +745,18 @@ async def test_by_voice_after_seeing_the_screen_it_looks_and_notes_at_once(
     assert "It has NOT run" in started.content
     assert [p.arguments for p in run.proposals] == [calls[2][1]]
     assert bench.claude.calls == 0
+
+
+def test_every_client_says_that_the_code_goes_to_claude_before_a_yes() -> None:
+    # Arrange
+    proposal = Proposal(
+        id="p1", tool="improve__start", permission="irreversible_write", arguments={}
+    )
+
+    # Act
+    cautions = proposal.cautions
+
+    # Assert
+    assert cautions == [
+        "Sends this finding and a copy of Groot's code to Claude, on your subscription."
+    ]

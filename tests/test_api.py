@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from mcp.server.mcpserver import MCPServer
+from pydantic import SecretStr
 
 from groot.agent.loop import AgentLoop
 from groot.api.app import create_app
@@ -29,7 +30,8 @@ from groot.core.toolbox import Toolbox
 from groot.core.workspaces import Workspaces
 from groot.domain.made import plan_from
 from groot.domain.permissions import PermissionLevel
-from groot.errors import LLMError
+from groot.errors import ChatError, LLMError
+from groot.integrations.discord.bot import DiscordBot
 from groot.llm.base import LLMSession, ModelTurn, TextSink
 from groot.servers.desk.server import build_server as build_desk_server
 from groot.servers.memory.server import build_server as build_memory_server
@@ -766,3 +768,55 @@ def test_a_document_is_read_with_its_sections_and_items(
     assert not shown["more"]
     assert [entry["title"] for entry in found] == ["Kitchen"]
     assert unknown.status_code == 404
+
+
+@pytest.mark.parametrize(("token", "starts"), [("token", True), ("", False)])
+def test_the_chat_starts_with_the_service_once_a_bot_is_set_up(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, token: str, starts: bool
+) -> None:
+    # Arrange
+    begun: list[Services] = []
+
+    async def chat(s: Settings, services: Services) -> None:
+        begun.append(services)
+
+    monkeypatch.setattr("groot.api.app.talk_on_discord", chat)
+    settings = settings.model_copy(update={"discord_bot_token": SecretStr(token)})
+
+    # Act
+    with build_client(settings, ScriptedProvider(settings, [])) as test_client:
+        test_client.get("/health")
+
+    # Assert
+    assert bool(begun) is starts
+
+
+@pytest.mark.parametrize(
+    ("problem", "logged"),
+    [
+        (ChatError("the token is wrong"), "the token is wrong"),
+        (RuntimeError("bug"), "RuntimeError"),
+    ],
+)
+def test_a_chat_that_fails_leaves_the_rest_of_groot_working(
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    problem: Exception,
+    logged: str,
+) -> None:
+    # Arrange
+    async def fails(self: DiscordBot, listener: object) -> None:
+        raise problem
+
+    monkeypatch.setattr(DiscordBot, "run", fails)
+    settings = settings.model_copy(update={"discord_bot_token": SecretStr("token")})
+
+    # Act
+    with build_client(settings, ScriptedProvider(settings, [text_turn("pong!")])) as test_client:
+        response = test_client.post("/events", json={"text": "ping?"}, headers=auth(settings))
+
+    # Assert
+    assert response.json()["answer"] == "pong!"
+    assert "Discord is off" in caplog.text
+    assert logged in caplog.text

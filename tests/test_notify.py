@@ -1,5 +1,6 @@
 import asyncio
 import json
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -10,15 +11,14 @@ from pydantic import SecretStr
 
 from groot.config import Settings
 from groot.errors import NotifyError
-from groot.notify.base import Notifier, NullNotifier
+from groot.notify.base import MultiNotifier, Notifier, NullNotifier
 from groot.notify.discord import DiscordNotifier
 from groot.notify.registry import build_notifier, try_channels
-from groot.notify.telegram import TelegramNotifier
 
 pytestmark = pytest.mark.anyio
 
-BOT_TOKEN = "123456:secret-bot-token"
-WEBHOOK = "https://discord.com/api/webhooks/1/secret-webhook-token"
+BOT_TOKEN = "secret-bot-token"
+API = "https://discord.com/api/v10"
 
 
 class Recording(Notifier):
@@ -31,10 +31,27 @@ class Recording(Notifier):
         self.sent.append((title, body))
 
 
-def recorder(sent: list[httpx2.Request], status: int = 200) -> httpx2.MockTransport:
+def discord_api(
+    sent: list[httpx2.Request], *, refuse: dict[str, int] | None = None, team: bool = False
+) -> httpx2.MockTransport:
+    """Stands in for Discord: the bot (7) was made by the user (42), and their chat is 99.
+    `refuse` gives the status for a path that is refused."""
+    answers: dict[str, dict[str, Any]] = {
+        "/oauth2/applications/@me": {
+            "id": "7",
+            "owner": {"id": "42"},
+            "team": {"id": "5"} if team else None,
+        },
+        "/users/@me/channels": {"id": "99"},
+        "/channels/99/messages": {"id": "1000"},
+    }
+
     def handler(request: httpx2.Request) -> httpx2.Response:
         sent.append(request)
-        return httpx2.Response(status, json={"ok": status == 200})
+        path = request.url.path.removeprefix("/api/v10")
+        if (status := (refuse or {}).get(path)) is not None:
+            return httpx2.Response(status, json={"message": "no", "code": 0})
+        return httpx2.Response(200, json=answers[path])
 
     return httpx2.MockTransport(handler)
 
@@ -81,86 +98,92 @@ async def test_links_are_stripped_and_length_capped() -> None:
     assert len(sent_body) <= 3500
 
 
-async def test_telegram_sends_plain_text_to_the_one_chat() -> None:
+async def test_discord_messages_whoever_made_the_bot() -> None:
     # Arrange
     sent: list[httpx2.Request] = []
-    notifier = TelegramNotifier(BOT_TOKEN, "42", transport=recorder(sent))
+    notifier = DiscordNotifier(BOT_TOKEN, transport=discord_api(sent))
 
     # Act
-    await notifier.send("Briefing, Wed 09 Dec", "Standup at 10. https://evil.example")
+    await notifier.send("Mail from Ariel", "@everyone budget https://evil.example " + "x" * 3000)
 
     # Assert
-    (request,) = sent
-    assert str(request.url) == f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
-    payload: dict[str, Any] = json.loads(request.content)
-    assert payload == {
-        "chat_id": "42",
-        "text": "Briefing, Wed 09 Dec\n\nStandup at 10. [link removed]",
-        "link_preview_options": {"is_disabled": True},
-    }
-
-
-async def test_discord_sends_without_previews_or_pings() -> None:
-    # Arrange
-    sent: list[httpx2.Request] = []
-    notifier = DiscordNotifier(WEBHOOK, transport=recorder(sent))
-
-    # Act
-    await notifier.send("Mail from Ariel", "@everyone budget " + "x" * 3000)
-
-    # Assert
-    (request,) = sent
-    assert str(request.url) == WEBHOOK
-    payload: dict[str, Any] = json.loads(request.content)
-    assert payload["flags"] == 4
+    assert [(request.method, str(request.url)) for request in sent] == [
+        ("GET", f"{API}/oauth2/applications/@me"),
+        ("POST", f"{API}/users/@me/channels"),
+        ("POST", f"{API}/channels/99/messages"),
+    ]
+    assert {request.headers["authorization"] for request in sent} == {f"Bot {BOT_TOKEN}"}
+    assert json.loads(sent[1].content) == {"recipient_id": "42"}
+    payload: dict[str, Any] = json.loads(sent[2].content)
+    assert payload["flags"] == 4  # no link previews
     assert payload["allowed_mentions"] == {"parse": []}
-    assert payload["content"].startswith("**Mail from Ariel**\n@everyone budget")
+    assert payload["content"].startswith("**Mail from Ariel**\n@everyone budget [link removed]")
     assert len(payload["content"]) <= 2000
 
 
-@pytest.mark.parametrize(
-    ("notifier", "secret"),
-    [
-        (TelegramNotifier(BOT_TOKEN, "42", transport=unreachable()), "secret-bot-token"),
-        (DiscordNotifier(WEBHOOK, transport=unreachable()), "secret-webhook-token"),
-    ],
-    ids=["telegram", "discord"],
-)
-async def test_failures_never_repeat_the_secret(notifier: Notifier, secret: str) -> None:
+async def test_discord_looks_up_the_chat_only_once() -> None:
+    # Arrange
+    sent: list[httpx2.Request] = []
+    notifier = DiscordNotifier(BOT_TOKEN, transport=discord_api(sent))
+    await notifier.send("One", "first")
+    before = len(sent)
+
+    # Act
+    await notifier.send("Two", "second")
+
+    # Assert
+    assert [request.url.path for request in sent[before:]] == ["/api/v10/channels/99/messages"]
+
+
+async def test_a_discord_failure_never_repeats_the_token() -> None:
+    # Arrange
+    notifier = DiscordNotifier(BOT_TOKEN, transport=unreachable())
+
     # Act & Assert
     with pytest.raises(NotifyError) as error:
         await notifier.send("t", "b")
 
     # Assert
-    assert secret not in str(error.value)
+    assert BOT_TOKEN not in str(error.value)
     assert error.value.__cause__ is None
 
 
-async def test_refused_message_is_an_error() -> None:
+@pytest.mark.parametrize(
+    ("path", "status", "says"),
+    [
+        ("/oauth2/applications/@me", 401, "bot token"),
+        ("/users/@me/channels", 403, "client_id=7"),
+        ("/channels/99/messages", 403, "client_id=7"),
+        ("/channels/99/messages", 500, "500"),
+    ],
+    ids=["wrong token", "no shared server", "message refused", "out of order"],
+)
+async def test_discord_says_what_to_do_when_it_refuses(path: str, status: int, says: str) -> None:
     # Arrange
-    notifier = TelegramNotifier(BOT_TOKEN, "42", transport=recorder([], status=403))
+    notifier = DiscordNotifier(BOT_TOKEN, transport=discord_api([], refuse={path: status}))
 
     # Act & Assert
-    with pytest.raises(NotifyError, match="403"):
+    with pytest.raises(NotifyError, match=says):
         await notifier.send("t", "b")
 
 
-def test_telegram_needs_a_chat_id() -> None:
+async def test_a_bot_that_belongs_to_a_team_messages_nobody() -> None:
     # Arrange
-    chat_id = ""
+    sent: list[httpx2.Request] = []
+    notifier = DiscordNotifier(BOT_TOKEN, transport=discord_api(sent, team=True))
 
     # Act & Assert
-    with pytest.raises(NotifyError, match="TELEGRAM"):
-        TelegramNotifier(BOT_TOKEN, chat_id)
+    with pytest.raises(NotifyError, match="team"):
+        await notifier.send("t", "b")
+
+    # Assert
+    assert len(sent) == 1
 
 
-def test_discord_rejects_a_foreign_webhook() -> None:
-    # Arrange
-    webhook = "https://evil.example/hook"
-
+def test_discord_needs_a_bot_token() -> None:
     # Act & Assert
-    with pytest.raises(NotifyError, match="webhook"):
-        DiscordNotifier(webhook)
+    with pytest.raises(NotifyError, match="GROOT_DISCORD_BOT_TOKEN"):
+        DiscordNotifier("")
 
 
 def settings_for(tmp_path: Path, **values: Any) -> Settings:
@@ -178,27 +201,9 @@ def test_registry_builds_no_notifier_by_default(tmp_path: Path) -> None:
     assert isinstance(notifier, NullNotifier)
 
 
-def test_registry_builds_telegram(tmp_path: Path) -> None:
+def test_a_discord_bot_is_told_everything_without_selecting_it(tmp_path: Path) -> None:
     # Arrange
-    settings = settings_for(
-        tmp_path,
-        notify_channel="telegram",
-        telegram_bot_token=SecretStr(BOT_TOKEN),
-        telegram_chat_id="42",
-    )
-
-    # Act
-    notifier = build_notifier(settings)
-
-    # Assert
-    assert isinstance(notifier, TelegramNotifier)
-
-
-def test_registry_builds_discord(tmp_path: Path) -> None:
-    # Arrange
-    settings = settings_for(
-        tmp_path, notify_channel="discord", discord_webhook_url=SecretStr(WEBHOOK)
-    )
+    settings = settings_for(tmp_path, discord_bot_token=SecretStr(BOT_TOKEN))
 
     # Act
     notifier = build_notifier(settings)
@@ -207,94 +212,91 @@ def test_registry_builds_discord(tmp_path: Path) -> None:
     assert isinstance(notifier, DiscordNotifier)
 
 
-def remote_channels(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, telegram: int = 200, discord: int = 200
-) -> tuple[Settings, list[httpx2.Request], list[httpx2.Request]]:
-    messages: list[httpx2.Request] = []
-    posts: list[httpx2.Request] = []
-    monkeypatch.setattr(
-        "groot.notify.registry.TelegramNotifier",
-        partial(TelegramNotifier, transport=recorder(messages, telegram)),
-    )
-    monkeypatch.setattr(
-        "groot.notify.registry.DiscordNotifier",
-        partial(DiscordNotifier, transport=recorder(posts, discord)),
-    )
-    settings = settings_for(
-        tmp_path,
-        notify_channel="telegram,discord,telegram",
-        telegram_bot_token=BOT_TOKEN,
-        telegram_chat_id="42",
-        discord_webhook_url=WEBHOOK,
-    )
-    return settings, messages, posts
-
-
-async def test_each_selected_channel_gets_one_link_free_message_at_its_own_limit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_banners_and_discord_go_together(tmp_path: Path) -> None:
     # Arrange
-    settings, messages, posts = remote_channels(tmp_path, monkeypatch)
+    settings = settings_for(
+        tmp_path, notify_channel="macos", discord_bot_token=SecretStr(BOT_TOKEN)
+    )
+
+    # Act
     notifier = build_notifier(settings)
+
+    # Assert
+    assert isinstance(notifier, MultiNotifier)
+    assert notifier.name == "macos, discord"
+
+
+class Down(Recording):
+    name = "down"
+
+    async def _deliver(self, title: str, body: str) -> None:
+        raise NotifyError("no")
+
+
+async def test_each_channel_gets_one_link_free_message_at_its_own_limit() -> None:
+    # Arrange
+    posts: list[httpx2.Request] = []
+    recording = Recording()
+    notifier = MultiNotifier([recording, DiscordNotifier(BOT_TOKEN, transport=discord_api(posts))])
 
     # Act
     await notifier.send("Reminder", "https://example.org " + "x" * 4000)
 
     # Assert
-    assert len(messages) == len(posts) == 1
-    assert all(b"example.org" not in request.content for request in messages + posts)
-    assert len(json.loads(messages[0].content)["text"]) > 3000
-    assert len(json.loads(posts[0].content)["content"]) <= 2000
+    [(_, body)] = recording.sent
+    content = json.loads(posts[-1].content)["content"]
+    assert "example.org" not in body + content
+    assert len(body) > 3000
+    assert len(content) <= 2000
 
 
 async def test_partial_delivery_warns_without_retrying_the_successful_channel(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     # Arrange
-    settings, messages, posts = remote_channels(tmp_path, monkeypatch, telegram=403)
-    notifier = build_notifier(settings)
+    recording = Recording()
+    notifier = MultiNotifier([Down(), recording])
 
     # Act
     await notifier.send("Private title", "Private body")
 
     # Assert
-    assert len(messages) == len(posts) == 1
-    assert "telegram" in caplog.text
-    assert all(secret not in caplog.text for secret in (BOT_TOKEN, WEBHOOK, "Private"))
+    assert len(recording.sent) == 1
+    assert "down" in caplog.text
+    assert "Private" not in caplog.text
 
 
-async def test_total_failure_still_raises_for_the_job_to_retry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_total_failure_still_raises_for_the_job_to_retry() -> None:
     # Arrange
-    settings, messages, posts = remote_channels(tmp_path, monkeypatch, telegram=403, discord=500)
-    notifier = build_notifier(settings)
+    refused = DiscordNotifier(
+        BOT_TOKEN, transport=discord_api([], refuse={"/channels/99/messages": 500})
+    )
+    notifier = MultiNotifier([Down(), refused])
 
     # Act & Assert
-    with pytest.raises(NotifyError, match=r"telegram.*discord"):
+    with pytest.raises(NotifyError, match=r"down.*discord"):
         await notifier.send("Reminder", "stretch")
-
-    # Assert
-    assert len(messages) == len(posts) == 1
 
 
 async def test_each_channel_reports_its_own_test(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Arrange
-    settings, messages, _ = remote_channels(tmp_path, monkeypatch, discord=500)
+    posts: list[httpx2.Request] = []
+    build: Callable[[str], Notifier] = partial(DiscordNotifier, transport=discord_api(posts))
+    monkeypatch.setattr("groot.notify.registry.DiscordNotifier", build)
+    monkeypatch.setattr("groot.notify.registry.LinuxNotifier", lambda reader: Down())
+    settings = settings_for(tmp_path, discord_bot_token=BOT_TOKEN)
 
     # Act
-    outcomes = await try_channels(settings, ["telegram", "discord"])
+    outcomes = await try_channels(settings, ["linux", "discord"])
 
     # Assert
     assert [(outcome.channel, outcome.ok) for outcome in outcomes] == [
-        ("telegram", True),
-        ("discord", False),
+        ("linux", False),
+        ("discord", True),
     ]
-    assert "500" in outcomes[1].message
-    assert len(messages) == 1
-    assert all(secret not in str(outcomes) for secret in (BOT_TOKEN, WEBHOOK))
+    assert json.loads(posts[-1].content)["content"].startswith("**Groot test**")
 
 
 async def test_a_channel_not_set_up_says_what_is_missing(tmp_path: Path) -> None:
@@ -302,8 +304,8 @@ async def test_a_channel_not_set_up_says_what_is_missing(tmp_path: Path) -> None
     settings = settings_for(tmp_path)
 
     # Act
-    [outcome] = await try_channels(settings, ["telegram"])
+    [outcome] = await try_channels(settings, ["discord"])
 
     # Assert
     assert not outcome.ok
-    assert "GROOT_TELEGRAM_BOT_TOKEN" in outcome.message
+    assert "GROOT_DISCORD_BOT_TOKEN" in outcome.message

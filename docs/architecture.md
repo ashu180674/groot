@@ -7,10 +7,11 @@ those.
 
 ```
  helper / CLI / phone ─HTTP + bearer──▶ api/app.py ──▶ core/handler.py  handle(event)
+ integrations/discord/ ─▶ core/chat.py ─UserMessage─────▶      │      │
  core/scheduler.py ───────TimerEvent────────────────────▶      │      │
                                                                │      └─▶ core/jobs/  briefing, alerts, heads-ups, reminders, made tools, learning, purge
                                                                ▼                  │         │
-                                                        agent/loop.py             │         └─▶ notify/ (macOS, Linux, Telegram, Discord)
+                                                        agent/loop.py             │         └─▶ notify/ (macOS, Linux, Discord)
                                                          │        │               │
                                      llm/base.py ◀───────┘        └──▶ tools/hub.py ◀┘
                                       │      │                          │ MCP (stdio)
@@ -37,15 +38,16 @@ those.
 | `domain/` | Shared concepts: `CalendarEvent`, `MailMessage`, verdicts, permission levels and the policy, text hygiene, request timings, what a card on the board is made of and written in (`board/`) | config, errors |
 | `llm/` | The neutral model interface, the Anthropic, ChatGPT-plan, OpenAI and OpenAI-compatible (OCP) adapters, the ChatGPT sign-in, Claude Code and Codex run from their command lines (`agent_cli.py`), the registry | config, errors, domain |
 | `tools/` | The server registry (Groot's own `config/servers.toml` and yours in `~/.groot/servers.toml`), managing it (`manage.py`, for `groot mcp` and Settings), the one MCP connection (`connect.py`), what keeps a server you added from taking the others down (`link.py`), browser sign-in to servers you add (`oauth.py`), the hub, and the sandbox for code the model writes (`sandbox.py`) | config, domain, llm |
-| `storage/` | SQLite schema and repositories: request log with stage timings, pending actions, the write log, alerts, briefings, what heads-ups told, the journal of what was asked and answered (its own `journal.db`), the conversation trace (its own `trace.db`, written on a background thread), findings and improvements (their own `improve.db`), and a read-only scan of all of it for failures and slowdowns (`telemetry.py`) | domain, llm |
+| `storage/` | SQLite schema and repositories: request log with stage timings, pending actions, the write log, alerts, briefings, what heads-ups told, the journal of what was asked and answered (its own `journal.db`), the conversation trace (its own `trace.db`, written on a background thread) | domain, llm |
 | `memory/` | Reading `profile.md`, what you wrote apart from what was learned | config |
 | `agent/` | The loop, what may go on in the background (`background.py`), prompts, instant commands, code mode (`code.py`, `code_run.py`, `signatures.py`), the tools Groot makes for itself (`made.py`) and who writes them (`writer.py`), long tasks (`plan.py`), what follows a private write (`follow.py`), mail triage | domain, llm, tools, storage |
-| `core/` | Events, `handle(event)`, answers of work in the background until a client has told them (`finished.py`), the whiteboard and its live cards (`board.py`), jobs, the scheduler, action confirmation, evals, the `groot perf` report, what is due (`deadlines.py`), what quiet hours hold back (`quiet.py`), what is kept about you and deleting it (`privacy.py`), the workspaces and adding files to them (`workspaces.py`), listing and cancelling reminders (`reminders.py`), what a new conversation is told of earlier ones (`recap.py`), the conversation timeline's wording (`timeline.py`) | agent and everything below it |
-| `integrations/` | Vendor clients: Google OAuth, Calendar MCP, Gmail MCP, the sign-in for Drive, Docs and Sheets (`google/files.py`) | config, domain, errors, tools.connect, tools.registry |
-| `servers/` | First-party MCP servers (`rules`, `memory`, `recall`, `reminders`, `todos`, `tasks`, `workspace`, `improve`, `whiteboard`, `computer`, `desk`), each runnable as `python -m` | domain, integrations, llm.agent_cli, memory, storage.journal, storage.improvements, tools.registry |
+| `core/` | Events, `handle(event)`, answers of work in the background until a client has told them (`finished.py`), the whiteboard and its live cards (`board.py`), jobs, the scheduler, action confirmation, evals, the `groot perf` report, what is due (`deadlines.py`), what quiet hours hold back (`quiet.py`), what is kept about you and deleting it (`privacy.py`), the workspaces and adding files to them (`workspaces.py`), listing and cancelling reminders (`reminders.py`), what a new conversation is told of earlier ones (`recap.py`), the chat in an app such as Discord (`chat.py`), the conversation timeline's wording (`timeline.py`) | agent and everything below it |
+| `integrations/` | Vendor clients: Google OAuth, Calendar MCP, Gmail MCP, the sign-in for Drive, Docs and Sheets (`google/files.py`); the connection to Discord (`discord/bot.py`) | config, domain, errors, tools.connect, tools.registry |
+| `servers/` | First-party MCP servers (`rules`, `memory`, `recall`, `reminders`, `todos`, `tasks`, `workspace`, `whiteboard`, `computer`, `desk`), each runnable as `python -m` | domain, integrations, llm.agent_cli, memory, storage.journal, tools.registry |
 | `voice/` | Shared microphone, wake detection, endpointing, transcription, speech engines, steering a running task, client commands | client, config, domain, errors |
+| `servers/improve/`, `storage/improvements.py`, `storage/telemetry.py` | Groot improving itself: its server, findings and improvements in their own `improve.db`, and a read-only scan of the stored records for failures and slowdowns | config, domain, errors, llm.agent_cli, storage, servers.local, servers.tasks |
 | `client.py` | Authenticated service requests for CLI and voice | api.auth, config, domain, errors |
-| `notify/` | Jobs deliver to each selected channel with one fixed destination per channel | config, errors, domain, voice (the engines that read a reminder aloud) |
+| `notify/` | Jobs deliver to each selected banner and to a connected Discord, each with one fixed destination | config, errors, domain, integrations.discord.account (whose bot it is), voice (the engines that read a reminder aloud) |
 | `settings_catalog.py`, `envfile.py` | Settings schema and validated atomic edits for CLI and Mac | config, registries, errors |
 | `bootstrap.py` | Wiring everything together: the only composition root | everything above |
 | `api/` | HTTP routes and bearer auth | core, bootstrap |
@@ -90,6 +92,29 @@ one at a time (`servers/local.py`): two changes at the same moment are both kept
 
 Scheduled jobs run side by side as well (`core/scheduler.py`): a slow briefing doesn't hold up a
 reminder, and a job that is still running isn't started twice.
+
+## A message on Discord, end to end
+
+1. With a bot token set, the service opens the connection beside the scheduler
+   (`talk_on_discord` in `bootstrap.py`): out to Discord, so nothing here listens to the
+   network. If it fails for good it says why in the log, and the rest of Groot goes on.
+2. `integrations/discord/bot.py`, the only code that imports `discord.py`, drops everything but
+   direct messages from whoever made the bot, which Discord itself says. It keeps the id of
+   the last one heard, before it is answered, and after a break asks for those written since.
+3. `core/chat.py` knows no app. It turns the message into a `UserMessage` with `away` set and
+   neither `can_control` nor `can_fill`, so steps on the Mac and fills are refused as for any
+   other client. `about` carries the notification the user answers: a note for the model, and
+   other people's text, so it taints the conversation.
+4. A message that comes while another is answered makes it leave for the background
+   (`make_way`); "stop" steers it. The chat is a device of its own for `core/finished.py`, which
+   also keeps an answer that Discord wouldn't take until it does.
+5. A proposal is sent in full, and the buttons only after all of it has arrived. A press by
+   the owner goes to `core/actions.py`, which runs what was stored. The buttons carry only the
+   action's id, so they work after a restart too.
+6. No address leaves as a link (`integrations/discord/text.py`).
+
+Notifications take a way of their own (`notify/discord.py`, one request each), so they arrive
+while the connection is down.
 
 ## The whiteboard, end to end
 
@@ -278,6 +303,11 @@ add it to the `Event` union, and add a branch in `EventHandler.handle`.
 `notify/registry.py` and `NOTIFY_CHANNELS` in `config.py`. Each channel must send
 to one fixed recipient.
 
+**A new chat app**: an adapter in `integrations/<app>/` with `core/chat.py`'s `Room` (say,
+offer) that passes on what one person writes and presses, started in `bootstrap.py`. Its
+settings go in the `Chat Apps` group, beside Discord's, and its test in `ChatApp.all`
+(`clients/macos/Sources/Settings.swift`).
+
 **A new rule**: mail rules are data in `~/.groot/rulebook.toml` (check with
 `groot rules-check`). Calendar rules are code in
 `servers/rules/rulebook/calendar.py`, with a test.
@@ -308,6 +338,8 @@ Never edit one that has shipped.
 | Safety rules drop OTPs and resets before your rules run | `servers/rules/rulebook/mail.py` (`SENSITIVE_SUBJECT`) |
 | Read-only Google scopes; `calendar.events` only with holds or event changes on, `gmail.send` only with sending on | `integrations/google/oauth.py` (`required_scopes`) |
 | Events change only on your calendars; email only to plain addresses | `servers/rules/event_tools.py`, `servers/rules/send_tools.py` |
+| Discord is heard only in the private chat with whoever made the bot, presses of buttons included | `integrations/discord/bot.py` (`is_owner`) |
+| Nothing sent to Discord holds a link it could fetch | `integrations/discord/text.py`, `notify/base.py` (`strip_links`) |
 | Holds touch only events Groot created | `integrations/google/calendar.py` (`HOLD_MARKER` checked before delete) |
 | Google token held only by the rules server | the rules server runs as a child process |
 | Groot's own child servers get only `GROOT_*` env vars; servers you add get only their own env, a time limit, and are skipped if they fail | `tools/hub.py` (`client_target`, `_connect_added`) |

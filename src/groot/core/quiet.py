@@ -40,12 +40,12 @@ def preview(settings: Settings) -> Preview:
         return Preview("No quiet hours are set: everything arrives at any time.")
     if not settings.scheduler_enabled:
         return Preview("Nothing is sent at any time: Scheduler is off in Settings → Schedule.")
-    if settings.notify_channel == "none":
+    if not settings.notify_destinations:
         return Preview("Nothing is sent at any time: no notification channel is selected.")
     begin, end = window
     jobs = {schedule.job for schedule in schedules_from(settings)}
     spoken = settings.reminders_aloud and not SPEAKING_CHANNELS.isdisjoint(
-        settings.notify_channel.split(",")
+        settings.notify_destinations
     )
     due = "Arrive when due, and are read aloud." if spoken else "Arrive when due."
     waits = f"Wait until {end:%H:%M}."

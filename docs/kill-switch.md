@@ -35,5 +35,6 @@ These four steps cut Groot off from your mail, calendar and model. Do them in or
 
 - **MCP servers you added**: revoke each token with its provider, then run
   `uv run groot mcp remove NAME`.
-- **Telegram**: delete the bot with @BotFather (`/deletebot`).
-- **Discord**: delete the webhook in the channel's settings.
+- **Discord**: delete the application at <https://discord.com/developers/applications>,
+  or reset its token under **Bot**. Either cuts Groot off at once. The messages stay in
+  Discord until you delete them there.

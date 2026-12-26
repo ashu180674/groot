@@ -941,6 +941,122 @@ def test_a_quiet_reply_is_shown_but_never_starts_speaking(device: Device) -> Non
     assert device.speaker.speech == []
 
 
+def test_with_the_voice_off_a_reply_is_shown_whole_and_not_spoken(device: Device) -> None:
+    # Arrange
+    device.streamed = ["No, design review 3 to 4.", "Free after."]
+    device.reply = {"answer": "No, design review 3 to 4. Free after.", "streamed": True}
+    device.command("voice_output", on=False)
+
+    # Act
+    events = hold_and_ask(device, "am I free at 3?")
+
+    # Assert
+    assert {"event": "reply", "reply": device.reply} in events
+    assert "speaking" not in [e.get("state") for e in events]
+    assert device.speaker.speech == []
+    # Leaving before the reply had ended would have stopped it.
+    assert [request["text"] for request in device.requests] == ["am I free at 3?"]
+
+
+def test_turning_the_voice_back_on_speaks_the_next_reply(device: Device) -> None:
+    # Arrange
+    device.reply = {"answer": "Yes."}
+    device.command("voice_output", on=False)
+    device.command("voice_output", on=True)
+
+    # Act
+    hold_and_ask(device, "am I free at 3?")
+
+    # Assert
+    assert device.speaker.text == "Yes."
+
+
+def test_turning_the_voice_off_ends_what_is_being_said_but_not_the_run(device: Device) -> None:
+    # Arrange
+    device.speaker.lasting = 3
+    device.streamed = ["A long story."]
+    device.reply = {"answer": "A long story. The end.", "streamed": True}
+    device.delay.clear()
+    device.mic.say("tell me a story")
+    device.command("hold_start")
+    device.wait("level")
+    device.command("hold_end")
+    started = device.speaker.said("A long story.")
+
+    # Act
+    device.command("voice_output", on=False)
+    device.delay.set()
+    reply = device.wait("reply")
+    device.wait("idle")
+
+    # Assert
+    assert started
+    assert device.speaker.cut == ["A long story."]
+    assert device.speaker.text == "A long story."
+    assert reply["reply"] == device.reply
+    assert len(device.requests) == 1
+
+
+def test_with_the_voice_off_an_unheard_question_is_told_in_writing(device: Device) -> None:
+    # Arrange
+    device.command("voice_output", on=False)
+
+    # Act
+    events = hold_and_ask(device, "")
+
+    # Assert
+    assert {"event": "notice", "message": "I didn't catch that."} in events
+    assert device.speaker.speech == []
+
+
+def test_with_the_voice_off_a_card_still_listens_for_its_answer(device: Device) -> None:
+    # Arrange
+    device.command("voice_output", on=False)
+
+    # Act
+    device.command("say", id="card", text="Should I send it?")
+    event = device.wait("said")
+
+    # Assert
+    assert event["id"] == "card"
+    assert device.speaker.speech == []
+
+
+def test_with_the_voice_off_a_conversation_goes_on(device: Device) -> None:
+    # Arrange
+    device.reply = {"answer": "Which one?"}
+    device.command("voice_output", on=False)
+    device.command("arm")
+    device.wait("armed")
+
+    # Act
+    device.mic.say("hey groot open my notes")
+    device.wait("reply")
+    device.wait("listening")
+    device.mic.say("the first one")
+    device.wait("reply")
+
+    # Assert
+    assert [request["text"] for request in device.requests] == ["open my notes", "the first one"]
+    assert device.speaker.speech == []
+
+
+def test_with_the_voice_off_finished_work_is_only_shown(device: Device) -> None:
+    # Arrange
+    device.runtime.ready()
+    device.command("voice_output", on=False)
+
+    # Act
+    device.finish("It is 92.")
+    shown = device.wait("finished")
+    device.command("voice_output", on=True)
+    device.finish("It is 93.")
+
+    # Assert
+    assert shown["reply"]["answer"] == "It is 92."
+    assert device.speaker.said("About “Q”: It is 93.")
+
+
 def test_a_reply_meant_to_be_heard_is_spoken(device: Device) -> None:
     # Arrange
     device.reply = {"answer": "No, design review 3 to 4.", "proposals": [], "speak": True}

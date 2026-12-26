@@ -13,7 +13,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from groot.api.auth import read_token, require_token
-from groot.bootstrap import Services, open_services
+from groot.bootstrap import Services, open_services, talk_on_discord
 from groot.config import Settings
 from groot.core.actions import ActionError, ActionResult
 from groot.core.board import BoardView
@@ -83,19 +83,22 @@ def create_app(settings: Settings, services_factory: ServicesFactory = open_serv
         app.state.api_token = read_token(settings.api_token_path)
         async with services_factory(settings) as services:
             app.state.services = services
-            timer: asyncio.Task[None] | None = None
+            beside: list[asyncio.Task[None]] = []
             if settings.scheduler_enabled:
                 scheduler = Scheduler(
                     services.handler.handle, schedules_from(settings), settings.tz
                 )
-                timer = asyncio.create_task(scheduler.run())
+                beside.append(asyncio.create_task(scheduler.run()))
+            if settings.discord_bot_token.get_secret_value():
+                beside.append(asyncio.create_task(talk_on_discord(settings, services)))
             try:
                 yield
             finally:
-                if timer is not None:
-                    timer.cancel()
+                for task in beside:
+                    task.cancel()
+                for task in beside:
                     with contextlib.suppress(asyncio.CancelledError):
-                        await timer
+                        await task
 
     app = FastAPI(title="groot", lifespan=lifespan, docs_url=None, redoc_url=None)
     protected = [Depends(require_token)]
