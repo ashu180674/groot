@@ -89,6 +89,16 @@ class Privacy:
                 count=await self._count("toolbox__made_tools", "tools"),
             ),
             await self._workspace_kept(),
+            Kept(
+                "board",
+                "The board",
+                "The cards Groot drew for you. A live one is kept as what it asks, never "
+                "what came back.",
+                str(settings.board_path),
+                "Until you take them off. One you didn't keep goes when nothing changed it "
+                f"for {_days(settings.retention_days)}",
+                count=await self._count("whiteboard__look", "cards"),
+            ),
             self._journal_kept(),
             self._trace_kept(),
             Kept(

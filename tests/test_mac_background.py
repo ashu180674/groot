@@ -189,6 +189,9 @@ async def test_a_background_task_has_only_the_steps_that_never_take_the_front(
         ("Count the slides in the background", True),
         ("Research heat pumps in the background", False),
         ("Clean up my to-dos in the background", False),
+        # Groot's own board, or one in an app: only a window can tell which.
+        ("Clear your whiteboard in the background", False),
+        ("Move the first card on the board in Trello in the background", True),
     ],
 )
 async def test_only_what_may_need_a_window_works_behind_them(

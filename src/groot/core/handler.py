@@ -62,11 +62,11 @@ from groot.core.tasks import TaskBoard, Unfinished
 from groot.domain.intent import (
     Intent,
     PickUp,
-    about_own_records,
     background_word,
     classify,
     in_the_background,
     looks_at_screen,
+    only_own_records,
     picks_up,
     wants_background,
     wants_front,
@@ -1320,7 +1320,7 @@ def _may_be_on_the_mac(question: str) -> bool:
     about the notebook, research or Groot's own records doesn't: it leaves for the
     background like any long work. Mail does: Groot changes none except in its app."""
     asked = without_background(question)
-    return scope_for(asked, can_control=True) != Scope.WORK and not about_own_records(asked)
+    return scope_for(asked, can_control=True) != Scope.WORK and not only_own_records(asked)
 
 
 def _tell_done_before(conversation: Conversation, task: Unfinished) -> None:

@@ -8,6 +8,7 @@ import contextlib
 import json
 import os
 import re
+import time
 import uuid
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -32,8 +33,11 @@ CONTROL_TIMEOUT = 3600.0
 # Seconds without a word before a task being followed counts as gone: several
 # of the service's heartbeats (core/background.py).
 FOLLOW_TIMEOUT = 60.0
-# How long the service holds a request for the next finished work, when there is none yet.
+# How long the service holds a request for the next finished work, or for the board to
+# change, when there is none yet.
 FINISHED_WAIT = 25.0
+# Between two tries to see the board while the service is away.
+AWAY_SECONDS = 2.0
 # Said after an answer that proposes something.
 WAITS_FOR_OK = "Nothing has run yet: it waits for your OK."
 
@@ -190,6 +194,23 @@ def next_finished(settings: Settings, after: str | None) -> dict[str, Any] | Non
         settings, "GET", f"/finished?{query}", timeout=FINISHED_WAIT + 10
     )
     return found
+
+
+def board_changes(settings: Settings) -> Iterator[dict[str, Any] | None]:
+    """The board, and again each time it changes, for as long as the caller wants. None
+    now and then in between: nothing has changed, or the service is away."""
+    after: str | None = None
+    while True:
+        query = "" if after is None else f"?after={after}&wait={FINISHED_WAIT:g}"
+        try:
+            board = request(settings, "GET", f"/board{query}", timeout=FINISHED_WAIT + 10)
+        except GrootError:
+            # Restarting perhaps. The same board may have another revision afterwards.
+            yield None
+            time.sleep(AWAY_SECONDS)
+            continue
+        after = after if board is None else board["revision"]
+        yield board
 
 
 def spoken_reply(body: dict[str, Any]) -> str | None:

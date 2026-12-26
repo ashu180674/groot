@@ -37,6 +37,7 @@ by typing, from a Mac, Linux, a terminal or your phone.
 | **Events and email** | "Move my 1:1 with Ariel to Friday" | [Events and email](docs/events-and-email.md) |
 | **Your Mac** | "What does this error mean?" "Open YouTube and play…" | [Mac control](docs/control.md) |
 | **Notebook and background runs** | "Ask Claude Code to compare these approaches" | [Notebook](docs/workspace.md) |
+| **A whiteboard** | "Chart what I spent" "Keep my to-dos on the board" | [Whiteboard](docs/board.md) |
 | **Other services** | Jira, Slack, GitHub, web search or any MCP server | [MCP servers](docs/mcp-servers.md) |
 | **Tools it makes itself** | "Tell me when the visa page changes" | [Made tools](docs/made-tools.md) |
 
@@ -138,7 +139,7 @@ Read more: [your data](docs/features.md#17-your-data) ·
 | | |
 | --- | --- |
 | **Set up** | [Setup](docs/setup.md) · [Google](docs/google-setup.md) · [Mac helper and voice](docs/voice.md) · [Linux](docs/linux.md) · [Always-on box](docs/always-on.md) · [Claude plan (OCP)](docs/ocp.md) |
-| **Use** | [Features](docs/features.md) · [Commands](docs/features.md#14-command-line-groot) · [Mail rules](docs/mail.md) · [Events and email](docs/events-and-email.md) · [Calendar holds](docs/holds.md) · [Mac control](docs/control.md) · [Notebook](docs/workspace.md) · [MCP servers](docs/mcp-servers.md) · [Made tools](docs/made-tools.md) |
+| **Use** | [Features](docs/features.md) · [Commands](docs/features.md#14-command-line-groot) · [Mail rules](docs/mail.md) · [Events and email](docs/events-and-email.md) · [Calendar holds](docs/holds.md) · [Mac control](docs/control.md) · [Notebook](docs/workspace.md) · [MCP servers](docs/mcp-servers.md) · [Made tools](docs/made-tools.md) · [Whiteboard](docs/board.md) |
 | **Tune** | [Every setting](docs/features.md#19-every-setting) · [Choosing a model](docs/model-comparison.md) · [Performance and tokens](docs/performance.md) · [Code mode](docs/code-mode.md) |
 | **Build** | [Architecture](docs/architecture.md) · [HTTP API](docs/features.md#15-http-api) · [Contributing](CONTRIBUTING.md) · [Agent guidelines](AGENTS.md) |
 

@@ -2,10 +2,11 @@
 // panel, the buddy, the menu bar glyph, the app icon) takes its colours, type
 // and shapes from here.
 //
-// One surface: everything Groot shows appears in a single panel at the top of
-// the screen you're on. One character: the seedling, whose leaves show what
-// Groot is doing wherever it appears. One accent: the seedling's green, never
-// the system blue. Pollen yellow means only "waiting for you".
+// Two surfaces: what Groot says or asks appears in a single panel at the top of
+// the screen you're on, and what it draws on the board at its side. One character:
+// the seedling, whose leaves show what Groot is doing wherever it appears. One
+// accent: the seedling's green, never the system blue. Pollen yellow means only
+// "waiting for you".
 
 import AppKit
 import SwiftUI
@@ -23,6 +24,9 @@ enum Palette {
     static let edge = adaptive(light: 0x000000, dark: 0xFFFFFF, alpha: 0.12)
     /// Quiet fills: secondary buttons, the key caps, a row under the pointer.
     static let wash = adaptive(light: 0x1B2A1E, dark: 0xEEF5E6, alpha: 0.07)
+    /// What a card on the board is drawn on: solid, so a chart's colours read the same
+    /// over any window.
+    static let sheet = adaptive(light: 0xFFFFFF, dark: 0x232824)
 
     /// The seedling's own colours, the same in light and dark.
     enum Seedling {
@@ -45,7 +49,7 @@ enum Palette {
         static let dew = Color(hex: 0xEEF5E6)
     }
 
-    private static func adaptive(light: UInt32, dark: UInt32, alpha: CGFloat = 1) -> Color {
+    static func adaptive(light: UInt32, dark: UInt32, alpha: CGFloat = 1) -> Color {
         Color(
             nsColor: NSColor(name: nil) { appearance in
                 let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua

@@ -1155,3 +1155,30 @@ async def test_the_purge_drops_tools_deleted_long_ago(rig: Rig) -> None:
 
     # Assert
     assert rig.store.get(kept.id) is None
+
+
+async def test_a_made_tool_is_shown_live_on_the_board_without_the_model_reading_it(
+    rig: Rig,
+) -> None:
+    # Arrange
+    await rig.approve(RATE)
+    loop, _ = rig.loop()
+
+    # Act
+    reading = await loop.read_live("exchange_rate", {"to": "INR"}, now=NOW, request_id="r1")
+
+    # Assert
+    assert (reading.content, reading.failed, reading.untrusted) == ("84.2", False, True)
+
+
+async def test_a_made_tool_changes_nothing_when_it_is_shown_live(rig: Rig) -> None:
+    # Arrange
+    await rig.ask(rig.make(NUDGE))
+    loop, _ = rig.loop()
+
+    # Act
+    reading = await loop.read_live("nudge", {"text": "x"}, now=NOW, request_id="r1")
+
+    # Assert
+    assert reading.failed and "nobody is there" in reading.content
+    assert rig.reminders.upcoming() == []

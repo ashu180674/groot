@@ -124,6 +124,17 @@ tool_permissions = { performance_backlog = "read", find = "read", read = "read",
 # Adding a file and deleting for good are the user's own clicks.
 internal_tools = ["untold_runs", "mark_runs_told", "overview", "add_file", "remove"]
 
+[servers.whiteboard]
+module = "groot.servers.whiteboard"
+# Groot's whiteboard (docs/board.md). Drawing on it changes only what the board
+# shows you and is undone with one call, so it runs without asking, like an answer.
+permission = "read"
+# A card may repeat mail, a web page or the screen.
+untrusted_tools = ["look"]
+tool_permissions = { show = "private_write", clear = "private_write", keep_card = "private_write", remove_card = "private_write", put_back_card = "private_write", not_drawn = "private_write", purge_cards = "private_write" }
+# Three are your own clicks; the others are for drawing it and for cleaning up.
+internal_tools = ["cards", "keep_card", "remove_card", "put_back_card", "not_drawn", "purge_cards"]
+
 [servers.desk]
 module = "groot.servers.desk"
 # The helper types the text into the field you had focused. It never submits

@@ -1,6 +1,6 @@
 """Deletes mail-derived rows and the write log after the retention period (30 days
-by default), made tools you deleted as long ago, and the journal and the conversation
-trace after their own."""
+by default), made tools you deleted as long ago, the board's old cards, and the journal
+and the conversation trace after their own."""
 
 from datetime import datetime, timedelta
 
@@ -12,7 +12,8 @@ from groot.storage.trace import NO_TRACE, Trace
 from groot.storage.writes import WriteLog
 from groot.tools.hub import ToolHub
 
-DELETED_TOOLS = "toolbox__purge_deleted"
+# What servers of Groot's own drop by themselves when asked.
+PURGES = ("toolbox__purge_deleted", "whiteboard__purge_cards")
 
 
 class PurgeJob:
@@ -51,8 +52,9 @@ class PurgeJob:
         self._trace.purge(self._trace_retention)
         if self._journal is not None:
             self._journal.purge(now - self._journal_retention)
-        if self._hub is not None and self._hub.lookup(DELETED_TOOLS) is not None:
-            await self._hub.call_internal_json(DELETED_TOOLS, {})
+        for tool in PURGES:
+            if self._hub is not None and self._hub.lookup(tool) is not None:
+                await self._hub.call_internal_json(tool, {})
         return JobResult(
             summary=f"Purged {alerts} alert record(s), {actions} action(s) "
             f"and {writes} history entr{'y' if writes == 1 else 'ies'}."

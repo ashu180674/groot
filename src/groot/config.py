@@ -783,6 +783,11 @@ class Settings(BaseSettings):
         return self.data_dir / "toolbox.db"
 
     @property
+    def board_path(self) -> Path:
+        """What Groot drew on its whiteboard (servers/whiteboard)."""
+        return self.data_dir / "board.db"
+
+    @property
     def mail_labels_path(self) -> Path:
         return self.data_dir / "mail-labels.jsonl"
 

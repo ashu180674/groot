@@ -36,6 +36,8 @@ LABELS = {
     "toolbox__delete_tool": "Deleted a tool",
     "toolbox__schedule_tool": "Put a tool on a timer",
     "toolbox__cancel_timer": "Cancelled a tool's timer",
+    "whiteboard__show": "Drew on the board",
+    "whiteboard__clear": "Changed what is on the board",
     "desk__fill_field": "Typed into a field",
     "rules__create_hold": "Added a hold",
     "rules__remove_hold": "Removed a hold",
@@ -51,6 +53,7 @@ _LISTS = (
     ("todos__list_todos", "todos", "text"),
     ("memory__list_memories", "facts", "fact"),
     ("toolbox__show_tools", "tools", "name"),
+    ("whiteboard__look", "cards", "title"),
 )
 
 GONE = "(no longer listed)"

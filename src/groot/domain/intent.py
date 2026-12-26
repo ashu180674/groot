@@ -558,6 +558,8 @@ _ON_SCREEN = frozenset(
 _OWN_RECORDS = frozenset(
     {"remember", "forget", "remind", "reminder", "reminders", "todo", "todos", "profile"}
 )
+# Its whiteboard, and never the board of some app: "open my Jira board".
+_OWN_BOARD = re.compile(r"\b(?:whiteboard|(?:on|off|from|to|clear) (?:the|your) board)\b")
 
 
 # A request that names a site and starts by going there begins on another screen
@@ -569,9 +571,14 @@ SITES = frozenset(
 
 
 def about_own_records(text: str) -> bool:
-    """Whether a request is about Groot's own memory, reminders or to-dos."""
+    """Whether a request is about Groot's own memory, reminders, to-dos or whiteboard."""
+    return only_own_records(text) or _OWN_BOARD.search(normal(text)) is not None
+
+
+def only_own_records(text: str) -> bool:
+    """The same, when it can be about nothing in an app: "the board" may be Trello's."""
     said = normal(text)
-    return "to do" in said or bool(_OWN_RECORDS.intersection(said.split()))
+    return "to do" in said or bool((_OWN_RECORDS | {"whiteboard"}).intersection(said.split()))
 
 
 def looks_at_screen(text: str) -> bool:

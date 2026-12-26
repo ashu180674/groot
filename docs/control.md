@@ -164,7 +164,8 @@ tabs and checkboxes by name, through Accessibility. It can also open an app or a
 web address behind the others and wait for some words to appear. Typing, keys,
 scrolling, dragging and menus need the window in front, and so do several
 controls with the same name. Groot then says what is left; say "continue the
-task" to have it finished in front of you.
+task" to have it finished in front of you. It draws on the [board](board.md), which
+opens over what you are doing, only when you ask for that.
 
 **What works where** (tested on macOS 26.0, with the window fully covered and
 on another desktop):

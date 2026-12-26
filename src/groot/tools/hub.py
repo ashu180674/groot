@@ -97,6 +97,9 @@ class ToolHub:
         self._stack = AsyncExitStack()
         # Server or tool name to why it was skipped: only servers you added.
         self.problems: dict[str, str] = {}
+        # Told of each change a tool made, whoever asked for it: the board then reads
+        # again what it shows of that server (core/board.py).
+        self.on_change: Callable[[RegisteredTool], None] | None = None
 
     @classmethod
     def from_specs(
@@ -315,6 +318,12 @@ class ToolHub:
                 raise ToolError(f"{tool.spec.name} returned too much: ask for less at a time")
         elif tool.server.added and len(content) > ADDED_RESULT_LIMIT:
             content = content[:ADDED_RESULT_LIMIT] + "\n[result cut short]"
+        if (
+            self.on_change is not None
+            and tool.permission is not PermissionLevel.READ
+            and not result.is_error
+        ):
+            self.on_change(tool)
         structured = None if tool.server.added else result.structured_content
         return CallResult(
             content=content,
@@ -324,6 +333,11 @@ class ToolHub:
             finished=_line(structured, "finished"),
             said=_line(structured, "said") or "",
         )
+
+
+def in_its_words(failure: str) -> str:
+    """Why a tool failed, without the tool names the SDK and `call` put before it."""
+    return re.sub(r"^.*?Error executing tool \w+: ", "", failure)
 
 
 def _timings(structured: object) -> dict[str, int]:

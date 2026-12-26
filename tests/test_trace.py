@@ -15,7 +15,7 @@ from groot.config import Settings
 from groot.core.actions import ActionExecutor
 from groot.core.events import UserMessage
 from groot.core.handler import EventHandler
-from groot.core.timeline import SLOW_TOOL_MS, Window, describe, timeline
+from groot.core.timeline import SLOW_TOOL_MS, Window, describe, outputs, timeline
 from groot.domain.permissions import PermissionLevel
 from groot.domain.redact import REDACTED, redact, redact_text
 from groot.storage import trace as trace_module
@@ -390,3 +390,49 @@ async def test_an_accepted_follow_up_keeps_its_trace(settings: Settings) -> None
     (entry,) = entries(settings)
     assert (entry["text"], entry["answer"]) == ("And Friday?", "Free.")
     assert entry["steps"][-1]["detail"]["text"] == "Free."
+
+
+@pytest.mark.anyio
+async def test_what_each_tool_returned_can_be_looked_at(settings: Settings) -> None:
+    # Arrange
+    trace = TraceLog(settings.trace_db_path)
+    await ask(
+        settings,
+        trace,
+        "How many notes?",
+        tool_turn(("notes__count", {}), ("notes__broken", {})),
+        text_turn("3 notes."),
+    )
+
+    # Act
+    broken, count = outputs(settings.trace_db_path, IST, Window(), datetime.now(IST))
+
+    # Assert
+    assert (count["tool"], count["question"], count["failed"]) == (
+        "notes: count",
+        "How many notes?",
+        False,
+    )
+    assert count["blocks"] == [
+        {"kind": "stats", "items": [{"label": "", "value": "3", "note": ""}]}
+    ]
+    assert broken["failed"]
+
+
+def test_what_the_board_drew_is_not_among_what_tools_returned(settings: Settings) -> None:
+    # Arrange
+    trace = TraceLog(settings.trace_db_path)
+    now = datetime.now(IST)
+    trace.begin("r1", client="typed", kind="message", text="show me")
+    for name, status in (("whiteboard__show", "ok"), ("whiteboard__show", "error"), ("a__b", "ok")):
+        trace.step("r1", "tool", name, status=status, detail={"result": "{}"})
+    trace.close()
+
+    # Act
+    found = outputs(settings.trace_db_path, IST, Window(), now)
+
+    # Assert
+    assert [(output["tool"], output["failed"]) for output in found] == [
+        ("a: b", False),
+        ("whiteboard: show", True),
+    ]

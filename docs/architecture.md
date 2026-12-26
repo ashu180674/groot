@@ -21,6 +21,7 @@ those.
                                                                         ├──▶ servers/reminders/ → reminders.db
                                                                         ├──▶ servers/todos/  → todos.db
                                                                         ├──▶ servers/workspace/ → workspace.db, confirmed CLI agents
+                                                                        ├──▶ servers/whiteboard/ → board.db, drawn by the helper
                                                                         ├──▶ servers/desk/   (fill text, typed by the helper)
                                                                         └──▶ servers/computer/ ──loopback──▶ the helper (steps on the Mac)
 
@@ -33,15 +34,15 @@ those.
 | Package | Owns | Imports from groot |
 | --- | --- | --- |
 | `config.py`, `errors.py` | Settings and the error hierarchy | nothing |
-| `domain/` | Shared concepts: `CalendarEvent`, `MailMessage`, verdicts, permission levels and the policy, text hygiene, request timings | config, errors |
+| `domain/` | Shared concepts: `CalendarEvent`, `MailMessage`, verdicts, permission levels and the policy, text hygiene, request timings, what a card on the board is made of and written in (`board/`) | config, errors |
 | `llm/` | The neutral model interface, the Anthropic, ChatGPT-plan, OpenAI and OpenAI-compatible (OCP) adapters, the ChatGPT sign-in, Claude Code and Codex run from their command lines (`agent_cli.py`), the registry | config, errors, domain |
 | `tools/` | The server registry (Groot's own `config/servers.toml` and yours in `~/.groot/servers.toml`), managing it (`manage.py`, for `groot mcp` and Settings), the one MCP connection (`connect.py`), what keeps a server you added from taking the others down (`link.py`), browser sign-in to servers you add (`oauth.py`), the hub, and the sandbox for code the model writes (`sandbox.py`) | config, domain, llm |
 | `storage/` | SQLite schema and repositories: request log with stage timings, pending actions, the write log, alerts, briefings, what heads-ups told, the journal of what was asked and answered (its own `journal.db`), the conversation trace (its own `trace.db`, written on a background thread) | domain, llm |
 | `memory/` | Reading `profile.md`, what you wrote apart from what was learned | config |
-| `agent/` | The loop, what may go on in the background (`background.py`), prompts, instant commands, code mode (`code.py`, `code_run.py`, `signatures.py`), the tools Groot makes for itself (`made.py`) and who writes them (`writer.py`), long tasks (`plan.py`), mail triage | domain, llm, tools, storage |
-| `core/` | Events, `handle(event)`, answers of work in the background until a client has told them (`finished.py`), jobs, the scheduler, action confirmation, evals, the `groot perf` report, what is due (`deadlines.py`), what quiet hours hold back (`quiet.py`), what is kept about you and deleting it (`privacy.py`), the workspaces and adding files to them (`workspaces.py`), what a new conversation is told of earlier ones (`recap.py`), the conversation timeline's wording (`timeline.py`) | agent and everything below it |
+| `agent/` | The loop, what may go on in the background (`background.py`), prompts, instant commands, code mode (`code.py`, `code_run.py`, `signatures.py`), the tools Groot makes for itself (`made.py`) and who writes them (`writer.py`), long tasks (`plan.py`), what follows a private write (`follow.py`), mail triage | domain, llm, tools, storage |
+| `core/` | Events, `handle(event)`, answers of work in the background until a client has told them (`finished.py`), the whiteboard and its live cards (`board.py`), jobs, the scheduler, action confirmation, evals, the `groot perf` report, what is due (`deadlines.py`), what quiet hours hold back (`quiet.py`), what is kept about you and deleting it (`privacy.py`), the workspaces and adding files to them (`workspaces.py`), what a new conversation is told of earlier ones (`recap.py`), the conversation timeline's wording (`timeline.py`) | agent and everything below it |
 | `integrations/` | Vendor clients: Google OAuth, Calendar MCP, Gmail MCP, the sign-in for Drive, Docs and Sheets (`google/files.py`) | config, domain, errors, tools.connect, tools.registry |
-| `servers/` | First-party MCP servers (`rules`, `memory`, `recall`, `reminders`, `todos`, `tasks`, `workspace`, `computer`, `background`, `desk`), each runnable as `python -m` | domain, integrations, llm.agent_cli, memory, storage.journal, tools.registry |
+| `servers/` | First-party MCP servers (`rules`, `memory`, `recall`, `reminders`, `todos`, `tasks`, `workspace`, `whiteboard`, `computer`, `background`, `desk`), each runnable as `python -m` | domain, integrations, llm.agent_cli, memory, storage.journal, tools.registry |
 | `voice/` | Shared microphone, wake detection, endpointing, transcription, speech engines, steering a running task, client commands | client, config, domain, errors |
 | `client.py` | Authenticated service requests for CLI and voice | api.auth, config, domain, errors |
 | `notify/` | Jobs deliver to each selected channel with one fixed destination per channel | config, errors, domain, voice (the engines that read a reminder aloud) |
@@ -89,6 +90,22 @@ one at a time (`servers/local.py`): two changes at the same moment are both kept
 
 Scheduled jobs run side by side as well (`core/scheduler.py`): a slow briefing doesn't hold up a
 reminder, and a job that is still running isn't started twice.
+
+## The whiteboard, end to end
+
+1. The model calls `whiteboard__show`, a `private_write`. The server turns the card's text into
+   typed blocks (`domain/board/`), or refuses it with the line that can't be drawn, and keeps it.
+2. The loop asks its `Follow` what came of it. `core/board.py` answers: for a live card it reads
+   the tool the card names through `AgentLoop.read_live` (a made tool, or one that is `read` right
+   now), draws what came back and tells the model only what kind of thing it is. If that can't be
+   drawn the card is taken back and the call fails. What was read taints the run as usual.
+3. The helper's `groot board --watch` keeps a `GET /board?after=<revision>` open, gets the cards
+   and draws them (`Board*.swift`). If nobody is watching, the model is told to answer in words too.
+4. `ToolHub.on_change` tells the board of every change that succeeded, whoever made it. Live
+   cards that ask the same server are read again at once; the others when somebody looks.
+
+The Notebook, Tools and Outputs beside the cards are ordinary reads of the workspace, the toolbox
+and the trace, drawn from the same blocks. See [board.md](board.md).
 
 ## Screen and fill, end to end
 
@@ -329,6 +346,8 @@ Never edit one that has shipped.
 | Code the model writes calls tools only through the loop's own checks, never a step on the Mac or a fill | `agent/loop.py` (`_from_code`, `_execute`), `agent/code.py`, `agent/code_run.py` |
 | A made tool reaches only the websites and folders you approved for it, checked on every call; reading only | `servers/toolbox/gate.py`, `servers/toolbox/server.py` (`reaching`) |
 | A made tool with access is kept only after your yes, and runs exactly as shown; on a timer nothing is changed | `config/servers.toml` (`toolbox`), `agent/loop.py` (`_make_tool`, `_from_code`), `core/toolbox.py` |
+| A live card only reads, checked each time; what it showed is never kept | `agent/loop.py` (`read_live`), `core/board.py` |
+| A card can't run, load or open anything by itself | `domain/board/blocks.py`, `clients/macos/Sources/BoardBlocks.swift` (`inline`), `BoardView.swift` |
 | That code has no files, network, environment or processes: an interpreter without them, in a fresh process, jailed by macOS; if it can't start, there is no code mode | `tools/sandbox.py`, `bootstrap.py` (`open_sandbox`) |
 | The ChatGPT plan's tokens are read by the model adapter alone, never from the environment | `llm/chatgpt_auth.py` (`ChatGPTTokens`), owner-only `chatgpt-auth.json` |
 | Nothing first-party goes out unasked (`send_email` is `irreversible_write`); tools from servers you add run unasked only if you marked them read; briefings written without tools | `core/jobs/briefing.py`, `notify/`, `tools/registry.py` |

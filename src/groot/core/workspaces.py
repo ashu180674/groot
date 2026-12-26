@@ -6,7 +6,6 @@ are internal tools, so the model can't.
 """
 
 import asyncio
-import re
 import secrets
 import shutil
 from collections.abc import Iterator
@@ -14,11 +13,15 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from groot.domain.board.markup import parse
 from groot.errors import ToolError
 from groot.servers.files import KEY_FILES
-from groot.tools.hub import SEPARATOR, ToolHub
+from groot.tools.hub import SEPARATOR, ToolHub, in_its_words
 
 FILE_BYTES = 25_000_000
+# What one page of the board's Notebook shows at most: a long file goes on after it.
+SHOWN_CHARS = 100_000
+SHOWN_ENTRIES = 200
 NAME_BYTES = 200
 
 
@@ -39,6 +42,54 @@ class Workspaces:
             "spaces"
         ]
         return spaces
+
+    async def show(self, ref: str) -> dict[str, Any]:
+        """One entry to look at: its text ready to draw, a document's sections with
+        theirs, and its items. `more` says something was left out."""
+        with _plainly():
+            entry = await self._entry(ref)
+            inside = [] if entry["kind"] != "document" else await self._inside(ref)
+            sections = [e for e in inside if e["kind"] == "section"]
+            return entry | {
+                "sections": [await self._entry(section["id"]) for section in sections],
+                "items": [e for e in inside if e["kind"] == "item"],
+            }
+
+    async def search(self, words: str) -> list[dict[str, Any]]:
+        """The entries with all of `words` in them, the best first."""
+        with _plainly():
+            found = await self._hub.call_user_json(_own("find"), {"query": words, "limit": 25})
+        entries: list[dict[str, Any]] = found["entries"]
+        return entries
+
+    async def _entry(self, ref: str) -> dict[str, Any]:
+        text, offset = "", 0
+        while True:
+            entry = await self._hub.call_user_json(
+                _own("read"), {"ref": ref, "offset": offset, "limit": 16_000}
+            )
+            text += entry.pop("body") or ""
+            following = entry.pop("next_offset", None)
+            if following is None or len(text) >= SHOWN_CHARS:
+                break
+            offset = following
+        blocks = parse(text, strict=False)
+        return entry | {
+            "blocks": [block.model_dump(mode="json") for block in blocks],
+            "more": following is not None,
+        }
+
+    async def _inside(self, document: str) -> list[dict[str, Any]]:
+        """What a document holds, in the order it was written."""
+        found: list[dict[str, Any]] = []
+        offset: int | None = 0
+        while offset is not None and len(found) < SHOWN_ENTRIES:
+            page = await self._hub.call_user_json(
+                _own("find"), {"document": document, "limit": 25, "offset": offset}
+            )
+            found += page["entries"]
+            offset = page.get("next_offset")
+        return sorted(found, key=lambda entry: str(entry["created"]))
 
     async def create(self, title: str, summary: str = "") -> dict[str, Any]:
         with _plainly():
@@ -91,7 +142,7 @@ def _plainly() -> Iterator[None]:
     try:
         yield
     except ToolError as exc:
-        raise ToolError(re.sub(r"^.*?Error executing tool \w+: ", "", str(exc))) from exc
+        raise ToolError(in_its_words(str(exc))) from exc
 
 
 def _own(tool: str) -> str:
