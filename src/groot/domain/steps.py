@@ -17,9 +17,11 @@ def describe_step(tool: str, arguments: Mapping[str, object]) -> str | None:
         case "press" | "click":
             where = f" in {arguments['app']}" if arguments.get("app") else ""
             return (f"Pressed “{named}”" if named else "Clicked a spot with no label") + where
-        case "type_text":
+        case "type_text" | "fill":
             typed = f"Typed {len(str(arguments.get('text', '')))} characters"
             return f"{typed} in “{named}”" if named else typed
+        case "close_tab":
+            return f"Closed a tab in {arguments.get('app', 'the browser')}"
         case "press_key":
             modifiers = arguments.get("modifiers")
             held = [str(m) for m in modifiers] if isinstance(modifiers, list) else []

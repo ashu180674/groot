@@ -680,6 +680,7 @@ _ONLY_WHERE = (
 )
 _ONLY_WHERE_SAID = re.compile(rf"(?:^|(?<=[.!?]))\s*{_ONLY_WHERE}[.!?]*(?=\s|$)", re.I)
 _SENTENCES = re.compile(r"(?<=[.!?])\s+")
+_BEHIND_OPENS = re.compile(rf"{_OPENING}*{_BEHIND}[\s,:]+(?=\S)", re.I)
 
 
 def _after_pause(text: str) -> str | None:
@@ -688,6 +689,13 @@ def _after_pause(text: str) -> str | None:
         rest = text[found.end() :]
         if _commands(_WAKE.sub("", normal(rest))):
             return rest
+    # At the start of a sentence they open whatever follows, however it is put:
+    # "Now, in the background, first close that tab".
+    for sentence in _SENTENCES.finditer(text):
+        rest = text[sentence.end() :]
+        opened = _BEHIND_OPENS.match(rest)
+        if opened and _TELLS.match(normal(rest[opened.end() :])) is None:
+            return rest[opened.end() :]
     return None
 
 
@@ -703,6 +711,10 @@ def _in_a_sentence(text: str) -> bool:
     return not own and any(_BEHIND_LAST.search(one) and _commands(one) for one in said)
 
 
+# "Can't you open Chrome in the background?" asks for it.
+_NOT_ABLE = re.compile(r"^(?:can't|couldn't|won't)\s+you\s+(?:please\s+|just\s+)?")
+
+
 def wants_background(text: str) -> bool:
     """Whether the user asked for this to be done in the background, in so many
     words. Never guessed: a task that stays behind other windows can do less."""
@@ -716,8 +728,8 @@ def wants_background(text: str) -> bool:
         first, following = between["first"], between["next"]
         own = _HAS_BACKGROUND.intersection(first.split())
         return not own and _commands(first) and _commands(following)
-    asked = _BEHIND_LAST.sub("", said)
-    if asked == said or _HAS_BACKGROUND.intersection(asked.split()):
+    asked = _NOT_ABLE.sub("", _BEHIND_LAST.sub("", said))
+    if _BEHIND_LAST.search(said) is None or _HAS_BACKGROUND.intersection(asked.split()):
         return False
     return _commands(asked) or _TELLS.match(asked) is None
 
@@ -736,6 +748,66 @@ def without_background(text: str) -> str:
     text = _ONLY_WHERE_SAID.sub("", text.replace("\u2019", "'")).strip()
     asked = _BEHIND_SAID.sub("", _after_pause(text) or text)
     return asked[:1].upper() + asked[1:]
+
+
+# Asks to see it: "show me the tab", "switch to Chrome", "bring it to the front".
+_TO_SEE = re.compile(
+    r"^(?:(?:can|could)\s+you\s+)?(?:show\s+(?:me|it)|switch\s+to|bring|take\s+me|go\s+to\s+(?:the\s+)?"
+    r"(?:window|app|front)|focus)\b|\b(?:to|in)\s+(?:the\s+)?(?:front|foreground)\b"
+)
+_ONWARD = re.compile(r"^(?:(?:just|also|next|after\s+that|again|first|go\s+(?:ahead\s+)?and)\s+)+")
+# "I told you to do everything in the background", "always work in the background".
+_INSISTS = re.compile(
+    rf"\b(?:told\s+you|asked\s+you|want\s+you|you\s+should|always|everything|keep)\b.*\b{_BEHIND}\b"
+)
+
+
+# What people go on with in a window. "Tell me", "add" or "remind" is as often for
+# Groot itself.
+_IN_A_WINDOW = frozenset(
+    {
+        "open", "close", "play", "pause", "resume", "click", "press", "tap", "select", "choose",
+        "pick", "scroll", "go", "search", "skip", "next", "previous", "back", "watch",
+        "fill", "refresh", "reload", "mute", "unmute",
+    }
+)  # fmt: skip
+_ABLE = re.compile(r"^(?:can|could|would|will|can't|couldn't)\s+you\s+(?:please\s+|just\s+)*")
+
+
+# Words to pass on or put down, which may name a tab without being about one.
+_FOR_SOMEONE = re.compile(r"^(?:tell\s+(?!me\b)|write|type|message|email|text|reply|mark|note)\b")
+
+
+def goes_on_behind(text: str) -> bool:
+    """Whether a request said right after a task in the background carries on with
+    it there: something to do, and nothing about seeing it done."""
+    said = normal(text)
+    rest = said
+    while (shorter := _ONWARD.sub("", _WAKE.sub("", rest))) != rest:
+        rest = shorter
+    if wants_front(text) or _TO_SEE.search(rest):
+        return False
+    first = _ABLE.sub("", rest).split()[:1]
+    if _FOR_SOMEONE.match(rest):
+        return False
+    return bool(_IN_A_WINDOW.intersection(first)) or (_commands(rest) and needs_an_app(rest))
+
+
+def insists_on_background(text: str) -> bool:
+    """Whether the user says how they want work done, rather than what to do."""
+    said = normal(text)
+    return _INSISTS.search(said) is not None and not _HAS_BACKGROUND.intersection(said.split())
+
+
+# What can only be done in an app, whatever else the request names: "my profile" on a
+# site is no record of Groot's, nor a pull request on GitHub the user's workspace.
+_IN_AN_APP = re.compile(
+    r"\b(?:click|press|tap|play|tabs?|browser|chrome|safari|edge|firefox|website|webpage|window)\b"
+)
+
+
+def needs_an_app(text: str) -> bool:
+    return _IN_AN_APP.search(normal(text)) is not None
 
 
 def wants_front(text: str) -> bool:

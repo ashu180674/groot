@@ -192,6 +192,14 @@ async def test_a_background_task_has_only_the_steps_that_never_take_the_front(
         # Groot's own board, or one in an app: only a window can tell which.
         ("Clear your whiteboard in the background", False),
         ("Move the first card on the board in Trello in the background", True),
+        # A profile, a repo or a list on a website is no record of Groot's own.
+        (
+            "In the background, open a calculator and do 24 into 7. After that, in Chrome, open"
+            " a tab with Crunchyroll. If it asks which profile, choose mine, and play Overlord",
+            True,
+        ),
+        ("Now, in the background, close that tab. Then open the repo and list the pulls", True),
+        ("Can't you open Chrome in the background?", True),
     ],
 )
 async def test_only_what_may_need_a_window_works_behind_them(
@@ -204,6 +212,89 @@ async def test_only_what_may_need_a_window_works_behind_them(
 
     # Assert
     assert (result.background is not None) is behind
+
+
+FOLLOW_UP = "Now, click on my profile, if it's asked for the profile, and then play Overlord."
+
+
+async def test_what_follows_a_background_task_never_takes_the_front(settings: Settings) -> None:
+    # Arrange
+    opened = tool_turn(("background__open_url", {"url": "https://www.crunchyroll.com/"}))
+    steps: list[Step] = [opened, text_turn("Opened."), tool_turn(PRESS), text_turn("Playing.")]
+    async with rig(settings, steps) as groot:
+        await groot.follow(await groot.say("In the background, just open Crunchyroll in Chrome."))
+
+        # Act
+        started = await groot.say(FOLLOW_UP, in_session=True)
+        lines = await groot.follow(started)
+
+    # Assert
+    assert started.outcome == BEHIND
+    assert {bool(command.get("background")) for command in groot.helper.commands} == {True}
+    assert lines[-1]["result"]["answer"] == "Playing."
+    # It is told about the page the first task opened, in the same conversation.
+    assert groot.provider.sessions == 1
+
+
+@pytest.mark.parametrize(
+    "said", ["show me the tab", "press Next here", "New question: press Next in Chrome"]
+)
+async def test_the_front_is_taken_again_when_asked_for(settings: Settings, said: str) -> None:
+    # Arrange
+    settings = settings.model_copy(update={"instant_commands": False})
+    async with rig(settings, [text_turn("Done."), text_turn("Here.")]) as groot:
+        await groot.follow(await groot.say(ASKED))
+
+        # Act
+        result = await groot.say(said, in_session=True)
+
+    # Assert
+    assert result.outcome == "ok"
+    assert result.background is None
+
+
+async def test_a_question_after_a_background_task_is_answered_as_ever(settings: Settings) -> None:
+    # Arrange
+    async with rig(settings, [text_turn("Done."), text_turn("A joke.")]) as groot:
+        await groot.follow(await groot.say(ASKED))
+
+        # Act
+        result = await groot.say("tell me a joke", in_session=True)
+
+    # Assert
+    assert result.answer == "A joke."
+
+
+async def test_once_work_is_in_front_again_the_next_step_is_too(settings: Settings) -> None:
+    # Arrange
+    settings = settings.model_copy(update={"instant_commands": False})
+    turns: list[Step] = [
+        text_turn("Done."),
+        tool_turn(CLICK),
+        text_turn("Clicked."),
+        text_turn("Pressed."),
+    ]
+    async with rig(settings, turns) as groot:
+        await groot.follow(await groot.say(ASKED))
+        await groot.say("press Next here", in_session=True)
+
+        # Act
+        result = await groot.say("press Next", in_session=True)
+
+    # Assert
+    assert result.background is None
+
+
+async def test_after_the_user_insists_work_stays_behind(settings: Settings) -> None:
+    # Arrange
+    async with rig(settings, [text_turn("Sorry."), text_turn("Done.")]) as groot:
+        await groot.say("I told you to do everything in the background, right?")
+
+        # Act
+        started = await groot.say("press Next in Chrome", in_session=True)
+
+    # Assert
+    assert started.outcome == BEHIND
 
 
 @pytest.mark.parametrize(("asked", "step"), [(ASKED, CLICK), ("press Next", PRESS)])
@@ -597,6 +688,28 @@ async def test_a_press_names_the_control_and_brings_back_the_window() -> None:
     ]
     assert result.content == "Pressed “Next”.\nWindow: “Slides”\n[button] Next"
     assert result.image is None
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("press", {"app": "Chrome", "element": "Play", "which": 2}),
+        ("fill", {"app": "Chrome", "field": "Search", "text": "Overlord"}),
+        ("close_tab", {"app": "Chrome", "tab": "Crunchyroll"}),
+    ],
+)
+async def test_every_step_behind_the_windows_says_so_to_the_helper(
+    tool: str, arguments: dict[str, object]
+) -> None:
+    # Arrange
+    helper = WindowHelper()
+    server = build_background_server(helper)
+
+    # Act
+    await server.call_tool(tool, arguments)
+
+    # Assert
+    assert helper.commands == [{"action": tool, "background": True, **arguments}]
 
 
 async def test_the_background_opens_only_web_addresses() -> None:

@@ -28,7 +28,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Coroutine, Mapping
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from groot.agent import instant
@@ -65,8 +65,11 @@ from groot.domain.intent import (
     addressed,
     background_word,
     classify,
+    goes_on_behind,
     in_the_background,
+    insists_on_background,
     looks_at_screen,
+    needs_an_app,
     only_own_records,
     picks_up,
     wants_background,
@@ -114,6 +117,8 @@ BACKGROUND = "background"
 # The outcome of a request for a task on the Mac behind the user's windows: its
 # client follows that from here.
 BEHIND = "behind"
+# How long after a task behind the windows the next one stays there without saying so.
+STAY_BEHIND = timedelta(minutes=10)
 _ON_IT = "On it. I'll tell you when it's done."
 _TAKES_LONG = "This is taking a while. I'll keep at it and tell you when it's done."
 # Instant commands worth remembering: a scroll or what was typed is not.
@@ -235,6 +240,10 @@ class EventHandler:
         self._lane = asyncio.Lock()
         # Tasks behind the user's windows need no pointer: they have their own.
         self._behind = BackgroundRuns()
+        # What the last task behind the windows knew, and how long the user's next
+        # request on the Mac is still taken to go on with it.
+        self._conversation_behind: Conversation | None = None
+        self._stay_behind_until = datetime.min.replace(tzinfo=UTC)
         self._pending: set[asyncio.Future[Any]] = set()
         # When Groot last showed an emoji for talk that wasn't meant for it.
         self._reacted: datetime | None = None
@@ -332,6 +341,12 @@ class EventHandler:
         """Make the next question start fresh."""
         self._latest_question = None
         self._conversations.forget()
+        self._leave_behind()
+
+    def _leave_behind(self) -> None:
+        """The next request on the Mac is done in front again."""
+        self._conversation_behind = None
+        self._stay_behind_until = datetime.min.replace(tzinfo=UTC)
 
     def follow(self, run_id: str) -> AsyncIterator[Line | None] | None:
         """What happens to a task in the background, for the helper that does
@@ -443,7 +458,7 @@ class EventHandler:
             picked = await self._pick_up(trace, event, question, say)
             if picked is not None:
                 return picked
-            if wants_background(question) and _may_be_on_the_mac(question):
+            if self._goes_behind(trace, event, question):
                 return await self._send_behind(trace, event, question)
         if event.can_control and self._settings.instant_commands and not self._lane.locked():
             done = await self._instant(trace, question, session=event.in_session, direct=direct)
@@ -743,6 +758,19 @@ class EventHandler:
             speak=False,
         )
 
+    def _goes_behind(self, trace: _Trace, event: UserMessage, question: str) -> bool:
+        """Whether a request is done behind the user's windows: they said so, or it
+        goes on with one that was, which they needn't say again."""
+        if insists_on_background(question):
+            self._stay_behind_until = trace.now + STAY_BEHIND
+        if wants_background(question):
+            return _may_be_on_the_mac(question)
+        if self._active or event.overhearing:
+            return False
+        if self._behind.current is None and trace.now >= self._stay_behind_until:
+            return False
+        return goes_on_behind(question) and _may_be_on_the_mac(question)
+
     async def _send_behind(
         self,
         trace: _Trace,
@@ -813,9 +841,17 @@ class EventHandler:
         question: str,
         picked: Unfinished | None,
     ) -> EventResult:
-        conversation = self._agent.start(load_profile(self._settings.profile_path), background=True)
-        if not trace.fresh:
-            self._look_back(trace, conversation, question)
+        # The next request may go on with this one: "click my profile" is about the
+        # page it opened.
+        conversation = self._conversation_behind
+        self._conversation_behind = None
+        goes_on = trace.now < self._stay_behind_until and picked is None and not trace.fresh
+        if conversation is None or not goes_on or self._over_budget(conversation):
+            conversation = self._agent.start(
+                load_profile(self._settings.profile_path), background=True
+            )
+            if not trace.fresh:
+                self._look_back(trace, conversation, question)
         active = _Active(
             id=run.id,
             title=run.title,
@@ -832,6 +868,9 @@ class EventHandler:
             await self._set_task(run.task_id, "active")
         done = await self._ask(trace, event, question, conversation, active, picked=picked)
         self._keep_exchange(trace, question, done, tainted=conversation.state.read_untrusted)
+        if _goes_on(done) and not run.lost:
+            self._conversation_behind = conversation
+        self._stay_behind_until = datetime.now(self._settings.tz) + STAY_BEHIND
         outcome = "interrupted" if run.lost else str(done.outcome)
         return self._result(trace, done, outcome)
 
@@ -1054,6 +1093,9 @@ class EventHandler:
             await self._set_task(active.task_id, "interrupted" if on_the_mac else "failed")
             self._record(trace, _combined(previous, run) if previous else run, "error")
             raise
+        if behind is None and run.controlled:
+            # They are watching again.
+            self._leave_behind()
         if run.outcome is Outcome.OVERHEARD:
             await self._drop_overheard_task(active.task_id)
         elif behind is not None and behind.lost:
@@ -1354,6 +1396,8 @@ def _may_be_on_the_mac(question: str) -> bool:
     """Whether a task asked for "in the background" can need steps on the Mac. What is
     about the notebook, research or Groot's own records doesn't: it leaves for the
     background like any long work. Mail does: Groot changes none except in its app."""
+    if needs_an_app(question):
+        return True
     asked = without_background(question)
     return scope_for(asked, can_control=True) != Scope.WORK and not only_own_records(asked)
 

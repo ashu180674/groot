@@ -919,6 +919,7 @@ enum Main {
             let outline = WindowOutline.selfTest()
             let covering = Covering.selfTest()
             let tab = BrowserTab.selfTest()
+            let links = LinkRules.selfTest()
             let annotate = AnnotationTests.run()
             let review = ReviewCountdown.selfTest()
             let made = MadeTool.selfTest()
@@ -928,9 +929,15 @@ enum Main {
             let board = MainActor.assumeIsolated { BoardTests.run() }
             Task { @MainActor in
                 let moves = await WindowMove.selfTest()
-                exit(moves && fill && control && confirm && consent && input && held && names && apps && menus && outline && covering && tab && annotate && review && made && geometry && logs && buddy && board ? 0 : 1)
+                exit(moves && fill && control && confirm && consent && input && held && names && apps && menus && outline && covering && tab && links && annotate && review && made && geometry && logs && buddy && board ? 0 : 1)
             }
             dispatchMain()
+        }
+        if arguments.count >= 3, arguments[1] == "--check-background", let port = Int(arguments[2]) {
+            let app = NSApplication.shared
+            app.setActivationPolicy(.accessory)
+            Task { @MainActor in exit(await BackgroundCheck.run(port: port) ? 0 : 1) }
+            app.run()
         }
         if arguments.count >= 3, arguments[1] == "--listen" {
             Task {

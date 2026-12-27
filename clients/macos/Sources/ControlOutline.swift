@@ -29,6 +29,8 @@ struct OutlineItem {
     var frame = CGRect.zero
     /// On a web page, rather than part of the app around it.
     var inPage = false
+    /// Where a link leads.
+    var url: URL?
     /// Nil only in the self-test.
     var element: AXUIElement?
 
@@ -113,8 +115,9 @@ struct WindowOutline {
         return lines.contains { Elements.normal($0).contains(wanted) }
     }
 
-    /// The one control `name` can mean, or why there isn't one.
-    func control(named name: String) throws -> OutlineItem {
+    /// The one control `name` can mean, or why there isn't one. With several, `which`
+    /// says the one, from 1, as they are listed.
+    func control(named name: String, which: Int? = nil) throws -> OutlineItem {
         let wanted = Elements.normal(name)
         guard !wanted.isEmpty else { throw HelperError("The name is empty.") }
         let ranked = items.compactMap { item in Self.rank(item, wanted).map { (item: item, rank: $0) } }
@@ -125,21 +128,73 @@ struct WindowOutline {
                 throw HelperError(
                     "“\(name)” opens a menu, which would cover what the user is doing. That needs the window in front.")
             case .field:
-                throw HelperError("“\(name)” is a field. Typing needs the window in front.")
+                throw HelperError("“\(name)” is a field. Use fill to put text in it.")
             default:
                 throw HelperError("There is no control named “\(name)” in that window. Use a name `look` shows.")
             }
         }
         let closest = controls.filter { $0.rank == best }.map(\.item)
-        // One is the one, even scrolled so far away that it has no size.
-        guard let index = closest.count == 1 ? 0 : SpokenName.single(closest.map(\.frame)) else {
+        let index: Int
+        if let which {
+            guard closest.indices.contains(which - 1) else {
+                throw HelperError("There are only \(closest.count) controls named “\(name)” in that window.")
+            }
+            index = which - 1
+        } else if closest.count == 1 || Self.leadToOnePlace(closest) {
+            // One is the one, even scrolled so far away that it has no size.
+            index = 0
+        } else if let single = SpokenName.single(closest.map(\.frame)) {
+            index = single
+        } else {
             throw HelperError(
                 "\(closest.count) controls are named “\(name)” in that window, so none was pressed. "
-                    + "Telling them apart needs the window in front.")
+                    + "Say which, from 1 to \(closest.count), as look lists them.")
         }
         let chosen = closest[index]
         if chosen.states.contains("disabled") { throw HelperError("“\(chosen.name)” is there, but disabled.") }
         return chosen
+    }
+
+    /// The one field `name` can mean, or why there isn't one.
+    func field(named name: String) throws -> OutlineItem {
+        let wanted = Elements.normal(name)
+        let ranked = items.filter { $0.kind == .field }
+            .compactMap { item in Self.rank(item, wanted).map { (item: item, rank: $0) } }
+        let best = ranked.map(\.rank).min()
+        let closest = ranked.filter { $0.rank == best }.map(\.item)
+        guard !wanted.isEmpty, let first = closest.first else {
+            throw HelperError("There is no field named “\(name)” in that window. Use a name `look` shows.")
+        }
+        guard closest.count == 1 else {
+            throw HelperError("\(closest.count) fields are named “\(name)” in that window, so none was filled.")
+        }
+        return first
+    }
+
+    /// The one browser tab whose title says `title`, and its place among the items.
+    func tab(saying title: String) throws -> (index: Int, item: OutlineItem) {
+        let wanted = Elements.normal(title)
+        let tabs = items.enumerated().filter { $0.element.kind == .control("tab") && !$0.element.inPage }
+        let found = tabs.filter { tab in tab.element.names.contains { Elements.normal($0).contains(wanted) } }
+        guard let one = found.first, found.count == 1 else {
+            let titles = (found.isEmpty ? tabs : found).prefix(12).map { "“\(Controller.clip($0.element.name, 80))”" }
+            throw HelperError(
+                (found.isEmpty ? "No tab says “\(title)”." : "\(found.count) tabs say “\(title)”, so none was closed.")
+                    + " The tabs: " + titles.joined(separator: ", "))
+        }
+        return (one.offset, one.element)
+    }
+
+    /// The button that closes the tab at `index`: listed right after it, before the next.
+    func closer(ofTabAt index: Int) -> OutlineItem? {
+        items.dropFirst(index + 1).prefix { $0.kind != .control("tab") }
+            .first { $0.kind == .control("button") && $0.name.lowercased().hasPrefix("close") }
+    }
+
+    /// A picture and the title below it are often two links to one page.
+    private static func leadToOnePlace(_ items: [OutlineItem]) -> Bool {
+        guard let place = items.first?.url else { return false }
+        return items.allSatisfy { $0.url == place }
     }
 
     private static func rank(_ item: OutlineItem, _ wanted: String) -> Int? {
@@ -153,7 +208,7 @@ struct WindowOutline {
 
     private static let attributes = [
         kAXRoleAttribute, kAXSubroleAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXEnabledAttribute,
-        kAXChildrenAttribute, kAXValueAttribute,
+        kAXChildrenAttribute, kAXValueAttribute, kAXURLAttribute,
     ] + Elements.naming
 
     /// Roles pressed by name, in the words the model sees.
@@ -197,6 +252,7 @@ struct WindowOutline {
                 item.frame = AX.rect(about[2], about[3]) ?? .zero
                 item.inPage = next.inPage
                 item.element = next.element
+                if role == "AXLink" { item.url = about[7] as? URL }
                 if (about[4] as? Bool) == false, item.kind != .text { item.states.append("disabled") }
                 if item.kind == .text, let owner = next.part {
                     // A control's own label isn't said twice, and names one that has no other.
@@ -293,6 +349,16 @@ struct WindowOutline {
             OutlineItem(kind: .menu, names: ["Format"], value: "PDF"),
             OutlineItem(kind: .progress, names: [], value: percent(0.45)),
         ])
+        func link(_ y: CGFloat) -> OutlineItem {
+            OutlineItem(
+                kind: .control("link"), names: ["E1"], frame: CGRect(x: 0, y: y, width: 80, height: 20),
+                url: URL(string: "https://example.com/e1"))
+        }
+        func tab(_ title: String) -> OutlineItem { OutlineItem(kind: .control("tab"), names: [title]) }
+        let browser = WindowOutline(items: [
+            tab("Watch YouTube"), button("Close", y: 0), tab("Crunchyroll: Watch anime"), button("Close tab", y: 40),
+            tab("Mail"), button("New Tab", y: 80),
+        ])
         func pressed(_ name: String) -> String {
             do { return try window.control(named: name).name } catch {
                 return (error as? HelperError)?.description ?? "\(error)"
@@ -307,9 +373,17 @@ struct WindowOutline {
             ("a control by its name", pressed("next") == "Next"),
             ("one far down the page", pressed("older posts") == "Older posts"),
             ("two by one name are neither", pressed("Delete").hasPrefix("2 controls are named “Delete”")),
+            ("the second of two", (try? window.control(named: "Delete", which: 2))?.frame.minY == 80),
+            ("a third of two", (try? window.control(named: "Delete", which: 3)) == nil),
+            ("two links to one page are one", (try? WindowOutline(items: [link(0), link(300)]).control(named: "E1"))?.name == "E1"),
+            ("a field by its name", (try? window.field(named: "to"))?.value == "ariel"),
+            ("a button is no field", (try? window.field(named: "Next")) == nil),
+            ("a tab's own close button", (try? browser.tab(saying: "crunchy")).flatMap { browser.closer(ofTabAt: $0.index) }?.frame.minY == 40),
+            ("two tabs are neither", (try? browser.tab(saying: "watch")) == nil),
+            ("a tab without a close button", browser.closer(ofTabAt: 4) == nil),
             ("a disabled one is not pressed", pressed("Export").hasSuffix("but disabled.")),
             ("text is not a control", pressed("Quarterly report").hasPrefix("There is no control named")),
-            ("a field needs the front", pressed("To").contains("Typing needs the window in front")),
+            ("a field isn't pressed", pressed("To").contains("Use fill")),
             ("a menu needs the front", pressed("Format").contains("opens a menu")),
             ("a menu goes by its choice", pressed("PDF").contains("opens a menu")),
             ("only the lines asked for", window.text(find: "WEEKLY") == "[checkbox, on] Weekly"),

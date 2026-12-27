@@ -3,10 +3,10 @@
 For a task the user asked for "in the background". The macOS helper reads the
 window through Accessibility and presses a control by its name, so nothing
 comes to the front, the pointer doesn't move and the user keeps typing where
-they were. What needs the front (typing, keys, scrolling, dragging, a click at
-a position) isn't here: such a step would land in the wrong app, or take the
-user's place. The task then says what is left, and the user can have it
-finished in front.
+they were. Text goes into a one-line field the same way, as its value. What needs
+the front (keys, menus, dragging, a click at a position) isn't here: such a step
+would land in the wrong app, or take the user's place. The task then says what is
+left, and the user can have it finished in front.
 
 The helper is the guard, as for the `computer` server, and stricter, because
 nobody is watching: it acts only while it follows a background task the user
@@ -31,6 +31,8 @@ HELPER_SECONDS = WAIT_LIMIT + 60.0
 
 Seconds = Annotated[float, Field(ge=1, le=WAIT_LIMIT)]
 Words = Annotated[str, Field(min_length=1, max_length=200)]
+Which = Annotated[int, Field(ge=1, le=200)]
+FieldText = Annotated[str, Field(max_length=1000)]
 
 
 def build_server(helper: Helper) -> MCPServer:
@@ -62,12 +64,28 @@ def build_server(helper: Helper) -> MCPServer:
         return await step("look", app=app, title=title, find=find)
 
     @server.tool()
-    async def press(app: AppName, element: Name, title: WindowTitle | None = None) -> str:
+    async def press(
+        app: AppName, element: Name, which: Which | None = None, title: WindowTitle | None = None
+    ) -> str:
         """Press the one button, link, tab or checkbox named `element` in the app's
-        window, and read the window again. The name must be as `look` shows it and
-        mean one control: with none or several, nothing is pressed. A button that
-        sends, buys, deletes, accepts or shares first asks the user."""
-        return await step("press", app=app, element=element, title=title)
+        window, and read the window again. The name must be as `look` shows it. When
+        several have it, nothing is pressed without `which`: 1 for the first that
+        `look` lists. A button that sends, buys, deletes, accepts or shares first asks
+        the user."""
+        return await step("press", app=app, element=element, which=which, title=title)
+
+    @server.tool()
+    async def fill(
+        app: AppName, field: Name, text: FieldText, title: WindowTitle | None = None
+    ) -> str:
+        """Put `text` in the one-line field named `field`, in place of what it holds,
+        without the keyboard. It submits nothing: press the button for that."""
+        return await step("fill", app=app, field=field, text=text, title=title)
+
+    @server.tool()
+    async def close_tab(app: AppName, tab: Words) -> str:
+        """Close the one browser tab whose title has the words `tab`."""
+        return await step("close_tab", app=app, tab=tab)
 
     @server.tool()
     async def wait_for(

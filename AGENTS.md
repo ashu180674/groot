@@ -180,10 +180,12 @@ anything else the user says ends it. Only a plain yes is a yes
 (`SpokenAnswer`): any other reply means the step isn't done, and goes to the model
 as the user's own words (`HelperReply.said`), never as a tool's result. The one exception to "while the user watches" is a task
 they asked for "in the background" (`servers/background`, `ControlBackground.swift`):
-it may only read a window's text and press a control by its name, never scroll, move the
-pointer or type, but for an address it puts in a browser's address bar and the Return that
-opens it, sent to that app alone (`BrowsersBehind.swift`), and bring a window forward only for the moment a browser or Electron
-app needs to show its page, while the user isn't typing, and never from another desktop. The helper takes its steps only
+it may only read a window's text, press a control by its name and set a one-line field's
+value, never scroll, move the pointer or press a key, but for the Return that opens an
+address it put in a browser's address bar, sent to that app alone (`BrowsersBehind.swift`).
+It never brings a window forward or changes the desktop, not for a moment: what would is
+refused, with the reason. After changing a step there, run `clients/macos/check-background.sh`.
+What the user asks next on the Mac stays behind too (`_goes_behind`), until they ask to see it. The helper takes its steps only
 while it follows that task, asks about more kinds of button, each time (no earlier yes
 covers one), and stops when the user stops it (menu or "stop the background task"; Esc
 belongs to the question in front). Such a run is offered `background` instead of

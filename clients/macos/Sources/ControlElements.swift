@@ -137,7 +137,10 @@ enum Elements {
     /// app has too and should not be given. All of them ship this loader, for
     /// web pages installed as apps.
     static func isChromium(_ pid: pid_t) -> Bool {
-        guard let bundle = NSRunningApplication(processIdentifier: pid)?.bundleURL else { return false }
+        NSRunningApplication(processIdentifier: pid)?.bundleURL.map(isChromium(at:)) ?? false
+    }
+
+    static func isChromium(at bundle: URL) -> Bool {
         let frameworks = bundle.appending(path: "Contents/Frameworks")
         let names = (try? FileManager.default.contentsOfDirectory(atPath: frameworks.path)) ?? []
         return names.contains {

@@ -161,13 +161,17 @@ over the icon shows the same. `groot tasks` shows it in a terminal.
 
 Esc doesn't stop a background task: it belongs to the question in front.
 
-**What it can do there.** It reads the window as text and presses buttons, links,
-tabs and checkboxes by name, through Accessibility. It can also open an app or a
-web address behind the others and wait for some words to appear. Typing, keys,
-scrolling, dragging and menus need the window in front, and so do several
-controls with the same name. Groot then says what is left; say "continue the
-task" to have it finished in front of you. It draws on the [board](board.md), which
-opens over what you are doing, only when you ask for that.
+**What it can do there.** Through Accessibility it reads the window as text, presses
+buttons, links, tabs and checkboxes by name, fills in one-line fields and closes browser
+tabs. It can also open an app or a web address behind the others and wait for some words
+to appear. Keys, menus, dragging and replacing a longer text need the window in front.
+Groot then says what is left; say "continue the task" to have it finished in front of
+you. It draws on the [board](board.md), which opens over what you are doing, only when you
+ask for that.
+
+**It stays there.** What you say next goes on behind too: after "In the background, open
+Crunchyroll", just say "click my profile and play Overlord". That holds for 10 minutes
+after the last such step. To see it instead, say "here", "in front" or "show me".
 
 **What works where** (tested on macOS 26.0, with the window fully covered and
 on another desktop):
@@ -176,27 +180,33 @@ on another desktop):
 | --- | --- |
 | Mac apps (AppKit, SwiftUI, embedded web views) | Works. On another desktop only the app's main window is found |
 | Electron apps (VS Code) | Works, once seen |
-| Chromium browsers (tested in Edge) | Works, once seen, and maybe once more when a link opens a new page |
+| Chromium browsers (tested in Edge and Chrome) | Works, once seen |
 
 - **Seen once.** Electron apps and browsers give a page to Accessibility only
   once it has been on screen after Groot asked for it. From your first task in
   the background on, Groot asks a browser whenever you have it in front, and leaves
   it so until Groot quits, so its pages can be read later without showing it. This
   can make the browser a little slower.
-- **When a page can't be read yet.** On another desktop, or behind a full-screen
-  app, Groot never switches to it: it waits a minute for you to look at that window,
-  then tells you what is left. Look at it once and say "continue the task". On the
-  desktop you are on, Groot shows the window for a moment, once you haven't typed,
-  clicked or scrolled for a second, then brings your app back.
+- **When a page can't be read yet.** Groot never shows the window itself. It waits a
+  minute for you to look at it, then tells you what is left. Look at it once and say
+  "continue the task".
 - **Opening a page.** Browsers made from Chrome (Chrome, Edge, Brave) get a new tab
   and stay where they are: Groot puts the address in the address bar and sends Return
-  to that browser alone. Other browsers come forward for a moment when they are on your
-  desktop, and Groot opens nothing when they are on another. While you are working in
-  that browser, Groot doesn't open pages in it.
-- **Links that open a new tab by themselves.** Chrome comes forward for those. Groot
-  then puts your app back in front, but you will see the switch.
+  to that browser alone. It opens nothing in other browsers, which would come forward,
+  nor in the browser you are working in.
+- **A closed browser or Electron app.** It comes forward as it starts, whatever it is
+  asked. Groot doesn't start it and says so: open it once yourself.
+- **Links that open a tab of their own.** Pressing one brings Chrome forward, so Groot
+  opens its address in a new tab instead. It knows such a link by its name ("open in a
+  new tab") or because it leads to another site. A page doesn't tell about the rest: if
+  one does come forward, Groot puts your app back at once, tells you, and opens that
+  task's other links by address.
 - **How to ask.** "In the background" can come first, last, or after other words ("Do one
-  thing. In the background, open…"). A task asked for without it is done in front.
+  thing. In the background, open…"). A task asked for without it is done in front, unless
+  it follows one in the background.
+
+`clients/macos/check-background.sh` checks on real windows that these steps never change the
+app or the desktop you are in.
 
 **Staying safe.** Nobody is watching, so Groot asks about more buttons than in
 front: also Accept, Approve, Merge, Share, Install, Join and the like. The card

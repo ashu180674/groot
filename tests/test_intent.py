@@ -12,7 +12,9 @@ from groot.domain.intent import (
     answers,
     background_word,
     classify,
+    goes_on_behind,
     in_own_words,
+    insists_on_background,
     looks_at_screen,
     pause_scale,
     picks_up,
@@ -286,6 +288,9 @@ def test_a_fact_the_user_never_said_is_not_theirs(fact: str, said: str) -> None:
         ("No, no, you continue, he was talking in the background, it was not for you", False),
         ("Open the photo. The dog in the background is mine.", False),
         ("Play some music. Is anything running in the background?", False),
+        ("Can't you open Chrome in the background?", True),
+        ("Let's do it again. Now, in the background, first of all that tab, close it", True),
+        ("It is loud. In the background, there is a TV on.", False),
         ("play music in the background and open Notes", False),
         ("so he left the TV on in the background and went out", False),
         ("play music in the background", False),
@@ -355,6 +360,47 @@ def test_a_task_can_be_asked_to_go_on_in_front() -> None:
 
     # Assert
     assert got == [True, False]
+
+
+@pytest.mark.parametrize(
+    ("said", "expected"),
+    [
+        ("Now, click on my profile, and then play Overlord", True),
+        ("Pause the video", True),
+        ("and then can you scroll down", True),
+        ("close the other tabs", True),
+        ("show me the tab", False),
+        ("switch to Chrome", False),
+        ("open it in the front", False),
+        ("play the next episode here", False),
+        ("tell me a joke", False),
+        ("Tell him you could open a tab in the background, without switching", False),
+        ("remind me to call Dana", False),
+        ("what is the weather tomorrow", False),
+    ],
+)
+def test_what_goes_on_with_a_background_task(said: str, expected: bool) -> None:
+    # Act
+    got = goes_on_behind(said)
+
+    # Assert
+    assert got is expected
+
+
+@pytest.mark.parametrize(
+    ("said", "expected"),
+    [
+        ("I told you to do everything in the background, not to open it, right?", True),
+        ("he was talking in the background, it was not for you", False),
+        ("I always play music in the background", False),
+    ],
+)
+def test_the_user_can_insist_on_the_background(said: str, expected: bool) -> None:
+    # Act
+    got = insists_on_background(said)
+
+    # Assert
+    assert got is expected
 
 
 @pytest.mark.parametrize(

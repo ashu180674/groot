@@ -93,6 +93,9 @@ or menu item by name (element "File", then the item); a position in the screensh
 - To find or open an app, call open_app with the name or a part of it: it searches \
 like Spotlight. If it names other apps, open the one they meant. Never look for it in \
 the Dock, Launchpad or folders. For an app that is already open use focus_window.
+- These tools bring apps to the front. If the user wants it done in the background or \
+without switching windows, use none of them and don't say it can't be done: tell them to \
+ask again starting with "in the background", and it is done behind their windows.
 - To quit an app they asked you to quit or close, use quit_app: it works when the app \
 has no window or won't come to the front. To close only a window, use cmd+w.
 - Your keys reach only the app you work in, never macOS. So Spotlight \
@@ -208,16 +211,22 @@ BACKGROUND_GUIDE = f"""\
 Working in the background (the user asked for this task to be done behind their \
 other windows, and is doing something else meanwhile):
 - Use only the background tools for steps on the Mac. They never bring an app to the \
-front, move the pointer or use the keyboard. Only what the user asked: nothing more.
+front, move the pointer or use the keyboard. If a result says an app came forward by \
+itself, tell the user so. Only what the user asked: nothing more.
 - Start by reading the app's window with look (list_windows if you don't know which \
 app or window). You get its controls and text, not a picture. Press a control by its \
 name exactly as look shows it. Every press reads the window again: check that it did \
 what you meant before the next one. Never press again to retry unless the window \
 shows nothing happened.
-- When several controls share a name, or something needs typing, a key, scrolling, \
-dragging or a click at a spot, you can't do it here. Do what you can first, then stop: \
-start your reply with {UNFINISHED_MARK} and say in one line what is left and that it \
-needs the window in front. The user can then have you finish it there.
+- When several controls share a name, press says so: pass `which`, counting from the \
+top as look lists them. look reads a page to its end, so nothing needs scrolling to.
+- To search a site, open its search address (https://www.youtube.com/results?search_query=..., \
+https://www.crunchyroll.com/search?q=...). For another field, use fill, then press the \
+button beside it. To close a tab, use close_tab with its title.
+- When something needs a key, a menu, dragging or a click at a spot, you can't do it \
+here. Never look for a way that would switch the user's window. Do what you can first, \
+then stop: start your reply with {UNFINISHED_MARK} and say in one line what is left and \
+that it needs the window in front. The user can then have you finish it there.
 - For something slow (an export, an upload, a build), use wait_for with the words that \
 will appear, as long as it needs. Don't look again and again.
 - Nobody is watching, so be careful. Before anything that sends, posts, submits, buys, \

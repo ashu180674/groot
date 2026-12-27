@@ -1,11 +1,11 @@
 // Doing a task in windows behind the others, while the user works in front.
 //
 // For a task the user asked for "in the background". Nothing here moves the
-// pointer or types (but for the key that opens an address, BrowsersBehind.swift), or brings a window forward for more than the moment told of
-// below: a window is read as text (ControlOutline.swift) and a control in it is
-// pressed by its name, both through Accessibility, which reaches a covered
-// window too. What needs the front (typing, keys, scrolling, a click at a
-// position) isn't offered.
+// pointer, presses a key (but for the one that opens an address, BrowsersBehind.swift)
+// or brings a window forward. A window is read as text (ControlOutline.swift), a
+// control in it is pressed by its name and a field gets its text as its value, all
+// through Accessibility, which reaches a covered window too. What needs the front
+// (keys, menus, a click at a position) isn't offered.
 //
 // Steps run only while the helper follows a background task (`begin` to
 // `end`), and stop for good when the user stops it. Nobody is watching, so
@@ -18,13 +18,12 @@
 // is next acted on, so it is asked to scroll to where it is before it is read.
 // And they show a page to Accessibility only once it has been on screen, so a
 // browser is asked ahead, while the user has it in front (BrowsersBehind.swift).
-// Where that came too late, a window on this desktop is shown for a moment, when
-// the user's hands are off the keyboard. One on another desktop never is, which
-// would slide the user's away: the task waits a while for them to pass by.
+// Where that came too late, the task waits a while for the user to pass by, and
+// then says so. It never shows the window itself.
 //
-// A page is opened as a new tab, which leaves the browser where it is. Apps that
-// can't do that come forward by themselves. The app the user was in is then put
-// back in front, unless they went there themselves.
+// Whatever is known to bring an app forward is refused, with the reason. Should
+// one come forward by itself all the same, the app the user was in is put back in
+// front, unless they went there themselves, and the step's reply says it happened.
 
 import AppKit
 import ApplicationServices
@@ -45,15 +44,16 @@ final class BackgroundController {
     /// The web pages last seen in an app's window.
     private var pages: [pid_t: [AXUIElement]] = [:]
     private var place: Place?
+    /// An app came forward by itself during this step.
+    private var cameForward: String?
+    /// Browsers a link brought forward during this task: their links are opened by address.
+    private var jumpy: Set<pid_t> = []
     private var activations: NSObjectProtocol?
     /// Reading a big page takes a second or more: never on the main thread.
     private let queue = DispatchQueue(label: "local.groot.background", qos: .userInitiated)
 
-    /// How long a step waits for the user, to answer a card or to stop typing,
-    /// before it is given up.
+    /// How long a step waits for the user to answer a card.
     private static let answerWithin = Duration.seconds(600)
-    /// How long the user's hands must have been still for a window to be shown.
-    private static let stillFor = 0.8
     /// How long a page may take to appear once it is asked for.
     private static let pageWithin = Duration.seconds(3)
     /// How long the task waits for the user to have a window on another desktop
@@ -88,6 +88,7 @@ final class BackgroundController {
         windows = [:]
         asked = []
         pages = [:]
+        jumpy = []
         PageAccess.close(for: .background)
     }
 
@@ -100,9 +101,14 @@ final class BackgroundController {
         let started = ContinuousClock.now
         let action = command["action"] as? String ?? "?"
         var reply: JSON
+        cameForward = nil
         do {
             reply = try await respond(action, command)
             reply["ok"] = true
+            if let cameForward {
+                reply["note"] = "\(reply["note"] as? String ?? "") \(cameForward) came in front of the user by itself for "
+                    + "a moment, and Groot put their app back. Tell them so."
+            }
         } catch {
             reply = ["ok": false, "error": (error as? HelperError)?.description ?? "That step failed: \(error)"]
         }
@@ -138,7 +144,15 @@ final class BackgroundController {
             let text = Self.text(outline, of: window, find: Controller.optionalString(command, "find"))
             return shown("", window, outline, text)
         case "press":
-            return try await press(try Controller.string(command, "element"), in: try await window(command))
+            return try await press(
+                try Controller.string(command, "element"), which: (command["which"] as? NSNumber)?.intValue,
+                in: try await window(command))
+        case "fill":
+            return try await fill(
+                try Controller.string(command, "field"), with: command["text"] as? String ?? "",
+                in: try await window(command))
+        case "close_tab":
+            return try await closeTab(try Controller.string(command, "tab"), in: try await window(command))
         case "wait_for":
             let seconds = min(600, max(1, (command["seconds"] as? NSNumber)?.doubleValue ?? 60))
             return try await waitFor(try Controller.string(command, "text"), seconds, in: command)
@@ -161,9 +175,9 @@ final class BackgroundController {
 
     // MARK: Steps
 
-    private func press(_ name: String, in window: Window) async throws -> JSON {
+    private func press(_ name: String, which: Int?, in window: Window) async throws -> JSON {
         let before = try await read(window)
-        var control = try before.control(named: name)
+        var control = try before.control(named: name, which: which)
         if case .confirm(let what, _) = try Self.decision(control, as: name, in: window) {
             switch try await ask(what) {
             case .yes: break
@@ -172,8 +186,8 @@ final class BackgroundController {
             }
             // The window may have changed while the card was up: only the very
             // control the user said yes to is pressed.
-            let now = try await read(window).control(named: name)
-            guard now.names == control.names, now.kind == control.kind else {
+            let now = try await read(window).control(named: name, which: which)
+            guard now.names == control.names, now.kind == control.kind, now.url == control.url else {
                 throw HelperError("“\(name)” changed before Groot could press it. Look at the window again.")
             }
             control = now
@@ -186,6 +200,37 @@ final class BackgroundController {
                 "“\(control.name)” would bring \(window.name) in front of the user. Open the page itself, by its address: "
                     + "it gets a tab of its own behind the other windows.")
         }
+        if let url = control.url, control.inPage, opensForward(control, in: window, page: before) {
+            return try await follow(url, named: control.name, in: window)
+        }
+        return try await press(control, in: window, from: before)
+    }
+
+    /// Whether pressing a link would open a tab of its own, which brings the browser
+    /// forward: it says so, it leads to another site, or one in this browser just did.
+    private func opensForward(_ link: OutlineItem, in window: Window, page: WindowOutline) -> Bool {
+        let pid = window.app.processIdentifier
+        guard Elements.isChromium(pid), !window.app.isActive else { return false }
+        if jumpy.contains(pid) { return true }
+        let here = page.pages.first.flatMap { AX.value($0, kAXURLAttribute) as? URL }
+        return LinkRules.opensForward(names: link.names, from: here, to: link.url)
+    }
+
+    /// Opens where a link leads in a new tab, as the link would, but behind.
+    private func follow(_ url: URL, named name: String, in window: Window) async throws -> JSON {
+        let pid = window.app.processIdentifier
+        guard ["http", "https"].contains(url.scheme?.lowercased()),
+            await offMain({ BrowserTab.open(url, in: window.element, of: pid) })
+        else {
+            throw HelperError(
+                "“\(name)” opens a tab of its own, which would bring \(window.name) in front of the user, and it couldn't "
+                    + "be opened behind. It wasn't pressed.")
+        }
+        let (outline, _) = try await settled(window, from: WindowOutline(items: []), patience: .seconds(10))
+        return shown("Opened “\(name)” in a new tab.", try await self.window(of: window.app, title: nil), outline)
+    }
+
+    private func press(_ control: OutlineItem, in window: Window, from before: WindowOutline) async throws -> JSON {
         guard let element = control.element, try await canPress(element, in: window) else {
             throw HelperError("“\(control.name)” can't be pressed from behind. That needs the window in front.")
         }
@@ -212,6 +257,65 @@ final class BackgroundController {
             return shown("\(note) That window closed. This is another one.", now, try await read(now))
         }
         return shown(changed ? note : "\(note) Nothing changed in the window.", now, after)
+    }
+
+    /// Puts `text` in a field as its value: no key is pressed and nothing submitted.
+    private func fill(_ name: String, with text: String, in window: Window) async throws -> JSON {
+        let before = try await read(window)
+        let field = try before.field(named: name)
+        guard let element = field.element else { throw HelperError("“\(field.name)” went away.") }
+        if Elements.isChromium(window.app.processIdentifier), !field.inPage {
+            throw HelperError("“\(field.name)” is part of the browser. Use open_url to go to an address.")
+        }
+        let (role, subrole) = await offMain {
+            (AX.string(element, kAXRoleAttribute) ?? "", AX.string(element, kAXSubroleAttribute))
+        }
+        if case .refuse(let reason) = ControlRules.type(
+            role: role, subrole: subrole, bundleID: window.app.bundleIdentifier ?? "")
+        {
+            throw HelperError(reason)
+        }
+        // A document or a draft is one long field: never replaced whole.
+        guard role != kAXTextAreaRole || field.value == nil else {
+            throw HelperError("“\(field.name)” already holds text that this would replace. That needs the window in front.")
+        }
+        try checkActive()
+        keepPlace(from: window.app.bundleIdentifier, for: .seconds(3))
+        let took = await offMain {
+            guard AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, text as CFString) == .success
+            else { return false }
+            let end = Date(timeIntervalSinceNow: 1)
+            while AX.string(element, kAXValueAttribute) != text {
+                guard Date() < end else { return false }
+                usleep(50_000)
+            }
+            return true
+        }
+        guard took else {
+            throw HelperError("“\(field.name)” didn't take the text from behind. That needs the window in front.")
+        }
+        let (after, _) = try await settled(window, from: before)
+        return shown("Filled in “\(field.name)”.", window, after)
+    }
+
+    private func closeTab(_ title: String, in window: Window) async throws -> JSON {
+        guard Elements.isChromium(window.app.processIdentifier) else {
+            throw HelperError("Groot can close a tab from behind only in browsers made from Chrome.")
+        }
+        var outline = try await read(window)
+        var tab = try outline.tab(saying: title)
+        if outline.closer(ofTabAt: tab.index) == nil, tab.item.element != nil {
+            // A narrow tab shows its close button only while it is the chosen one.
+            _ = try await press(tab.item, in: window, from: outline)
+            outline = try await read(window)
+            tab = try outline.tab(saying: title)
+        }
+        guard let closer = outline.closer(ofTabAt: tab.index) else {
+            throw HelperError("“\(tab.item.name)” shows no close button, so it wasn't closed.")
+        }
+        var reply = try await press(closer, in: window, from: outline)
+        reply["note"] = "Closed the tab “\(Controller.clip(tab.item.name, 120))”."
+        return reply
     }
 
     /// Whether `element` can be pressed. On a page that was just opened, a
@@ -269,6 +373,12 @@ final class BackgroundController {
         {
             return shown("\(named) is already open.", window, try await read(window))
         }
+        // These come forward as they start, even when asked to start hidden.
+        guard !Self.hasPages(url) else {
+            throw HelperError(
+                "\(named) has no window open, and it would come in front of the user as it opens one, so Groot didn't. "
+                    + "Tell them to open \(named) once: then Groot can work in it behind their windows.")
+        }
         keepPlace(from: Bundle(url: url)?.bundleIdentifier, for: .seconds(10))
         let app = try await NSWorkspace.shared.openApplication(at: url, configuration: Self.behind)
         let end = ContinuousClock.now + .seconds(10)
@@ -303,24 +413,24 @@ final class BackgroundController {
         return ["note": "Opened the address in \(named), but it has no window yet."]
     }
 
-    /// Opens `url` in a new tab where the browser is, or as any app would, unless
-    /// that would slide the user's desktop away.
+    /// Opens `url` in a new tab where the browser is. Any other way brings it forward.
     private func open(_ url: URL, in browser: URL) async throws -> NSRunningApplication {
+        let name = browser.deletingPathExtension().lastPathComponent
         let running = NSWorkspace.shared.runningApplications.first {
             $0.bundleURL?.standardizedFileURL == browser.standardizedFileURL
         }
-        if let running, let window = try? await window(of: running, title: nil) {
-            let pid = running.processIdentifier
-            if Elements.isChromium(pid), await offMain({ BrowserTab.open(url, in: window.element, of: pid) }) {
-                return running
-            }
-            guard Self.isShowing(window.frame, of: running) else {
-                throw HelperError(
-                    "Opening a page would bring \(window.name) forward from another desktop, so Groot didn't. "
-                        + "That needs the user to have \(window.name) on this desktop, or in front.")
-            }
+        guard let running, let window = try? await window(of: running, title: nil) else {
+            throw HelperError(
+                "\(name) has no window open, and opening one would bring it in front of the user, so Groot didn't. "
+                    + "Tell them to open \(name) once: then this works behind their windows.")
         }
-        return try await NSWorkspace.shared.open([url], withApplicationAt: browser, configuration: Self.behind)
+        let pid = running.processIdentifier
+        guard Elements.isChromium(pid), await offMain({ BrowserTab.open(url, in: window.element, of: pid) }) else {
+            throw HelperError(
+                "Opening a page in \(name) would bring it in front of the user, so Groot didn't. "
+                    + "Behind their windows it works in Chrome and browsers made from it, with the address bar showing.")
+        }
+        return running
     }
 
     private static var behind: NSWorkspace.OpenConfiguration {
@@ -400,11 +510,6 @@ final class BackgroundController {
             && (names as? [String] ?? []).contains(kAXPressAction)
     }
 
-    /// Whether an app's window at `frame` is on the desktop the user sees, covered or not.
-    private static func isShowing(_ frame: CGRect?, of app: NSRunningApplication) -> Bool {
-        ControlWindow.visible().contains { $0.layer == 0 && $0.pid == app.processIdentifier && $0.frame == frame }
-    }
-
     /// Whether no part of an app's window at `frame` is on screen: it is
     /// covered, minimized or on another desktop.
     private static func isHidden(_ frame: CGRect?, of app: NSRunningApplication) -> Bool {
@@ -418,10 +523,17 @@ final class BackgroundController {
 
     /// How this app is asked to show its web pages, if it has to be.
     private static func way(to app: NSRunningApplication) -> PageAccess.Way? {
-        if Elements.isChromium(app.processIdentifier) { return .enhanced }
-        let electron = app.bundleURL?.appendingPathComponent("Contents/Frameworks/Electron Framework.framework")
-        return electron.map { FileManager.default.fileExists(atPath: $0.path) } == true ? .manual : nil
+        guard let bundle = app.bundleURL else { return nil }
+        return Elements.isChromium(at: bundle) ? .enhanced : isElectron(bundle) ? .manual : nil
     }
+
+    private static func isElectron(_ bundle: URL) -> Bool {
+        FileManager.default.fileExists(
+            atPath: bundle.appendingPathComponent("Contents/Frameworks/Electron Framework.framework").path)
+    }
+
+    /// Whether an app is a browser made from Chrome, or an Electron app.
+    private static func hasPages(_ bundle: URL) -> Bool { Elements.isChromium(at: bundle) || isElectron(bundle) }
 
     /// The window as it is now, with its web page if it has one.
     private func read(_ window: Window) async throws -> WindowOutline {
@@ -444,11 +556,7 @@ final class BackgroundController {
         pages[pid] = outline.pages
         // The first page, or one a link opened, while nobody could see it.
         if hidden, !outline.hasPage, first || !known.isEmpty {
-            if !Self.isShowing(window.frame, of: window.app) {
-                outline = try await page(of: window, within: Self.visitWithin, every: .seconds(1))
-            } else if try await stillHands() {
-                outline = try await glimpse(window)
-            }
+            outline = try await page(of: window, within: Self.visitWithin, every: .seconds(1))
             pages[pid] = outline.pages
         }
         return outline
@@ -458,38 +566,6 @@ final class BackgroundController {
     private nonisolated static func refresh(_ pages: [AXUIElement]) {
         for page in pages { AXUIElementPerformAction(page, "AXScrollToVisible" as CFString) }
         if !pages.isEmpty { usleep(50_000) }
-    }
-
-    /// Waits for a moment to show a window in: nothing of Groot's is on screen,
-    /// and the user isn't typing or clicking, which would land in that window.
-    private func stillHands() async throws -> Bool {
-        let end = ContinuousClock.now + Self.answerWithin
-        while ContinuousClock.now < end {
-            try checkActive()
-            if canAsk(), !panel.isVisible, Self.handsAreStill() { return true }
-            try await pause(.milliseconds(100))
-        }
-        return false
-    }
-
-    private static func handsAreStill() -> Bool {
-        let state = CGEventSourceStateID.combinedSessionState
-        return !CGEventSource.buttonState(state, button: .left)
-            && [CGEventType.keyDown, .leftMouseDown, .scrollWheel].allSatisfy {
-                CGEventSource.secondsSinceLastEventType(state, eventType: $0) > stillFor
-            }
-    }
-
-    /// Brings `window` to the front until its page can be read, and gives the
-    /// user their app back.
-    private func glimpse(_ window: Window) async throws -> WindowOutline {
-        place = nil
-        let user = NSWorkspace.shared.frontmostApplication
-        defer { user.map(Self.bringForward) }
-        let element = window.element
-        _ = await offMain { AXUIElementPerformAction(element, kAXRaiseAction as CFString) }
-        Self.bringForward(window.app)
-        return try await page(of: window, within: Self.pageWithin)
     }
 
     /// Reads `window` until its page is there and can be pressed.
@@ -624,6 +700,8 @@ final class BackgroundController {
             if app.bundleIdentifier != place.user.bundleIdentifier { self.place = nil }
             return
         }
+        cameForward = app.localizedName ?? "An app"
+        jumpy.insert(app.processIdentifier)
         Self.bringForward(place.user)
     }
 
@@ -641,5 +719,40 @@ final class BackgroundController {
             CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: type)
         }
         return last(.leftMouseDown) * 1000 < Double(Controller.ms(elapsed)) || last(.flagsChanged) < 0.3
+    }
+}
+
+/// Which links bring a browser forward when they are pressed.
+enum LinkRules {
+    /// Chrome shows its window for a link that opens a tab of its own. A page doesn't
+    /// say which do, but their names often tell, and links to other sites mostly do.
+    static func opensForward(names: [String], from here: URL?, to there: URL?) -> Bool {
+        if names.contains(where: { $0.range(of: #"\bnew (tab|window)\b"#, options: [.regularExpression, .caseInsensitive]) != nil }) {
+            return true
+        }
+        guard let here = here?.host(), let there = there?.host() else { return false }
+        return site(here) != site(there)
+    }
+
+    /// "www.crunchyroll.com" and "store.crunchyroll.com" are one site.
+    private static func site(_ host: String) -> String {
+        host.lowercased().split(separator: ".").suffix(2).joined(separator: ".")
+    }
+
+    /// Part of `Groot --self-test`.
+    static func selfTest() -> Bool {
+        let page = URL(string: "https://www.crunchyroll.com/")
+        func opens(_ name: String, _ address: String) -> Bool {
+            opensForward(names: [name], from: page, to: URL(string: address))
+        }
+        let checks = [
+            ("an episode of the same site", !opens("E1", "https://www.crunchyroll.com/watch/1")),
+            ("one that says so", opens("Games - open in a new tab", "https://www.crunchyroll.com/games")),
+            ("another site", opens("Instagram", "https://www.instagram.com/crunchyroll")),
+            ("a part of the same site", !opens("Store", "https://store.crunchyroll.com/")),
+            ("a script", !opens("Menu", "javascript:void(0)")),
+        ]
+        for (name, ok) in checks { print("\(ok ? "ok  " : "FAIL") link: \(name)") }
+        return checks.allSatisfy { $0.1 }
     }
 }
