@@ -11,11 +11,6 @@ Nobody waits for long work: what isn't on the Mac leaves for the background
 (agent/background.py) when it takes long, or when the user has something else to
 say. The next question is then answered as always, following up on what was said
 before, and the user is told how the work ended once it has (core/finished.py).
-
-A task on the Mac asked for "in the background" is another matter: it is answered
-at once and works behind the user's windows while the helper follows it
-(core/background.py). A task that was cut off, by the user or by anything else,
-can be picked up again from what the board kept of it.
 """
 
 import asyncio
@@ -26,9 +21,9 @@ import re
 import sqlite3
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Coroutine, Mapping
+from collections.abc import Coroutine, Mapping
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from groot.agent import instant
@@ -42,11 +37,9 @@ from groot.agent.speech import Say
 from groot.agent.steering import Steering
 from groot.config import Settings
 from groot.core.actions import ActionResult
-from groot.core.background import BackgroundRun, BackgroundRuns, Line
 from groot.core.context import relevant_profile
 from groot.core.conversations import Conversations, fresh_start
 from groot.core.events import (
-    BackgroundTask,
     ClientAction,
     Event,
     EventResult,
@@ -63,18 +56,10 @@ from groot.domain.intent import (
     Intent,
     PickUp,
     addressed,
-    background_word,
     classify,
-    goes_on_behind,
     in_the_background,
-    insists_on_background,
     looks_at_screen,
-    needs_an_app,
-    only_own_records,
     picks_up,
-    wants_background,
-    wants_front,
-    without_background,
     without_queue_words,
 )
 from groot.domain.redact import redact_text
@@ -105,20 +90,9 @@ _STEERED = {
     Intent.CORRECTION: "Got it.",
     Intent.REQUEST: "Got it.",
 }
-# What a stop, a pause or a resume did to the task in the background.
-_BEHIND_STEERED = {
-    Intent.STOP: "Stopping",
-    Intent.PAUSE: "Paused",
-    Intent.RESUME: "Going on with",
-}
 TITLE_LIMIT = 80
 # The outcome of a question whose work went on without its client.
 BACKGROUND = "background"
-# The outcome of a request for a task on the Mac behind the user's windows: its
-# client follows that from here.
-BEHIND = "behind"
-# How long after a task behind the windows the next one stays there without saying so.
-STAY_BEHIND = timedelta(minutes=10)
 _ON_IT = "On it. I'll tell you when it's done."
 _TAKES_LONG = "This is taking a while. I'll keep at it and tell you when it's done."
 # Instant commands worth remembering: a scroll or what was typed is not.
@@ -162,8 +136,6 @@ class _Active(Work):
     voice_turn: str | None
     # Said while it ran, to do once it is done: (task id, request).
     queued: list[_Queued] = field(default_factory=list)
-    # Set for a task that works behind the user's windows.
-    behind: BackgroundRun | None = None
     conversation: Conversation | None = None
 
     def take_up(self, title: str, task_id: str | None) -> None:
@@ -238,12 +210,6 @@ class EventHandler:
         self._active: list[_Active] = []
         # Tasks on the Mac take turns: there is one pointer.
         self._lane = asyncio.Lock()
-        # Tasks behind the user's windows need no pointer: they have their own.
-        self._behind = BackgroundRuns()
-        # What the last task behind the windows knew, and how long the user's next
-        # request on the Mac is still taken to go on with it.
-        self._conversation_behind: Conversation | None = None
-        self._stay_behind_until = datetime.min.replace(tzinfo=UTC)
         self._pending: set[asyncio.Future[Any]] = set()
         # When Groot last showed an emoji for talk that wasn't meant for it.
         self._reacted: datetime | None = None
@@ -281,13 +247,9 @@ class EventHandler:
                 "voice_ms": dict(event.timings),
             },
         )
-        return await self._on_trace(trace, self._on_user_message(event, trace, say))
-
-    async def _on_trace(self, trace: _Trace, work: Awaitable[EventResult]) -> EventResult:
-        """`work`, with everything done for it and its outcome on the trace."""
         token = CURRENT.set(trace.id)
         try:
-            result = await work
+            result = await self._on_user_message(event, trace, say)
         except (Exception, asyncio.CancelledError) as exc:
             self._trace.end(
                 trace.id,
@@ -341,20 +303,6 @@ class EventHandler:
         """Make the next question start fresh."""
         self._latest_question = None
         self._conversations.forget()
-        self._leave_behind()
-
-    def _leave_behind(self) -> None:
-        """The next request on the Mac is done in front again."""
-        self._conversation_behind = None
-        self._stay_behind_until = datetime.min.replace(tzinfo=UTC)
-
-    def follow(self, run_id: str) -> AsyncIterator[Line | None] | None:
-        """What happens to a task in the background, for the helper that does
-        its steps; None when there is none to follow."""
-        return self._behind.follow(run_id)
-
-    def stop_background(self, run_id: str) -> bool:
-        return self._behind.stop(run_id)
 
     def prepare(self, *, in_session: bool) -> None:
         """The user has started speaking: get the model ready for the question,
@@ -404,18 +352,6 @@ class EventHandler:
             trace.timings.add(VOICE + stage, ms)
         fresh, question = fresh_start(event.text)
         intent = classify(question)
-        if (word := background_word(question)) is not None:
-            if self._behind.current is not None:
-                return self._steer_behind(trace, self._behind.current, question, word)
-            if word is Intent.STOP and (named := self._background.only) is not None:
-                # Whatever is in front goes on.
-                named.steering.stop()
-                return EventResult(
-                    request_id=trace.id,
-                    answer=f"Stopped “{named.title}”.",
-                    outcome="steered",
-                    speak=False,
-                )
         if event.steer and event.voice_turn is not None:
             for active in reversed(self._active):
                 if active.voice_turn == event.voice_turn:
@@ -437,9 +373,6 @@ class EventHandler:
         trace.fresh = fresh
         if not question.strip():
             return EventResult(request_id=trace.id, answer="Okay, new question.", outcome="ok")
-        if intent is Intent.STOP and not self._active and self._behind.current is not None:
-            # Nothing else is running that it could be meant for.
-            return self._steer_behind(trace, self._behind.current, question, intent)
         direct = not event.overhearing and event.screen is None
         work = self._background.only
         if direct and intent is Intent.STOP and not self._active and work is not None:
@@ -454,12 +387,34 @@ class EventHandler:
             self._last_instant = None
             timings = self._record(trace, AgentRun(answer=answer), "ok", provider=INSTANT_PROVIDER)
             return EventResult(request_id=trace.id, answer=answer, outcome="ok", timings=timings)
-        if event.can_control:
-            picked = await self._pick_up(trace, event, question, say)
-            if picked is not None:
-                return picked
-            if self._goes_behind(trace, event, question):
-                return await self._send_behind(trace, event, question)
+        if (
+            event.can_control
+            and not event.overhearing
+            and (asked := picks_up(question))
+            and (
+                asked is PickUp.NAMED
+                or not (
+                    self._active
+                    or self._conversations.current(trace.now, in_session=event.in_session)
+                )
+            )
+        ):
+            async with self._lane:
+                task = None
+                if self._board is not None:
+                    with contextlib.suppress(GrootError):
+                        task = await self._board.unfinished()
+                if task is not None:
+                    await self._set_task(task.id, "queued")
+                    return await self._in_front(
+                        trace, event, task.request, task.id, say, picked=task
+                    )
+                if asked is PickUp.NAMED:
+                    return EventResult(
+                        request_id=trace.id,
+                        answer="There is no unfinished task to go on with.",
+                        outcome="ok",
+                    )
         if event.can_control and self._settings.instant_commands and not self._lane.locked():
             done = await self._instant(trace, question, session=event.in_session, direct=direct)
             if isinstance(done, EventResult):
@@ -655,7 +610,6 @@ class EventHandler:
         for task in going:
             task.cancel()
         await asyncio.gather(*going, return_exceptions=True)
-        await self._behind.close()
 
     async def _edit_text(self, local: BaseLLMProvider, question: str, trace: _Trace) -> EventResult:
         """Standalone edit with no tools, profile or history. Never retry it remotely."""
@@ -735,181 +689,6 @@ class EventHandler:
             request_id=trace.id, answer=_STEERED[intent], outcome="steered", speak=False
         )
 
-    def _steer_behind(
-        self, trace: _Trace, run: BackgroundRun, said: str, intent: Intent
-    ) -> EventResult:
-        """A stop, a pause or a resume meant for the task in the background."""
-        trace.parent = run.id
-        self._trace.step(run.id, "steer", intent.value, detail={"said": said, "request": trace.id})
-        match intent:
-            case Intent.STOP:
-                run.steering.stop()
-            case Intent.PAUSE:
-                run.steering.pause()
-                self._aside(self._set_task(run.task_id, "paused"))
-            case _:
-                run.steering.resume()
-                self._aside(self._set_task(run.task_id, "active"))
-        run.tell({"paused": run.steering.paused})
-        return EventResult(
-            request_id=trace.id,
-            answer=f"{_BEHIND_STEERED[intent]} “{run.title}”.",
-            outcome="steered",
-            speak=False,
-        )
-
-    def _goes_behind(self, trace: _Trace, event: UserMessage, question: str) -> bool:
-        """Whether a request is done behind the user's windows: they said so, or it
-        goes on with one that was, which they needn't say again."""
-        if insists_on_background(question):
-            self._stay_behind_until = trace.now + STAY_BEHIND
-        if wants_background(question):
-            return _may_be_on_the_mac(question)
-        if self._active or event.overhearing:
-            return False
-        if self._behind.current is None and trace.now >= self._stay_behind_until:
-            return False
-        return goes_on_behind(question) and _may_be_on_the_mac(question)
-
-    async def _send_behind(
-        self,
-        trace: _Trace,
-        event: UserMessage,
-        question: str,
-        picked: Unfinished | None = None,
-    ) -> EventResult:
-        """Starts a task in the background and answers at once: the helper
-        follows it from here (core/background.py)."""
-        title = picked.title if picked else truncate(without_background(question), TITLE_LIMIT)
-        if picked is not None:
-            task_id: str | None = picked.id
-        else:
-            task_id = await self._open_task(
-                question, title, queued=True, can_pick_up=True, background=True
-            )
-        ahead = self._behind.current
-        run = BackgroundRun(uuid.uuid4().hex, title, task_id)
-        self._behind.start(
-            run, lambda: self._run_behind(run, event, question, picked, fresh=trace.fresh)
-        )
-        self._conversations.note(
-            f"“{title}” was sent to the background, apart from this conversation. "
-            "list_tasks says how far it is.",
-            trace.now,
-        )
-        return EventResult(
-            request_id=trace.id,
-            answer="Working on it in the background."
-            if ahead is None
-            else f"Next in the background, after “{ahead.title}”.",
-            outcome=BEHIND,
-            speak=False,
-            background=BackgroundTask(id=run.id, title=title),
-        )
-
-    async def _run_behind(
-        self,
-        run: BackgroundRun,
-        event: UserMessage,
-        question: str,
-        picked: Unfinished | None,
-        *,
-        fresh: bool,
-    ) -> EventResult:
-        """A task in the background, once it is its turn: a request of its own
-        on the trace and in the log, in a conversation of its own."""
-        trace = _Trace(
-            event.client, "background", datetime.now(self._settings.tz), fresh=fresh, id=run.id
-        )
-        self._trace.begin(
-            trace.id,
-            client=event.client,
-            kind="background",
-            text=question,
-            details={"picked_up": picked is not None},
-        )
-        # Typing needs the user's own field in front, and "in the background"
-        # is said to Groot: neither goes along.
-        event = event.model_copy(update={"can_fill": False, "overhearing": False})
-        return await self._on_trace(trace, self._do_behind(run, trace, event, question, picked))
-
-    async def _do_behind(
-        self,
-        run: BackgroundRun,
-        trace: _Trace,
-        event: UserMessage,
-        question: str,
-        picked: Unfinished | None,
-    ) -> EventResult:
-        # The next request may go on with this one: "click my profile" is about the
-        # page it opened.
-        conversation = self._conversation_behind
-        self._conversation_behind = None
-        goes_on = trace.now < self._stay_behind_until and picked is None and not trace.fresh
-        if conversation is None or not goes_on or self._over_budget(conversation):
-            conversation = self._agent.start(
-                load_profile(self._settings.profile_path), background=True
-            )
-            if not trace.fresh:
-                self._look_back(trace, conversation, question)
-        active = _Active(
-            id=run.id,
-            title=run.title,
-            since=trace.now,
-            steering=run.steering,
-            front=Front(),
-            task_id=run.task_id,
-            can_control=True,
-            request_id=trace.id,
-            voice_turn=None,
-            behind=run,
-        )
-        if not run.steering.stopped:
-            await self._set_task(run.task_id, "active")
-        done = await self._ask(trace, event, question, conversation, active, picked=picked)
-        self._keep_exchange(trace, question, done, tainted=conversation.state.read_untrusted)
-        if _goes_on(done) and not run.lost:
-            self._conversation_behind = conversation
-        self._stay_behind_until = datetime.now(self._settings.tz) + STAY_BEHIND
-        outcome = "interrupted" if run.lost else str(done.outcome)
-        return self._result(trace, done, outcome)
-
-    async def _pick_up(
-        self, trace: _Trace, event: UserMessage, question: str, say: Say | None
-    ) -> EventResult | None:
-        """Goes on with a task that was cut off, when the user asks for that:
-        in so many words, or with a bare "continue" that nothing else could be
-        meant for. None when it is an ordinary question."""
-        asked = picks_up(question)
-        if asked is None:
-            return None
-        named = asked is PickUp.NAMED or wants_background(question) or wants_front(question)
-        if not named:
-            if self._active or self._conversations.current(trace.now, in_session=event.in_session):
-                return None
-            paused = self._behind.current
-            if paused is not None and paused.steering.paused:
-                return self._steer_behind(trace, paused, question, Intent.RESUME)
-        task = None
-        if self._board is not None:
-            with contextlib.suppress(GrootError):
-                task = await self._board.unfinished()
-        if task is None:
-            if not named:
-                return None
-            return EventResult(
-                request_id=trace.id,
-                answer="There is no unfinished task to go on with.",
-                outcome="ok",
-            )
-        behind = wants_background(question) or (task.background and not wants_front(question))
-        # Under its own id, so what it did before stays with it.
-        await self._set_task(task.id, "queued", background=behind)
-        if behind:
-            return await self._send_behind(trace, event, task.request, task)
-        async with self._lane:
-            return await self._in_front(trace, event, task.request, task.id, say, picked=task)
-
     async def _run_task(
         self,
         trace: _Trace,
@@ -978,9 +757,7 @@ class EventHandler:
         finally:
             for entry in active.queued:
                 await self._set_task(await entry.task_id(), "stopped")
-        # One that went on in the background is told out of the blue.
-        away = active.front.left
-        result = self._result(trace, total, total.outcome, away=away)
+        timings = self._record(trace, total, total.outcome)
         if total.outcome is Outcome.STOPPED:
             # Kept, so the next request knows what came before: its transcript
             # is whole (a stopped model call adds nothing, a stopped step is
@@ -992,28 +769,22 @@ class EventHandler:
         # A reset or newer question can arrive while the provider is answering.
         # A late reply must never replace the user's current conversation.
         # Nor may one that went on in the background (`_bring_back`).
+        away = active.front.left
         if _goes_on(total) and self._latest_question == trace.id and not away:
             self._conversations.keep(
                 conversation, datetime.now(self._settings.tz), in_session=event.in_session
             )
-        return result
-
-    def _result(
-        self, trace: _Trace, run: AgentRun, outcome: str, *, away: bool = False
-    ) -> EventResult:
-        """What the client gets for a finished run, which this also logs. `away`: the
-        client was no longer waiting for it."""
         return EventResult(
             request_id=trace.id,
-            answer=run.answer,
-            outcome=outcome,
-            proposals=[Proposal.of(a) for a in run.proposals],
-            client_actions=[ClientAction(kind="fill", text=text) for text in run.fills],
+            answer=total.answer,
+            outcome=total.outcome,
+            proposals=[Proposal.of(a) for a in total.proposals],
+            client_actions=[ClientAction(kind="fill", text=text) for text in total.fills],
             # Told out of the blue, it is said whole.
-            speak=run.speak or away,
-            streamed=run.streamed and not away,
-            timings=self._record(trace, run, outcome),
-            reaction=self._now_and_then(run.reaction, trace.now),
+            speak=total.speak or away,
+            streamed=total.streamed and not away,
+            timings=timings,
+            reaction=self._now_and_then(total.reaction, trace.now),
         )
 
     def _now_and_then(self, reaction: str, now: datetime) -> str:
@@ -1041,27 +812,24 @@ class EventHandler:
         conversation: Conversation,
         active: _Active,
         *,
+        picked: Unfinished | None = None,
         previous: AgentRun | None = None,
         say: Say | None = None,
-        picked: Unfinished | None = None,
     ) -> AgentRun:
         """One request in the run. A queued one was said later: the screen
-        captured and the field focused for the first one are not its own.
-        `picked` is what is known of a task that goes on after it was cut off."""
+        captured and the field focused for the first one are not its own."""
         run = AgentRun()
-        queued = previous is not None
-        can_control = event.can_control and not active.front.left
         if picked is not None:
             _tell_done_before(conversation, picked)
             if picked.to_do:
                 run.plan = Plan(picked.id, len(picked.to_do), picked.to_do)
-        behind = active.behind
 
-        def stepped(text: str) -> None:
+        def record_step(text: str) -> None:
             self._aside(self._note_step(active.task_id, text))
-            if behind is not None:
-                behind.tell({"step": text})
 
+        run.on_step = record_step
+        queued = previous is not None
+        can_control = event.can_control and not active.front.left
         try:
             run = await self._agent.run(
                 question,
@@ -1074,44 +842,31 @@ class EventHandler:
                 steering=active.steering,
                 task_id=active.task_id,
                 look_first=can_control
-                and behind is None
                 and (picked is not None or looks_at_screen(question))
                 # Never for talk that may not be for Groot.
                 and (not event.overhearing or addressed(question)),
                 say=say,
                 overhearing=event.overhearing and not queued,
-                background=behind is not None,
-                on_step=stepped,
                 progress=run,
                 front=active.front,
                 away=event.away,
             )
         except GrootError:
-            # The transcript may be half-written: the conversation is dropped,
-            # but a task on the Mac can be picked up from what the board kept.
-            on_the_mac = event.can_control and not active.front.left
-            await self._set_task(active.task_id, "interrupted" if on_the_mac else "failed")
+            # The transcript may be half-written: the conversation is dropped.
+            await self._set_task(
+                active.task_id, "interrupted" if can_control and not active.front.left else "failed"
+            )
             self._record(trace, _combined(previous, run) if previous else run, "error")
             raise
-        if behind is None and run.controlled:
-            # They are watching again.
-            self._leave_behind()
         if run.outcome is Outcome.OVERHEARD:
             await self._drop_overheard_task(active.task_id)
-        elif behind is not None and behind.lost:
-            await self._set_task(active.task_id, "interrupted")
         else:
             exchange = (
                 f"Asked: {html.escape(redact_text(question, 240))} "
                 f"Answered: {html.escape(redact_text(run.answer, 400))}"
             )
             conversation.recent = [*conversation.recent, exchange][-3:]
-            await self._set_task(
-                active.task_id,
-                _task_status(run),
-                # What is left needs the front: that is where it goes on.
-                background=False if run.outcome is Outcome.UNFINISHED else None,
-            )
+            await self._set_task(active.task_id, _task_status(run))
         return run
 
     async def _drop_overheard_task(self, task_id: str | None) -> None:
@@ -1167,11 +922,9 @@ class EventHandler:
     async def _open_task(
         self,
         question: str,
-        title: str | None = None,
         *,
         queued: bool,
         can_pick_up: bool = False,
-        background: bool = False,
     ) -> str | None:
         """`can_pick_up` keeps the whole request until the task is done: for one
         on the Mac, which can be cut off half way."""
@@ -1179,22 +932,19 @@ class EventHandler:
             return None
         try:
             return await self._board.open(
-                title or truncate(question, TITLE_LIMIT),
+                truncate(question, TITLE_LIMIT),
                 queued=queued,
                 request=question if can_pick_up else None,
-                background=background,
             )
         except GrootError:
             # The board is bookkeeping: a request never fails for it.
             return None
 
-    async def _set_task(
-        self, task_id: str | None, status: str, *, background: bool | None = None
-    ) -> None:
+    async def _set_task(self, task_id: str | None, status: str) -> None:
         if self._board is None or task_id is None:
             return
         with contextlib.suppress(GrootError):
-            await self._board.set(task_id, status, background=background)
+            await self._board.set(task_id, status)
 
     async def _note_step(self, task_id: str | None, text: str) -> None:
         if self._board is None or task_id is None:
@@ -1373,8 +1123,6 @@ def _circumstances(event: UserMessage) -> list[str]:
 _TASK_STATUS = {
     Outcome.OK: "done",
     Outcome.STOPPED: "stopped",
-    Outcome.UNFINISHED: "interrupted",
-    Outcome.MAX_ROUNDS: "interrupted",
 }
 # A conversation whose last question ended so can be followed up on.
 _GOES_ON = (Outcome.OK, Outcome.STOPPED, Outcome.OVERHEARD)
@@ -1390,16 +1138,6 @@ def _task_status(run: AgentRun) -> str:
         # Parts of its plan are open: it can be carried on with.
         return "interrupted"
     return _TASK_STATUS.get(run.outcome, "failed")
-
-
-def _may_be_on_the_mac(question: str) -> bool:
-    """Whether a task asked for "in the background" can need steps on the Mac. What is
-    about the notebook, research or Groot's own records doesn't: it leaves for the
-    background like any long work. Mail does: Groot changes none except in its app."""
-    if needs_an_app(question):
-        return True
-    asked = without_background(question)
-    return scope_for(asked, can_control=True) != Scope.WORK and not only_own_records(asked)
 
 
 def _tell_done_before(conversation: Conversation, task: Unfinished) -> None:

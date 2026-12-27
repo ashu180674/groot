@@ -41,7 +41,6 @@ from groot.agent.prompt import (
     NOT_FOR_ME,
     QUIET_MARK,
     SCREEN_NOW,
-    UNFINISHED_MARK,
     build_correction_turn,
     build_system_prompt,
     build_user_turn,
@@ -93,8 +92,6 @@ class Outcome(StrEnum):
     OVERHEARD = "overheard"
     # The user stopped the run while it worked.
     STOPPED = "stopped"
-    # A task in the background did what it could there: the rest needs the front.
-    UNFINISHED = "unfinished"
 
 
 @dataclass
@@ -133,14 +130,10 @@ class AgentRun:
     reaction: str = ""
     # Whether the answer already went to the voice client sentence by sentence
     # as the model wrote it (`say`), so it must not be said again.
+    on_step: Callable[[str], None] | None = None
     streamed: bool = False
     # Time spent waiting for the model and in each tool, for `groot perf`.
     timings: Timings = field(default_factory=Timings)
-    # Whether the run works behind the user's other windows: it then has the
-    # background server's steps on the Mac, never the ones that take the front.
-    background: bool = False
-    # Told each step on the Mac that was done, in a few words.
-    on_step: Callable[[str], None] | None = None
 
 
 @dataclass
@@ -184,9 +177,7 @@ _FALLBACK_ANSWERS = {
     Outcome.TRUNCATED: "My answer ran too long and was cut off. Try a narrower question.",
     Outcome.MAX_ROUNDS: "I couldn't finish looking that up. Try a narrower question.",
     Outcome.STOPPED: "Stopped.",
-    Outcome.UNFINISHED: "The rest needs the window in front.",
 }
-_OUT_OF_STEPS = "I ran out of steps before it was finished. Say “continue the task” to go on."
 
 # What a step the user stopped while it ran says to the model.
 _CUT_SHORT = "Cut short: the user stopped the task while this step ran. It may be partly done."
@@ -228,7 +219,6 @@ _AWAY = (
     "Mac. Do what you can without it, then tell them what is left and that they can ask for it."
 )
 RELEASE_ALL = "release_all"
-DO_STEPS = "do_steps"
 # Internal: ends whatever step the helper is doing for a run the user stopped.
 INTERRUPT = "interrupt"
 
@@ -237,13 +227,6 @@ _FRONT_APP = re.compile(r"Front app: (.+)\.$")
 # What the trace is handed of a result, which it redacts and cuts further.
 TRACED_CHARS = 20_000
 COMPUTER = "computer"
-BACKGROUND = "background"
-# Servers whose steps act in the app in front: not for a background run.
-IN_FRONT = frozenset({COMPUTER, "desk"})
-_WRONG_PLACE = (
-    "This step can't run here: a task in the background never takes the front, and one "
-    "in front doesn't work behind it."
-)
 SCREENSHOT = f"{COMPUTER}{SEPARATOR}screenshot"
 REMEMBER = "memory__remember"
 DRAW = "whiteboard__show"
@@ -264,7 +247,6 @@ class AgentLoop:
         writes: WriteLog,
         max_rounds: int,
         control_rounds: int | None = None,
-        background_rounds: int | None = None,
         planned_rounds: int | None = None,
         start_over_tokens: int = START_OVER_TOKENS,
         trace: Trace = NO_TRACE,
@@ -274,7 +256,6 @@ class AgentLoop:
     ) -> None:
         """`control_rounds` is the budget once a run starts a task on the Mac,
         one round per step; without it a task gets `max_rounds` like a question.
-        `background_rounds` is the budget of a task in the background.
         `planned_rounds` is the budget once the model has planned a long task, whose
         transcript starts over from the plan past `start_over_tokens`.
         `learns` says lasting facts are saved from the user's words afterwards.
@@ -286,7 +267,6 @@ class AgentLoop:
         self._writes = writes
         self._max_rounds = max_rounds
         self._control_rounds = max(max_rounds, control_rounds or max_rounds)
-        self._background_rounds = background_rounds or self._control_rounds
         self._planned_rounds = max(self._control_rounds, planned_rounds or 0)
         self._start_over_tokens = start_over_tokens
         self._trace = trace
@@ -308,27 +288,17 @@ class AgentLoop:
         return self._made.index if self._made else ""
 
     def start(
-        self,
-        profile: str,
-        *,
-        effort: Effort | None = None,
-        scope: Scope = Scope.ALL,
-        background: bool = False,
+        self, profile: str, *, effort: Effort | None = None, scope: Scope = Scope.ALL
     ) -> Conversation:
         """Open a new conversation. The system prompt and tool list stay fixed for its
-        life; `effort`, when given, replaces the setting for it. One for a task in
-        the `background` has that server's steps instead of the ones in front."""
+        life; `effort`, when given, replaces the setting for it."""
         code = self._code if scope == Scope.ALL else None
         tools = code.specs if code else self._hub.specs()
         if self._made is None:
             tools = [t for t in tools if t.name.partition(SEPARATOR)[0] != TOOLBOX]
         else:
             tools = [*tools, *self._made.specs]
-        hidden = _not_for(background=background)
-        tools = [t for t in tools if t.name.partition(SEPARATOR)[0] not in hidden]
-        if not background:
-            tools.append(BACKGROUND_WORK_SPEC)
-        tools.sort(key=lambda spec: spec.name)
+        tools = sorted([*tools, BACKGROUND_WORK_SPEC], key=lambda spec: spec.name)
         session = self._provider.open_session(
             system=build_system_prompt(
                 profile,
@@ -336,10 +306,7 @@ class AgentLoop:
                 scope=scope,
                 code_tools=code.index if code else "",
                 made_tools=self.made_index if self._made else None,
-                background=background,
-                # It opens over what the user is doing: a task behind their windows
-                # draws only when they asked for that.
-                board=not background and self._hub.get(DRAW) is not None,
+                board=self._hub.get(DRAW) is not None,
             ),
             tools=selected(tools, scope),
             effort=effort,
@@ -368,8 +335,6 @@ class AgentLoop:
         look_first: bool = False,
         say: Say | None = None,
         overhearing: bool = False,
-        background: bool = False,
-        on_step: Callable[[str], None] | None = None,
         progress: AgentRun | None = None,
         front: Front | None = None,
         away: bool = False,
@@ -389,8 +354,6 @@ class AgentLoop:
         `overhearing` says the words were heard without Groot's name: when they
         weren't meant for it, the run ends as OVERHEARD. `front` says whether the
         user still waits for it, or has turned to something else (agent/background.py).
-        `background` is for a conversation started so: the run works behind the
-        user's windows. `on_step` is told each step on the Mac that was done.
         `away` says that they asked from a chat app and don't see the Mac.
         """
         image = None
@@ -404,7 +367,6 @@ class AgentLoop:
             )
         session = conversation.session
         run = progress if progress is not None else AgentRun()
-        run.background, run.on_step = background, on_step
         state = conversation.state
         steer = steering or Steering()
         front = front or Front()
@@ -416,7 +378,6 @@ class AgentLoop:
             screen,
             can_fill=can_fill,
             can_control=can_control,
-            background=background,
             task_id=task_id,
             earlier=earlier,
             recap=recap,
@@ -566,7 +527,6 @@ class AgentLoop:
                             screen,
                             can_fill=can_fill and there,
                             can_control=can_control and there,
-                            background=background,
                             task_id=run.plan.task_id,
                             earlier=earlier,
                             recap=recap or conversation.history(),
@@ -578,7 +538,7 @@ class AgentLoop:
                             run,
                             now,
                             request_id,
-                            look=run.controlled and can_control and there and not background,
+                            look=run.controlled and can_control and there,
                         )
                         first_turn = True
                         continue
@@ -603,9 +563,6 @@ class AgentLoop:
                 # Nor are they the user's own words for a fact to remember.
                 del state.said[state.now_from :]
                 return run
-            if background and turn.text.lstrip().lower().startswith(UNFINISHED_MARK):
-                left = turn.text.lstrip()[len(UNFINISHED_MARK) :]
-                return self._finish(run, Outcome.UNFINISHED, left, wanted)
             if (
                 run.plan
                 and turn.stop is StopReason.END
@@ -622,9 +579,7 @@ class AgentLoop:
                 return self._finish(run, Outcome.TRUNCATED, turn.text, wanted)
             return self._finish(run, Outcome.OK, turn.text, wanted)
 
-        # "Carry on" goes on with this conversation, which one in the background isn't.
-        planned = run.plan is not None and run.plan.left and not background
-        ending = unfinished_answer(run.plan) if run.plan and planned else ""
+        ending = unfinished_answer(run.plan) if run.plan and run.plan.left else ""
         return self._finish(run, Outcome.MAX_ROUNDS, ending, wanted)
 
     def _can_plan(self, scope: Scope) -> bool:
@@ -633,10 +588,9 @@ class AgentLoop:
 
     def _budget(self, run: AgentRun) -> int:
         """The rounds this run may take: more for a task on the Mac, most for a planned one."""
-        rounds = self._control_rounds if run.controlled else self._max_rounds
-        if run.background:
-            rounds = self._background_rounds
-        return max(rounds, self._planned_rounds) if run.plan else rounds
+        if run.plan:
+            return self._planned_rounds
+        return self._control_rounds if run.controlled else self._max_rounds
 
     async def _look(
         self, state: RunState, run: AgentRun, now: datetime, request_id: str
@@ -683,10 +637,7 @@ class AgentLoop:
             note, seen = await self._look(conversation.state, run, now, request_id)
             told, image = told + note, seen or captured
         fresh = self.start(
-            conversation.profile,
-            effort=conversation.effort,
-            scope=conversation.scope,
-            background=run.background,
+            conversation.profile, effort=conversation.effort, scope=conversation.scope
         )
         conversation.session = fresh.session
         conversation.session.add_user_text(told, image)
@@ -778,7 +729,7 @@ class AgentLoop:
             if run.replied:
                 # Said to a card, but no less theirs than a word to the task.
                 steer.correct(run.replied)
-        if skipped is not None and run.controlled and not front.left and not run.background:
+        if skipped is not None and run.controlled and not front.left:
             await self._release(run, state, now, request_id)
         return outcomes
 
@@ -1168,10 +1119,8 @@ class AgentLoop:
         there = not front.left
         # The helper ends a wait, a batch or a countdown it is still doing, and
         # lets go of anything held; without it, held inputs are let go here.
-        # A step behind the user's windows holds nothing.
-        server = BACKGROUND if run.background else COMPUTER
-        interrupted = can_control and there and await self._interrupt(server)
-        if run.controlled and there and not interrupted and not run.background:
+        interrupted = can_control and there and await self._interrupt()
+        if run.controlled and there and not interrupted:
             await self._release(run, state, now, request_id)
         run.must_speak = False
         prefix = QUIET_MARK if run.controlled else ""
@@ -1195,8 +1144,8 @@ class AgentLoop:
             detail={"round": round_, **(detail or {})},
         )
 
-    async def _interrupt(self, server: str) -> bool:
-        name = f"{server}{SEPARATOR}{INTERRUPT}"
+    async def _interrupt(self) -> bool:
+        name = f"{COMPUTER}{SEPARATOR}{INTERRUPT}"
         if self._hub.lookup(name) is None:
             return False
         try:
@@ -1301,8 +1250,6 @@ class AgentLoop:
                 "Groot helper (hold the talk keys or press the type shortcut).",
                 is_error=True,
             )
-        if tool.server.name in _not_for(background=run.background):
-            return ToolOutcome(call.id, _WRONG_PLACE, is_error=True)
 
         decision = decide(
             tool.permission,
@@ -1505,26 +1452,9 @@ class AgentLoop:
         marked = QUIET.match(text.lstrip()) is not None
         silent = SILENT.match(text.lstrip()) is not None and not run.must_speak
         run.outcome = outcome
-        out_of_steps = outcome is Outcome.MAX_ROUNDS and run.controlled
-        fallback = _OUT_OF_STEPS if out_of_steps else _FALLBACK_ANSWERS.get(outcome, "")
-        run.answer = MARKS.sub("", text).strip() or fallback
+        run.answer = MARKS.sub("", text).strip() or _FALLBACK_ANSWERS.get(outcome, "")
         run.speak = not (silent or (marked and _keep_quiet(run, question)))
         return run
-
-
-def _not_for(*, background: bool) -> frozenset[str]:
-    """The servers a run has no use for: they act where it doesn't work."""
-    return IN_FRONT if background else frozenset({BACKGROUND})
-
-
-def _tell_step(run: AgentRun, tool: str, arguments: dict[str, object], *, failed: bool) -> None:
-    """Passes on a step that was done. Of several in one call that failed, some
-    may have been; a single one that failed was not."""
-    if run.on_step is None or (failed and tool != DO_STEPS):
-        return
-    said = describe_step(tool, arguments)
-    if said is not None:
-        run.on_step(f"Only some of: {said}" if failed else said)
 
 
 def _may_stay_quiet(run: AgentRun, question: str) -> bool:
@@ -1591,3 +1521,13 @@ def _keep_quiet(run: AgentRun, question: str) -> bool:
         and not run.answer.endswith("?")
         and _ASKS_TO_HEAR.search(question) is None
     )
+
+
+def _tell_step(run: AgentRun, tool: str, arguments: dict[str, object], *, failed: bool) -> None:
+    """Passes on a step that was done. Of several in one call that failed, some
+    may have been; a single one that failed was not."""
+    if run.on_step is None or (failed and tool != "do_steps"):
+        return
+    said = describe_step(tool, arguments)
+    if said is not None:
+        run.on_step(f"Only some of: {said}" if failed else said)

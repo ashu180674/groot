@@ -38,8 +38,6 @@ if TYPE_CHECKING:
 
 RULEBOOK_EXAMPLE = REPO_ROOT / "config" / "rulebook.example.toml"
 JOBS = get_args(JobName)
-# How long a stopping service waits for its open connections.
-SHUTDOWN_SECONDS = 2
 # The helper's Logs window reads these lines back; keep the timestamp first.
 LOG_FORMAT = "%(asctime)s.%(msecs)03d %(levelname)s %(name)s: %(message)s"
 LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
@@ -101,9 +99,8 @@ def cmd_serve(settings: Settings, _: argparse.Namespace) -> None:
         host=settings.host,
         port=settings.port,
         log_config=None,
-        # Neither a client waiting to hear of finished work nor one following a task
-        # on the Mac may hold up a restart.
-        timeout_graceful_shutdown=SHUTDOWN_SECONDS,
+        # A client waiting to hear of finished work must not hold up a restart.
+        timeout_graceful_shutdown=2,
     )
 
 
@@ -430,10 +427,7 @@ def cmd_tasks(settings: Settings, args: argparse.Namespace) -> None:
     if not board["tasks"]:
         print("No tasks yet.")
     for task in board["tasks"]:
-        where = ", in the background" if task["background"] else ""
-        print(f"[{task['id']}] {task['status']:<11} {task['title']}  ({task['updated']}{where})")
-        if task.get("steps"):
-            print(f"    {task['steps']} steps, the latest: {task['latest_step']}")
+        print(f"[{task['id']}] {task['status']:<11} {task['title']}  ({task['updated']})")
         for part in task["plan"]:
             found = f": {part['found']}" if part["found"] else ""
             print(f"    {part['part']}. [{part['status']}] {part['text']}{found}")
@@ -441,16 +435,6 @@ def cmd_tasks(settings: Settings, args: argparse.Namespace) -> None:
             print(f"    {note['kind']}: {note['text']}")
     for context in board["context"]:
         print(f"context [{context['id']}] {context['text']}")
-
-
-def cmd_background(settings: Settings, args: argparse.Namespace) -> None:
-    """For the helper: follow a task in the background, doing its steps
-    meanwhile, or stop it."""
-    if args.stop:
-        client.request(settings, "POST", f"/background/{args.run_id}/stop")
-        return
-    for line in client.follow_background(settings, args.run_id):
-        print(json.dumps(line), flush=True)
 
 
 def cmd_todo_done(settings: Settings, args: argparse.Namespace) -> None:
@@ -1329,11 +1313,6 @@ def _parser() -> argparse.ArgumentParser:
     tasks_sub = tasks.add_subparsers(dest="action")
     tasks_stop = tasks_sub.add_parser("stop", help="stop one that goes on in the background")
     tasks_stop.add_argument("task_id")
-    background = sub.add_parser(
-        "background", help="follow a task in the background, as JSON lines (the helper)"
-    )
-    background.add_argument("run_id")
-    background.add_argument("--stop", action="store_true", help="stop it instead")
     todo_done = sub.add_parser("todo-done", help="mark a to-do done")
     todo_done.add_argument("todo_id")
     memory = sub.add_parser("memory", help="what Groot has learned about you")
@@ -1520,7 +1499,6 @@ COMMANDS: dict[str, Callable[[Settings, argparse.Namespace], None]] = {
     "todos": cmd_todos,
     "reminders": cmd_reminders,
     "tasks": cmd_tasks,
-    "background": cmd_background,
     "todo-done": cmd_todo_done,
     "memory": cmd_memory,
     "privacy": cmd_privacy,

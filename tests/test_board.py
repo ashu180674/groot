@@ -14,7 +14,6 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError as Refused
 
 from groot.agent.loop import AgentLoop, AgentRun
-from groot.agent.prompt import BOARD_GUIDE
 from groot.agent.routing import Scope, selected
 from groot.config import Settings
 from groot.core.board import FRESH_SECONDS, NO_SCREEN, OUTSIDE_SECONDS, UNSEEN, Board, CardView
@@ -560,16 +559,6 @@ async def test_the_model_is_taught_the_board_only_when_it_has_one(settings: Sett
         ]
         assert set(names) >= {t.name for t in selected(here.hub.specs(), Scope.PERSONAL)}
         assert SHOW in {t.name for t in selected(here.hub.specs(), Scope.PERSONAL)}
-
-
-async def test_a_task_behind_the_windows_is_not_told_to_draw_unasked(settings: Settings) -> None:
-    async with room(settings) as here:
-        # Act
-        here.agent.start("", background=True)
-
-        # Assert
-        assert BOARD_GUIDE not in here.provider.systems[0]
-        assert SHOW in {tool.name for tool in here.provider.tools}
 
 
 async def test_looking_at_the_board_is_reading_what_others_may_have_written(

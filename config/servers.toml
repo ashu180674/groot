@@ -154,16 +154,3 @@ untrusted_content = true
 # Both wait for the user's word: the reply after one is always read aloud.
 approval_tools = ["confirm", "review"]
 internal_tools = ["interrupt"]
-
-[servers.background]
-module = "groot.servers.background"
-# Steps in a window that stays where it is, behind the others, for a task you
-# asked for "in the background": reading the window, pressing a control by its
-# name, opening an app or a site. Offered in place of `computer`, never with it.
-# The helper refuses the same apps, asks before more kinds of button, and
-# shows the task in its menu, where you can stop it.
-permission = "local_control"
-# A window's text was written by other people.
-untrusted_content = true
-approval_tools = ["confirm"]
-internal_tools = ["interrupt"]

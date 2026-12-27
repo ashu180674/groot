@@ -47,10 +47,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let panel: Panel
     private let board: Board
     private let control: Controller
-    private lazy var background = BackgroundController(panel: panel) { [weak self] in self?.isQuiet ?? false }
-    private let browsersAhead = BrowsersAhead()
-    /// Tasks in the background, oldest first: the one worked on, then those waiting for it.
-    private var behind: [BackgroundRun] = []
     private var controlServer: ControlServer?
     /// Where a typed question came from: the app in front and the field it had
     /// focused, noted as the panel opened.
@@ -101,7 +97,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if !self.typedBusy { self.setStatus(.idle) }
         }
         AVCaptureDevice.requestAccess(for: .audio) { _ in }
-        browsersAhead.start()
         HelperLog.info("helper launched from \(Bundle.main.bundlePath)")
         Task { await configure(service: true, client: true) }
     }
@@ -139,14 +134,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         HelperLog.info("helper quitting")
         // Nothing stays held, and apps get back the settings Groot changed.
-        // A task in the background is cut off, and can be picked up again.
-        for run in behind {
-            run.process?.interrupt()
-            background.end(run.id)
-        }
         control.end()
         control.inSession = false
-        browsersAhead.stop()
         voice.stop()
         board.stop()
         services.forEach { $0.stop() }
@@ -156,11 +145,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// The endpoint Groot's steps on this Mac arrive at, and Esc's part in them.
     private func startControl(_ linkPath: URL) {
         let control = control
-        let background = background
-        controlServer = ControlServer(linkPath: linkPath) { command in
-            command["background"] as? Bool == true
-                ? await background.handle(command) : await control.handle(command)
-        }
+        controlServer = ControlServer(linkPath: linkPath) { command in await control.handle(command) }
         if controlServer == nil { problem("Groot can't act on this Mac: its control endpoint didn't start.") }
     }
 
@@ -317,8 +302,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard voiceAnswering, !["filler", "resume", "queue"].contains(event.intent) else { return }
             control.steered(saying: event.text ?? "", deliberate: event.overhearing == false)
         case "reply":
-            // Also when another question took its place: it runs only while it is followed.
-            if let task = event.reply?.background { follow(task) }
             guard voiceAnswering, let reply = event.reply else { return }
             control.end()
             voiceGoesOn = reply.goesOn
@@ -435,7 +418,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard turn == typedTurn else {
             // It made way for another question. Done all the same, its answer still counts.
             if let reply, reply.outcome == "ok" { finished(reply, question: question) }
-            if let task = reply?.background { follow(task) }
             return
         }
         control.end()
@@ -445,7 +427,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             panel.hide()
             tell("Stopped.")
         } else if output.status == 0, let reply {
-            if let task = reply.background { follow(task) }
             var filled: String?
             if let text = reply.fill, let target { filled = await fill(text, into: target) }
             setStatus(.idle)
@@ -464,71 +445,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             problem("Groot couldn't answer. \(output.error)")
         }
         await refreshProposals()
-    }
-
-    // MARK: Tasks in the background
-
-    /// Neither asking, answering nor listening: what a task in the background
-    /// has to say can be shown.
-    private var isQuiet: Bool { control.isIdle && !typedBusy && !voiceAnswering && holding == nil }
-
-    /// Follows a task from here to its end. Its steps run only meanwhile
-    /// (ControlBackground.swift), and it starts once it is followed.
-    private func follow(_ task: Reply.BackgroundTask) {
-        let run = BackgroundRun(id: task.id, title: task.title)
-        behind.append(run)
-        showProgress()
-        Task {
-            let output = await Groot.run(
-                ["background", run.id], started: { run.process = $0 },
-                line: { [weak self] line in self?.heard(line, of: run) })
-            background.end(run.id)
-            behind.removeAll { $0 === run }
-            showProgress()
-            await refreshProposals()
-            if run.outcome == nil { HelperLog.warning("a background task ended without a result") }
-            let outcome = run.outcome
-                ?? "“\(run.title)” was cut off. \(output.status == 0 ? "" : output.error + " ")Say “continue the task” to go on."
-            // Beside the buddy once nothing else of Groot's is on screen, however long that takes.
-            while !isQuiet || panel.isVisible { try? await Task.sleep(for: .milliseconds(300)) }
-            tell(outcome, question: run.title)
-        }
-    }
-
-    private func heard(_ line: Data, of run: BackgroundRun) {
-        guard let line = try? JSONDecoder().decode(BackgroundLine.self, from: line) else { return }
-        if line.started == true {
-            run.state = .working
-            background.begin(run.id)
-            browsersAhead.taskStarted()
-        }
-        if let paused = line.paused { run.state = paused ? .paused : .working }
-        if let step = line.step { run.step = step }
-        if let result = line.result { run.outcome = result.answer }
-        if let error = line.error { run.outcome = "Groot couldn't finish “\(run.title)”. \(error)" }
-        showProgress()
-    }
-
-    /// The menu bar says that something is being done, and what, on hover.
-    private func showProgress() {
-        statusItem.button?.toolTip = behind.first.map { "\($0.title): \($0.progress)" }
-        showCounts()
-    }
-
-    private func showCounts() {
-        let parts = [behind.isEmpty ? "" : "…", proposals.isEmpty ? "" : "\(proposals.count)"].filter { !$0.isEmpty }
-        statusItem.button?.title = parts.isEmpty ? "" : " " + parts.joined(separator: " ")
-        statusItem.length = parts.isEmpty ? NSStatusItem.squareLength : NSStatusItem.variableLength
-    }
-
-    @objc private func stopBackground(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String else { return }
-        // The helper refuses its steps at once; the service then ends the task.
-        background.stop(id)
-        Task {
-            let output = await Groot.run(["background", id, "--stop"])
-            if output.status != 0 { problem("Groot couldn't stop that task. \(output.error)") }
-        }
     }
 
     /// Types the answer's text into the field the user was in.
@@ -654,17 +570,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let grant = item("Allow \(kind.name)…", #selector(grant(_:)))
             grant.tag = tag
             menu.addItem(grant)
-        }
-        if !behind.isEmpty {
-            menu.addItem(.separator())
-            menu.addItem(.sectionHeader(title: "In the Background"))
-            for run in behind {
-                menu.addItem(note(run.title))
-                menu.addItem(note("    " + Controller.clip(run.progress, 60)))
-                let stop = item("Stop “\(Controller.clip(run.title, 30))”", #selector(stopBackground(_:)))
-                stop.representedObject = run.id
-                menu.addItem(stop)
-            }
         }
         if !proposals.isEmpty {
             menu.addItem(.separator())
@@ -806,7 +711,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let output = await Groot.run(["actions", "--json"])
         guard output.status == 0, let data = output.stdout.data(using: .utf8) else { return }
         proposals = (try? JSONDecoder().decode([Proposal].self, from: data)) ?? []
-        showCounts()
+        statusItem.button?.title = proposals.isEmpty ? "" : " \(proposals.count)"
+        statusItem.length = proposals.isEmpty ? NSStatusItem.squareLength : NSStatusItem.variableLength
     }
 
     // MARK: Feedback
@@ -870,35 +776,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
 }
 
-/// A task in the background, as far as the helper has heard.
-@MainActor
-private final class BackgroundRun {
-    enum State { case waiting, working, paused }
-
-    let id: String
-    let title: String
-    var state = State.waiting
-    /// The latest thing it did.
-    var step: String?
-    /// How it ended, in words.
-    var outcome: String?
-    /// The command that follows it: ending it cuts the task off.
-    var process: Process?
-
-    init(id: String, title: String) {
-        self.id = id
-        self.title = title
-    }
-
-    var progress: String {
-        switch state {
-        case .waiting: "Waiting for its turn"
-        case .working: step ?? "Working…"
-        case .paused: "Paused" + (step.map { " after: \($0)" } ?? "")
-        }
-    }
-}
-
 // MARK: - Entry point
 
 @main
@@ -916,10 +793,6 @@ enum Main {
             let names = SpokenName.selfTest()
             let apps = AppNames.selfTest()
             let menus = MainActor.assumeIsolated { MenuNames.selfTest() }
-            let outline = WindowOutline.selfTest()
-            let covering = Covering.selfTest()
-            let tab = BrowserTab.selfTest()
-            let links = LinkRules.selfTest()
             let annotate = AnnotationTests.run()
             let review = ReviewCountdown.selfTest()
             let made = MadeTool.selfTest()
@@ -929,15 +802,9 @@ enum Main {
             let board = MainActor.assumeIsolated { BoardTests.run() }
             Task { @MainActor in
                 let moves = await WindowMove.selfTest()
-                exit(moves && fill && control && confirm && consent && input && held && names && apps && menus && outline && covering && tab && links && annotate && review && made && geometry && logs && buddy && board ? 0 : 1)
+                exit(moves && fill && control && confirm && consent && input && held && names && apps && menus && annotate && review && made && geometry && logs && buddy && board ? 0 : 1)
             }
             dispatchMain()
-        }
-        if arguments.count >= 3, arguments[1] == "--check-background", let port = Int(arguments[2]) {
-            let app = NSApplication.shared
-            app.setActivationPolicy(.accessory)
-            Task { @MainActor in exit(await BackgroundCheck.run(port: port) ? 0 : 1) }
-            app.run()
         }
         if arguments.count >= 3, arguments[1] == "--listen" {
             Task {

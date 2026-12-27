@@ -307,7 +307,7 @@ async def test_work_the_user_need_not_wait_for_leaves_at_once(settings: Settings
     done = asyncio.Event()
     async with rigged(settings, [after(done, text_turn("Sorted."))], patience=60) as rig:
         # Act
-        result = await rig.ask("Sort my to-dos in the background")
+        result = await rig.ask("Sort my notes in the background")
         done.set()
         told = await rig.told()
 
@@ -407,39 +407,11 @@ async def test_stop_said_on_its_own_stops_the_one_thing_that_goes_on(settings: S
         # Act
         result = await rig.ask("Stop")
         nothing = await rig.finished.next(MAC, after=None, wait=0.05)
-        await until(lambda: rig.store.recent(finished=1)[0].status is not Status.BACKGROUND)
 
     # Assert
     assert result.answer == "Stopped “Work out the long thing”."
     assert nothing is None
     assert rig.store.recent(finished=1)[0].status is Status.STOPPED
-
-
-async def test_stopping_the_background_task_leaves_the_one_in_front(settings: Settings) -> None:
-    # Arrange
-    done = asyncio.Event()
-    steps: list[Step] = [
-        after(asyncio.Event(), text_turn("Never.")),
-        tool_turn(CLICK),
-        after(done, text_turn("Clicked.")),
-    ]
-    async with rigged(settings, steps) as rig:
-        await rig.ask("Work out the long thing")
-        clicking = asyncio.create_task(rig.ask("Press the button"))
-        await until(lambda: rig.provider.started == 3)
-
-        # Act
-        result = await rig.ask("stop the background task", steer=True)
-        done.set()
-        in_front = await clicking
-
-    # Assert
-    assert result.answer == "Stopped “Work out the long thing”."
-    assert in_front.answer == "Clicked."
-    assert {t.title: t.status for t in rig.store.recent(finished=5)} == {
-        "Work out the long thing": Status.STOPPED,
-        "Press the button": Status.DONE,
-    }
 
 
 @pytest.mark.parametrize("known", [True, False])

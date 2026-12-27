@@ -117,33 +117,6 @@ enum Apps {
         }
     }
 
-    /// The running app called `name` (or whose name contains it), unless it is off limits.
-    static func running(_ name: String) throws -> NSRunningApplication {
-        let wanted = name.lowercased().trimmingCharacters(in: .whitespaces)
-        let running = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
-        guard
-            let app = running.first(where: { $0.localizedName?.lowercased() == wanted })
-                ?? running.first(where: { $0.localizedName?.lowercased().contains(wanted) == true })
-        else { throw HelperError("\(name) isn't running. Open it with open_app.") }
-        if case .refuse(let reason) = ControlRules.app(app.bundleIdentifier ?? "") { throw HelperError(reason) }
-        return app
-    }
-
-    /// The app that opens `address`: the one asked for, or the user's browser.
-    static func browser(for address: String, named name: String?) throws -> (url: URL, browser: URL) {
-        guard let url = URL(string: address), ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {
-            throw HelperError("Groot opens only http and https addresses.")
-        }
-        if let name, !name.trimmingCharacters(in: .whitespaces).isEmpty { return (url, try find(name)) }
-        guard let browser = NSWorkspace.shared.urlForApplication(toOpen: url) else {
-            throw HelperError("No browser would open that address.")
-        }
-        if case .refuse(let reason) = ControlRules.app(Bundle(url: browser)?.bundleIdentifier ?? "") {
-            throw HelperError(reason)
-        }
-        return (url, browser)
-    }
-
     private static func called(_ url: URL) -> String { url.deletingPathExtension().lastPathComponent }
 
     /// With nothing to show, such as another app's link handler: opened only by its whole name.

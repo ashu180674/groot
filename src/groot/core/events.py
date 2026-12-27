@@ -133,14 +133,6 @@ class ClientAction(BaseModel):
     text: str
 
 
-class BackgroundTask(BaseModel):
-    """A task that goes on in the background after the answer: the helper follows
-    it (GET /background/{id}) and does its steps meanwhile."""
-
-    id: str
-    title: str
-
-
 class EventResult(BaseModel):
     request_id: str
     answer: str
@@ -159,5 +151,3 @@ class EventResult(BaseModel):
     streamed: bool = False
     # Where the time went, in milliseconds per stage (see domain/timing.py).
     timings: dict[str, int] = {}
-    # Set when the answer only says that a task goes on in the background.
-    background: BackgroundTask | None = None

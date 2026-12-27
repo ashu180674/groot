@@ -91,9 +91,8 @@ nobody is talking. A change that needs your yes comes as a card, as always.
   background. With several, say which ("stop the report"), or press **Stop** in
   the Tasks window (`groot tasks stop <id>`).
 - **Add to it**: "for the report, leave out March" is passed on in your words.
-- **Your Mac stays yours.** This work never clicks, types or fills:
-  if it needs to, it tells you what is left. (Asked for "in the background" from the
-  start, a task on your Mac can press buttons [behind your windows](#in-the-background).) A task that has already acted on your
+- **Your Mac stays yours.** Work in the background never clicks, types or fills:
+  if it needs to, it tells you what is left. A task that has already acted on your
   Mac stays in front, and ends when you ask for something else.
 - Up to three go on at once; one more keeps you waiting as before.
 - If Groot restarts meanwhile, it tells you what was cut off.
@@ -101,10 +100,9 @@ nobody is talking. A change that needs your yes comes as a card, as always.
 ## Tasks
 
 Every request is a task on Groot's task board: queued, running, paused, done,
-stopped, interrupted or failed, with its title, the steps it took, the corrections
-you made and any progress notes. Tasks on the Mac run one at a time (there is one
-pointer); anything else can go on [in the background](#work-in-the-background), and
-so can what needs [no pointer](#in-the-background). The model can give a
+stopped or failed, with its title, the corrections you made and any progress
+notes. Tasks on the Mac run one at a time (there is one pointer); anything else
+can go on [in the background](#work-in-the-background). The model can give a
 task a better title, leave progress notes on a long one so it can be picked
 up again, and keep context notes for later tasks ("the budget is the Q3
 tab"). See them with `groot tasks`. They live in `tasks.db`, only on your
@@ -127,104 +125,12 @@ plan is kept with the task, so you can follow it in **Tasks** or `groot tasks`.
   the reason, and the other parts still get done. If Groot tries to answer with
   parts open, it is told once to go on.
 - **Carrying on.** When it runs out of steps, or you stop it, say "carry on":
-  finished parts are not done again, even after a restart. With the conversation gone,
-  say ["continue the task"](#picking-up-a-task).
+  finished parts are not done again, even after a restart.
 
 Every guard below stays as it is: Esc and "stop" end it at once, and a step that
 needs your yes still waits for it. What a part found is kept in `tasks.db`,
 readable only by you, without links, keys or passwords, for
 `GROOT_TASK_RETENTION_DAYS`.
-
-## In the background
-
-Say "in the background" and Groot works in a window behind the others while you
-keep working in front:
-
-- "In the background, press Next in the export window until it's done"
-- "Archive the newsletters in Mail in the background"
-- "In the background, open the build page and tell me when it says passed"
-
-Groot answers at once ("Working on it in the background.") and shows the result
-beside your cursor when it's done. Your pointer, your keyboard and the app you
-are in stay yours. You can ask Groot other things meanwhile. One such task
-runs at a time; the next waits for it. Research, your notebook, to-dos and reminders
-need no window: those go on [as other work does](#work-in-the-background).
-
-**Following it.** The menu bar icon shows "…" while something runs. Its menu
-lists each background task with its latest step and a **Stop** item, and hovering
-over the icon shows the same. `groot tasks` shows it in a terminal.
-
-| Say | Groot |
-| --- | --- |
-| "stop the background task" | Stops it (so does a plain "stop" when nothing else is running) |
-| "pause / resume the background task" | Holds it before its next step, then goes on |
-
-Esc doesn't stop a background task: it belongs to the question in front.
-
-**What it can do there.** Through Accessibility it reads the window as text, presses
-buttons, links, tabs and checkboxes by name, fills in one-line fields and closes browser
-tabs. It can also open an app or a web address behind the others and wait for some words
-to appear. Keys, menus, dragging and replacing a longer text need the window in front.
-Groot then says what is left; say "continue the task" to have it finished in front of
-you. It draws on the [board](board.md), which opens over what you are doing, only when you
-ask for that.
-
-**It stays there.** What you say next goes on behind too: after "In the background, open
-Crunchyroll", just say "click my profile and play Overlord". That holds for 10 minutes
-after the last such step. To see it instead, say "here", "in front" or "show me".
-
-**What works where** (tested on macOS 26.0, with the window fully covered and
-on another desktop):
-
-| Window | In the background |
-| --- | --- |
-| Mac apps (AppKit, SwiftUI, embedded web views) | Works. On another desktop only the app's main window is found |
-| Electron apps (VS Code) | Works, once seen |
-| Chromium browsers (tested in Edge and Chrome) | Works, once seen |
-
-- **Seen once.** Electron apps and browsers give a page to Accessibility only
-  once it has been on screen after Groot asked for it. From your first task in
-  the background on, Groot asks a browser whenever you have it in front, and leaves
-  it so until Groot quits, so its pages can be read later without showing it. This
-  can make the browser a little slower.
-- **When a page can't be read yet.** Groot never shows the window itself. It waits a
-  minute for you to look at it, then tells you what is left. Look at it once and say
-  "continue the task".
-- **Opening a page.** Browsers made from Chrome (Chrome, Edge, Brave) get a new tab
-  and stay where they are: Groot puts the address in the address bar and sends Return
-  to that browser alone. It opens nothing in other browsers, which would come forward,
-  nor in the browser you are working in.
-- **A closed browser or Electron app.** It comes forward as it starts, whatever it is
-  asked. Groot doesn't start it and says so: open it once yourself.
-- **Links that open a tab of their own.** Pressing one brings Chrome forward, so Groot
-  opens its address in a new tab instead. It knows such a link by its name ("open in a
-  new tab") or because it leads to another site. A page doesn't tell about the rest: if
-  one does come forward, Groot puts your app back at once, tells you, and opens that
-  task's other links by address.
-- **How to ask.** "In the background" can come first, last, or after other words ("Do one
-  thing. In the background, open…"). A task asked for without it is done in front, unless
-  it follows one in the background.
-
-`clients/macos/check-background.sh` checks on real windows that these steps never change the
-app or the desktop you are in.
-
-**Staying safe.** Nobody is watching, so Groot asks about more buttons than in
-front: also Accept, Approve, Merge, Share, Install, Join and the like. The card
-waits until you are done with anything else you asked Groot, is answered only by
-a click, and gives up after 10 minutes. The same apps are off limits, and
-password fields are never read.
-
-## Picking up a task
-
-A task that was cut off (Esc, "stop", a restart, a lost connection, too many
-steps) can go on later. Within a day, say "continue the task" (or "finish the
-task", "pick up where you left off"). Groot gets your request, your corrections,
-its notes, its plan and the steps it had done, looks at how things are now, and carries on
-instead of starting over. A bare "continue" does this too when no conversation is
-open. Add "in the background" or "here" to choose where it goes on.
-
-A task that was running when Groot stopped is marked interrupted; it never
-restarts by itself.
 
 ## Several displays
 
@@ -604,3 +510,5 @@ first ([features.md](features.md#18-safety-and-privacy)).
   ([Long tasks](#long-tasks)), and an hour in all.
 - The confirmation rule for Return knows desktop messaging apps by name. In a
   web app such as WhatsApp Web, it relies on the model asking first.
+
+If a Mac task is interrupted, say “continue the task” within a day. Groot checks the current screen and uses the saved request, steps, corrections and plan to pick up where it stopped.

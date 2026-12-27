@@ -33,7 +33,6 @@ class Unfinished:
     id: str
     title: str
     request: str
-    background: bool
     # Whether the user stopped it, rather than an error or a restart.
     stopped: bool
     updated: str
@@ -50,9 +49,7 @@ class TaskBoard:
         self._hub = hub
         self._on = hub.lookup(TRACK_TOOL) is not None
 
-    async def open(
-        self, title: str, *, queued: bool, request: str | None = None, background: bool = False
-    ) -> str | None:
+    async def open(self, title: str, *, queued: bool, request: str | None = None) -> str | None:
         """A new task's id, or None without the tasks server. `request`, all the
         user asked, is kept until it is done, for a task that can be picked up."""
         if not self._on:
@@ -63,7 +60,6 @@ class TaskBoard:
                 "title": title,
                 "status": "queued" if queued else "active",
                 "request": request,
-                "background": background,
             },
         )
         return str(result["task_id"])
@@ -79,7 +75,6 @@ class TaskBoard:
             id=task["id"],
             title=task["title"],
             request=task["request"],
-            background=task["background"],
             stopped=task["status"] == "stopped",
             updated=task["updated"],
             corrections=tuple(task["corrections"]),
@@ -89,14 +84,9 @@ class TaskBoard:
             to_do=tuple(task["to_do"]),
         )
 
-    async def set(
-        self, task_id: str | None, status: str, *, background: bool | None = None
-    ) -> None:
-        """`background`, when given, says where the task goes on from here."""
+    async def set(self, task_id: str | None, status: str) -> None:
         if task_id is not None:
-            await self._hub.call_internal_json(
-                UPDATE_TOOL, {"task_id": task_id, "status": status, "background": background}
-            )
+            await self._hub.call_internal_json(UPDATE_TOOL, {"task_id": task_id, "status": status})
 
     async def correct(self, task_id: str | None, text: str) -> None:
         if task_id is not None:

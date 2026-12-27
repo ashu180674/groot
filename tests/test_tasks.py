@@ -164,9 +164,8 @@ def test_tasks_kept_before_the_upgrade_are_still_there(tmp_path: Path, version: 
     (task,) = TaskStore(path).recent(finished=5)
 
     # Assert
-    assert (task.id, task.status, task.request, task.background) == (
+    assert (task.id, task.status, task.request) == (
         "t1",
         Status.STOPPED,
         None,
-        False,
     )

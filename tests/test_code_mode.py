@@ -435,36 +435,18 @@ async def test_a_change_the_code_did_not_wait_for_is_seen_through_and_told(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Arrange
-    begun, ended = asyncio.Event(), asyncio.Event()
-    call, run, sandbox = rig.hub.call, rig.code._sandbox.run, rig.code._sandbox
+    plain = rig.hub.call
 
-    async def answered_late(*args: Any, **kwargs: Any) -> Any:
-        result = await call(*args, **kwargs)
-        begun.set()
-        await ended.wait()  # it has happened, and the answer is on its way
+    async def slow(*args: Any, **kwargs: Any) -> Any:
+        result = await plain(*args, **kwargs)
+        await asyncio.sleep(0.05)  # it has happened, and the answer is on its way
         return result
 
-    async def once_begun(query: str = "") -> str:
-        await begun.wait()
-        return query
-
-    async def ending(*args: Any) -> Any:
-        finished = await run(*args)
-        ended.set()
-        return finished
-
-    monkeypatch.setattr(rig.hub, "call", answered_late)
-    monkeypatch.setattr(rig.code, "_find", once_begun)
-    monkeypatch.setattr(sandbox, "run", ending)
+    monkeypatch.setattr(rig.hub, "call", slow)
 
     # Act
     _, provider = await rig.ask(
-        code(
-            "todos__add_todo(text='Call Ariel')",
-            "todos__add_todo(text='Pay rent')",
-            "await find_tools()",
-            "'ok'",
-        ),
+        code("todos__add_todo(text='Call Ariel')", "todos__add_todo(text='Pay rent')", "'ok'"),
         text_turn("Added one."),
     )
 

@@ -73,7 +73,6 @@ def build_server(store: TaskStore, *, tz: ZoneInfo, retention: timedelta) -> MCP
             "title": task.title,
             "status": task.status.value,
             "updated": f"{task.updated_at.astimezone(tz):%a %d %b %H:%M}",
-            "background": task.background,
             **progress,
             "notes": [
                 {"kind": n.kind.value, "text": n.text}
@@ -194,18 +193,14 @@ def build_server(store: TaskStore, *, tz: ZoneInfo, retention: timedelta) -> MCP
         return {"forgot": context_id}
 
     @server.tool()
-    def track_task(
-        title: str, status: Status, request: str | None = None, background: bool = False
-    ) -> dict[str, Any]:
+    def track_task(title: str, status: Status, request: str | None = None) -> dict[str, Any]:
         """Internal: open a task for a request. `request` is all of it, kept
         redacted until the task is finished, so it can be picked up again."""
         now = datetime.now(tz)
         store.purge(now - retention)
         store.forget_requests(now - PICK_UP_WITHIN)
         kept = redact_text(request, REQUEST_LIMIT) if request else None
-        task = store.add(
-            clean(title, TITLE_LIMIT), status, now, request=kept, background=background
-        )
+        task = store.add(clean(title, TITLE_LIMIT), status, now, request=kept)
         return {"task_id": task.id}
 
     @server.tool()
@@ -219,7 +214,6 @@ def build_server(store: TaskStore, *, tz: ZoneInfo, retention: timedelta) -> MCP
                 "id": task.id,
                 "title": task.title,
                 "request": task.request,
-                "background": task.background,
                 "status": task.status.value,
                 "updated": f"{task.updated_at.astimezone(tz):%A %H:%M}",
                 "corrections": task.texts(NoteKind.CORRECTION),
@@ -235,16 +229,11 @@ def build_server(store: TaskStore, *, tz: ZoneInfo, retention: timedelta) -> MCP
         }
 
     @server.tool()
-    def update_task(
-        task_id: TaskId, status: Status, background: bool | None = None
-    ) -> dict[str, Any]:
-        """Internal: a task started, paused, resumed or ended. `background` says
-        where it goes on from here, when that changes."""
+    def update_task(task_id: TaskId, status: Status) -> dict[str, Any]:
+        """Internal: a task started, paused, resumed or ended."""
         now = datetime.now(tz)
         if not store.set_status(task_id, status, now):
             raise ToolError(f"no task {task_id!r}")
-        if background is not None:
-            store.set_background(task_id, background, now)
         return {"task_id": task_id, "status": status.value}
 
     @server.tool()

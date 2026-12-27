@@ -21,15 +21,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from groot.domain.intent import (
-    Intent,
-    addressed,
-    background_word,
-    classify,
-    continues,
-    pause_scale,
-    steers,
-)
+from groot.domain.intent import Intent, addressed, classify, continues, pause_scale, steers
 from groot.voice.audio import FRAME_SECONDS, FrameSource, loudness
 from groot.voice.base import Microphone, Transcriber, TranscriptStream
 from groot.voice.endpoint import Endpointer
@@ -118,11 +110,6 @@ class SteerListener:
             if steers(classify(again)):
                 text, intent = again, classify(again)
         if not text.strip():
-            return
-        if (word := background_word(text)) is not None:
-            # Meant for the task in the background: this one goes on.
-            self._tell(text, word.value, woken)
-            self._steer(text, word, woken)
             return
         if (
             self._switch is not None

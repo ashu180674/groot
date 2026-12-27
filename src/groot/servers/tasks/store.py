@@ -57,7 +57,6 @@ MIGRATIONS: tuple[str, ...] = (
     # 4: what an unfinished task needs to be picked up again.
     """
     ALTER TABLE tasks ADD COLUMN request TEXT;
-    ALTER TABLE tasks ADD COLUMN background INTEGER NOT NULL DEFAULT 0;
     """,
 )
 
@@ -129,7 +128,6 @@ class Task:
     notes: list[Note] = field(default_factory=list)
     # The whole request, redacted, while the task may still be picked up.
     request: str | None = None
-    background: bool = False
 
     plan: list[Part] = field(default_factory=list)
 
@@ -167,7 +165,6 @@ class TaskStore:
         now: datetime,
         *,
         request: str | None = None,
-        background: bool = False,
     ) -> Task:
         task = Task(
             f"t{secrets.token_hex(3)}",
@@ -176,12 +173,11 @@ class TaskStore:
             now,
             now,
             request=request,
-            background=background,
         )
         with self._conn:
             self._conn.execute(
-                "INSERT INTO tasks (id, title, status, created_at, updated_at, owner, request,"
-                " background) VALUES (?,?,?,?,?,?,?,?)",
+                "INSERT INTO tasks (id, title, status, created_at, updated_at, owner, request)"
+                " VALUES (?,?,?,?,?,?,?)",
                 (
                     task.id,
                     title,
@@ -190,7 +186,6 @@ class TaskStore:
                     _utc(now),
                     self._owner,
                     request,
-                    background,
                 ),
             )
         return task
@@ -207,14 +202,6 @@ class TaskStore:
             with self._conn:
                 self._conn.execute("UPDATE tasks SET request = NULL WHERE id = ?", (task_id,))
         return changed
-
-    def set_background(self, task_id: str, background: bool, now: datetime) -> bool:
-        with self._conn:
-            cursor = self._conn.execute(
-                "UPDATE tasks SET background = ?, updated_at = ? WHERE id = ?",
-                (background, _utc(now), task_id),
-            )
-        return cursor.rowcount == 1
 
     def unfinished(self, since: datetime) -> Task | None:
         """The latest task that was cut off after `since` and can be picked up."""
@@ -356,8 +343,7 @@ class TaskStore:
 
     def _select(self, where: str, *params: str) -> list[Task]:
         rows = self._conn.execute(
-            "SELECT id, title, status, created_at, updated_at, request, background"
-            f" FROM tasks {where}",
+            f"SELECT id, title, status, created_at, updated_at, request FROM tasks {where}",
             params,
         ).fetchall()
         tasks = []
@@ -376,7 +362,6 @@ class TaskStore:
                     updated_at=datetime.fromisoformat(r["updated_at"]),
                     notes=[_note(n) for n in notes],
                     request=r["request"],
-                    background=bool(r["background"]),
                     plan=self._plan(r["id"]),
                 )
             )
