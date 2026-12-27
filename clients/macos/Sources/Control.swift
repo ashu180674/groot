@@ -49,7 +49,6 @@ final class Controller {
     /// that found nothing to press or only put the cursor in a text field.
     private var changedScreen = true
     weak var voice: VoiceLink?
-    weak var board: Board?
     private let pointer = ControlPointer()
     /// The app the task works in, kept in front while steps run.
     private var targetApp: NSRunningApplication? {
@@ -116,7 +115,6 @@ final class Controller {
     /// to stay go, and apps get back the settings Groot changed for the task.
     func end() {
         state = .idle
-        board?.comeBack()
         releaseHeld()
         pointer.hide()
         targetApp = nil
@@ -222,7 +220,6 @@ final class Controller {
             return ["ok": true, "note": try await confirm(try Self.string(command, "text"))]
         }
         panel.stepAside()
-        board?.stepAside()
         if action == "zoom" {
             let screen = try await zoom(command)
             try checkActive()
@@ -346,7 +343,7 @@ final class Controller {
         case "open_url":
             return try await openURL(try Self.string(command, "url"), in: command["app"] as? String)
         case "move_window":
-            return try await moveWindow(to: command["display"])
+            return try await moveWindow(command)
         default:
             throw HelperError("Groot's helper doesn't know the step “\(action)”.")
         }
@@ -887,6 +884,13 @@ final class Controller {
     /// Brings an app's window to the front, wherever it is: unminimized,
     /// raised, and its desktop switched to. It becomes the task's app.
     private func focusWindow(app name: String, title: String?) async throws -> String {
+        let (app, _, watch) = try await bringWindowForward(app: name, title: title)
+        return try await settled(watch, "Brought \(app.localizedName ?? name) to the front.")
+    }
+
+    private func bringWindowForward(app name: String, title: String?) async throws
+        -> (NSRunningApplication, AXUIElement?, ScreenWatch?)
+    {
         let wanted = name.lowercased().trimmingCharacters(in: .whitespaces)
         let running = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
         guard
@@ -913,12 +917,15 @@ final class Controller {
         targetApp = app
         try await bringForward()
         if Self.isWindowless(pid) { throw HelperError(Self.windowless(appName)) }
-        if title == nil ? !Self.hasWindowShowing(pid) : here == nil {
+        // Activating an app can itself switch to the requested full-screen Space.
+        var selected = here ?? Self.windows(of: pid).first(where: titled)
+        if title == nil ? !Self.hasWindowShowing(pid) : selected == nil {
             guard try await showFromElsewhere(elsewhere, of: pid) else {
                 throw HelperError("Groot couldn't bring that \(appName) window to the front.")
             }
+            selected = Self.windows(of: pid).first(where: titled)
         }
-        return try await settled(watch, "Brought \(appName) to the front.")
+        return (app, selected, watch)
     }
 
     private static func isWindowless(_ pid: pid_t) -> Bool {
@@ -1227,51 +1234,102 @@ final class Controller {
         return try await settled(watch, "Opened the address.", .opening)
     }
 
-    /// Moves the task app's front window to display `choice` (a number, or
-    /// "next" for the one after its own), centred and shrunk to fit.
-    private func moveWindow(to choice: Any?) async throws -> String {
-        guard let app = targetApp, !app.isTerminated else {
-            throw HelperError("There is no app window to move. Click into it, then ask again.")
-        }
-        let name = app.localizedName ?? "That app"
-        try await bringForward()
-        let element = AXUIElementCreateApplication(app.processIdentifier)
-        guard
-            let window = AX.element(element, kAXFocusedWindowAttribute) ?? AX.element(element, kAXMainWindowAttribute),
-            let frame = AX.frame(window)
-        else { throw HelperError("\(name) has no window to move.") }
+    private func moveWindow(_ command: JSON) async throws -> String {
         let displays = Display.all()
         guard displays.count > 1 else { throw HelperError("This Mac has only one display.") }
-        let current = Display.most(of: frame, in: displays)
-        let destination: Display
-        switch choice {
+        let requestedDisplay: Display?
+        switch command["display"] {
         case let number as NSNumber:
             guard let found = displays.first(where: { $0.number == number.intValue }) else {
                 throw HelperError("There is no display \(number.intValue): this Mac has \(displays.count).")
             }
-            destination = found
+            requestedDisplay = found
         case "next" as String:
-            destination = displays[(current?.number ?? 0) % displays.count]
+            requestedDisplay = nil
         default:
             throw HelperError("“display” must be a display number or \"next\".")
         }
+
+        let title = Self.optionalString(command, "title")
+        let app: NSRunningApplication
+        let selected: AXUIElement?
+        let watch: ScreenWatch?
+        if let requested = Self.optionalString(command, "app") {
+            (app, selected, watch) = try await bringWindowForward(app: requested, title: title)
+        } else {
+            guard command["app"] == nil, title == nil, let targetApp, !targetApp.isTerminated else {
+                throw HelperError("There is no app window to move. Give the app name.")
+            }
+            app = targetApp
+            try await bringForward()
+            let element = AXUIElementCreateApplication(app.processIdentifier)
+            selected = AX.element(element, kAXFocusedWindowAttribute) ?? AX.element(element, kAXMainWindowAttribute)
+            watch = try await watching(everyDisplay: true)
+        }
+        let name = app.localizedName ?? "That app"
+        guard let window = selected, let frame = AX.frame(window) else {
+            throw HelperError("\(name) has no matching window to move.")
+        }
+        let current = Display.most(of: frame, in: displays)
+        let destination = requestedDisplay ?? displays[(current?.number ?? 0) % displays.count]
         if destination == current {
             throw HelperError("\(name) is already on display \(destination.number) (\(destination.name)).")
         }
-        let place = destination.placement(for: frame.size)
-        let watch = try await watching(everyDisplay: true)
+        let fullScreen = AX.value(window, "AXFullScreen") as? Bool == true
+        try await WindowMove.perform(fullScreen: fullScreen) { enabled in
+            try await setFullScreen(enabled, on: window)
+        } move: {
+            try checkActive()
+            guard let restored = AX.frame(window) else { throw HelperError("The window disappeared.") }
+            try placeWindow(window, size: restored.size, on: destination)
+            for _ in 0..<30 {
+                try checkActive()
+                if let moved = AX.frame(window), Display.most(of: moved, in: displays) == destination { return }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            throw HelperError("\(name)'s window didn't move.")
+        }
+        guard let moved = AX.frame(window), Display.most(of: moved, in: Display.all())?.id == destination.id else {
+            throw HelperError("\(name)'s window didn't stay on display \(destination.number).")
+        }
+        return try await settled(watch, "Moved \(name) to display \(destination.number) (\(destination.name)).")
+    }
+
+    private func setFullScreen(_ enabled: Bool, on window: AXUIElement) async throws {
+        try checkActive()
+        let failure = HelperError("Groot couldn't \(enabled ? "restore" : "exit") full screen.")
+        let value = enabled as CFBoolean
+        guard AXUIElementSetAttributeValue(window, "AXFullScreen" as CFString, value) == .success else {
+            throw failure
+        }
+        // AXFullScreen can flip before the Space animation and frame changes finish.
+        var previous: CGRect?
+        var stable = 0
+        for attempt in 1...80 {
+            try await Task.sleep(for: .milliseconds(50))
+            try checkActive()
+            let frame = AX.frame(window)
+            if AX.value(window, "AXFullScreen") as? Bool == enabled, frame != nil, frame == previous {
+                stable += 1
+                if attempt >= 12, stable >= 4 { return }
+            } else {
+                stable = 0
+            }
+            previous = frame
+        }
+        throw failure
+    }
+
+    private func placeWindow(_ window: AXUIElement, size original: CGSize, on destination: Display) throws {
+        let place = destination.placement(for: original)
         var origin = place.origin, size = place.size
         guard let position = AXValueCreate(.cgPoint, &origin), let extent = AXValueCreate(.cgSize, &size),
             AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, position) == .success
-        else { throw HelperError("Groot couldn't move \(name)'s window. If it is full screen, leave that first (control+command+f).") }
-        if size != frame.size {
+        else { throw HelperError("Groot couldn't move the window.") }
+        if size != original {
             AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, extent)
             AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, position)
         }
-        guard let moved = AX.frame(window), Display.most(of: moved, in: displays) == destination else {
-            throw HelperError("\(name)'s window didn't move. If it is full screen, leave that first (control+command+f).")
-        }
-        return try await settled(watch, "Moved \(name) to display \(destination.number) (\(destination.name)).")
     }
 
     // MARK: Seeing

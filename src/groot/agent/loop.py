@@ -47,7 +47,7 @@ from groot.agent.prompt import (
 )
 from groot.agent.routing import Scope, selected
 from groot.agent.signatures import required
-from groot.agent.speech import MARKS, QUIET, SILENT, Say, SpokenReply
+from groot.agent.speech import MARKS, QUIET, SILENT, Say, SpokenReply, reaction_in
 from groot.agent.steering import Steering
 from groot.agent.values import to_text
 from groot.agent.writer import WRITINGS, Job, Written
@@ -125,6 +125,8 @@ class AgentRun:
     to_learn: bool = False
     # Whether a voice client reads the answer aloud (see `_keep_quiet`).
     speak: bool = True
+    # An emoji to show for words that weren't meant for Groot; mostly none.
+    reaction: str = ""
     # Whether the answer already went to the voice client sentence by sentence
     # as the model wrote it (`say`), so it must not be said again.
     streamed: bool = False
@@ -403,7 +405,9 @@ class AgentLoop:
             if steer.stopped:
                 return await self._stop(run, state, now, request_id, front, can_control=can_control)
             if corrections := steer.take_corrections():
-                session.add_user_text(build_correction_turn(corrections, now))
+                session.add_user_text(
+                    build_correction_turn(corrections, now, overheard=steer.overheard)
+                )
                 wanted = "\n".join([wanted, *corrections])
                 state.said.extend(corrections)
             started = time.monotonic()
@@ -553,6 +557,7 @@ class AgentLoop:
                 continue
             if overhearing and rounds == 1 and NOT_FOR_ME in turn.text.lower():
                 run.outcome, run.speak = Outcome.OVERHEARD, False
+                run.reaction = reaction_in(turn.text)
                 # Nor are they the user's own words for a fact to remember.
                 del state.said[state.now_from :]
                 return run

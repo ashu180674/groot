@@ -1,7 +1,8 @@
 // Groot's board: the glass sheet at the side of the screen that it draws on, with your
 // day, the notebook, its tools and what it did in tabs beside the drawings. It comes
-// in when Groot has something to show and stays until you put it away (⌥⇧W, Esc or
-// its close button), so what Groot says out loud and what you look at can differ.
+// in when Groot has something to show or you ask for it, and stays, empty or not and
+// whatever Groot is doing, until you put it away (⌥⇧W, Esc in it, its close button or
+// "close the board"), so what Groot says out loud and what you look at can differ.
 // Like the panel it never activates the helper: the app you were in stays in front.
 // What is on it is in BoardModel.swift, its look in BoardView.swift.
 
@@ -23,9 +24,6 @@ final class Board: NSObject, NSWindowDelegate {
     private let link = BoardLink()
     private let seedling: SeedlingModel
     private var settling: AnyCancellable?
-    /// Out of the way while Groot does something on this Mac.
-    private var isAside = false
-    private var returns = false
 
     /// Whether it comes in by itself when Groot draws: kept on this Mac only.
     static let opensKey = "boardOpensItself"
@@ -45,8 +43,8 @@ final class Board: NSObject, NSWindowDelegate {
         model.drew = { [weak self] in
             if UserDefaults.standard.bool(forKey: Self.opensKey) { self?.show() }
         }
-        model.emptied = { [weak self] in
-            if self?.model.section == .board { self?.hide() }
+        model.turned = { [weak self] open in
+            if open { self?.show() } else { self?.hide() }
         }
         settling = seedling.$state.dropFirst().removeDuplicates().filter { $0 == .idle }
             .sink { [weak self] _ in self?.model.catchUp() }
@@ -99,10 +97,6 @@ final class Board: NSObject, NSWindowDelegate {
     }
 
     func show() {
-        guard !isAside else {
-            returns = true
-            return
-        }
         guard !window.isVisible else { return }
         let frame = Self.place(remembered)
         let still = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -119,26 +113,9 @@ final class Board: NSObject, NSWindowDelegate {
     }
 
     func hide() {
-        returns = false
         guard window.isVisible else { return }
         window.orderOut(nil)
         model.appear(false)
-    }
-
-    /// A step on the Mac is about to run: its clicks must land on the app below.
-    func stepAside() {
-        guard !isAside else { return }
-        let wasVisible = window.isVisible
-        hide()
-        isAside = true
-        returns = wasVisible
-    }
-
-    /// The task on the Mac is over.
-    func comeBack() {
-        guard isAside else { return }
-        isAside = false
-        if returns { show() }
     }
 
     // MARK: Its place

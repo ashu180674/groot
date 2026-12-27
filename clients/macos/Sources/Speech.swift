@@ -21,21 +21,21 @@ func finalText<Results: AsyncSequence & Sendable>(
 }
 
 /// English (India) and most languages use SpeechTranscriber; languages it does
-/// not cover, such as Hindi, fall back to DictationTranscriber. With `heard`,
+/// not cover, such as Hindi, fall back to DictationTranscriber, and `dictation`
+/// asks for that one whatever the language. With `heard`,
 /// the recognizer also reports words as they are spoken (a conversation
 /// session needs them to notice a pause); a hold of the hotkey doesn't.
 func recognizer(
-    for locale: Locale, heard: (@Sendable (String) -> Void)? = nil
+    for locale: Locale, dictation: Bool, heard: (@Sendable (String) -> Void)? = nil
 ) async throws -> (any SpeechModule, (Task<String, Error>)) {
-    let progressive = heard != nil
-    if let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) {
+    if !dictation, let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) {
         let module = SpeechTranscriber(
-            locale: supported, preset: progressive ? .progressiveTranscription : .transcription)
+            locale: supported, preset: heard == nil ? .transcription : .progressiveTranscription)
         return (module, finalText(module.results, heard: heard) { $0.text })
     }
     if let supported = await DictationTranscriber.supportedLocale(equivalentTo: locale) {
-        let module = DictationTranscriber(
-            locale: supported, preset: progressive ? .progressiveShortDictation : .shortDictation)
+        // Also without `heard`: `.shortDictation` never marks its text as final.
+        let module = DictationTranscriber(locale: supported, preset: .progressiveShortDictation)
         return (module, finalText(module.results, heard: heard) { $0.text })
     }
     throw HelperError("speech recognition does not support \(locale.identifier) on this Mac")
@@ -65,7 +65,7 @@ func speechLine(_ key: String, _ text: String) {
 /// English short dictation reports names earlier than general transcription.
 /// Use it only for the wake utterance, falling back to the configured recognizer
 /// when the Mac cannot provide that model.
-func listen(locale: Locale, wake: Bool) async throws {
+func listen(locale: Locale, wake: Bool, dictation: Bool) async throws {
     let heard: @Sendable (String) -> Void = { speechLine("partial", $0) }
     if wake, let english = await DictationTranscriber.supportedLocale(equivalentTo: Locale(identifier: "en-US")) {
         let module = DictationTranscriber(locale: english, preset: .progressiveShortDictation)
@@ -80,7 +80,7 @@ func listen(locale: Locale, wake: Bool) async throws {
             }
         }
     }
-    let (module, text) = try await recognizer(for: locale, heard: heard)
+    let (module, text) = try await recognizer(for: locale, dictation: dictation, heard: heard)
     try await installAssets(for: module)
     try await listen(module: module, analyzer: SpeechAnalyzer(modules: [module]), text: text)
 }
@@ -136,9 +136,9 @@ private func listen(module: any SpeechModule, analyzer: SpeechAnalyzer, text: Ta
     speechLine("text", try await text.value)
 }
 
-/// `Groot --transcribe <file> [locale]`: checks recognition without a microphone.
-func transcribe(file: String, locale: Locale) async throws -> String {
-    let (module, text) = try await recognizer(for: locale)
+/// `Groot --transcribe <file> [locale] [--dictation]`: checks recognition without a microphone.
+func transcribe(file: String, locale: Locale, dictation: Bool) async throws -> String {
+    let (module, text) = try await recognizer(for: locale, dictation: dictation)
     try await installAssets(for: module)
     let analyzer = SpeechAnalyzer(modules: [module])
     if let end = try await analyzer.analyzeSequence(from: AVAudioFile(forReading: URL(fileURLWithPath: file))) {

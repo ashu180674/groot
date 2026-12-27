@@ -290,7 +290,7 @@ fix the cause. Remove unused code instead of commenting it out.
 - `src/groot/` — the package. Layers and dependency rules: `docs/architecture.md`.
 - `config/` — the server registry, MCP presets, the example rulebook and the offline fixtures.
 - `clients/` — thin clients: the macOS hold-to-talk helper (`clients/macos`).
-- `deploy/` — the launchd user service (laptop), the Linux installer and systemd units (Ubuntu, Raspberry Pi) and Docker compose (always-on box).
+- `deploy/` — the Mac installer and launchd user service (laptop), the Linux installer and systemd units (Ubuntu, Raspberry Pi) and Docker compose (always-on box).
 - `docs/` — architecture, features, Google setup and one guide per area (mail, voice, Linux, always-on, holds, events and email, control, MCP servers, code mode, made tools, the whiteboard, Discord).
 - `benchmarks/` — what Groot itself adds (`control_latency.py`) and the real model's speed, tokens and right answers (`live_model.py`, uses the model account).
 - `tests/` — pytest, async tests via the anyio plugin.
@@ -338,6 +338,7 @@ def test_rejects_non_loopback_host(tmp_path: Path) -> None:
 
 ## Pre-Completion Checklist
 
+- [ ] Your changes should not slow down the existing groot performance. 
 - [ ] Tests added or updated in Arrange / Act / Assert form; `pytest`, `ruff` and `mypy` pass
 - [ ] Business logic in the right layer (see `docs/architecture.md`)
 - [ ] New tools registered with an explicit permission level

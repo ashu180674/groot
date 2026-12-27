@@ -8,8 +8,17 @@ device. Only recognized questions go to the service. A tap shorter than
 
 ## Set it up
 
-The helper is a menu bar app built from `clients/macos/Sources/`. It needs
-macOS 26 and the command line tools for `swiftc`:
+The helper is a menu bar app built from `clients/macos/Sources/`. On an Apple
+silicon Mac with macOS 26, the installer sets up everything and starts it:
+
+```sh
+deploy/macos/install.sh
+```
+
+Run it again after `git pull` to update. It keeps your settings, data, sign-in,
+permissions and any extra voice engines. It uses your uv, or fetches one into
+`.tools/` in the repo. To use another model than ChatGPT, press Ctrl-C at the sign-in,
+[choose it](setup.md#choose-a-model) in `.env` and run it again. Step by step, it is:
 
 ```sh
 xcode-select --install          # once, if `swiftc` is missing
@@ -23,7 +32,8 @@ Allow microphone access when macOS prompts you. For screen questions (⌥⇧S) a
 Accessibility and Screen Recording from the helper's menu. Builds signed with
 the "Groot Local" certificate keep these permissions; without it each rebuild
 is a new ad-hoc signed app and macOS asks again. Turn on **Open at Login** in its menu to start it with
-your Mac.
+your Mac. Apps opened at login don't see an API key you exported in a terminal:
+with Anthropic, use `ant auth login`.
 
 The helper starts the Groot service and, when Groot reaches Claude through
 OCP, OCP too, unless they are already running. It restarts either one if it
@@ -98,15 +108,21 @@ listening sounds (`voice_chimes`) and reminders (`reminders_aloud`).
    choose Apple Speech for wake detection to hear stop phrases too. With
    phrase or Vosk wake detection, use the wake phrase to interrupt a batch
    recognizer. **Esc** always stops the answer.
-   On a Mac, Groot's own voice is taken out of what the microphone hears
-   (see [Music and other sound](#music-and-other-sound)); elsewhere, without
-   headphones, the recognizer can miss a short stop word said under it: say
+   On a Mac with `voice_mic` `apple`, Groot's own voice is taken out of what the
+   microphone hears (see [Music and other sound](#music-and-other-sound)). Otherwise,
+   without headphones, the recognizer can miss a short stop word said under it: say
    it clearly, or use Esc.
    Once Groot is awake, what you say needs no name, so it can also hear you
-   talking to someone else, a call or a video. It judges that in the same turn
-   that would answer you: if the words weren't meant for it, it says nothing,
-   does nothing and waits for its name again. Start with “Groot” when you want
-   to be sure. The first thing you say after its name always counts as meant for it.
+   talking to someone else, a call or a video. Without its name it answers only a
+   command, a question it can look up, or what plainly goes on with what you two
+   were doing; talk with friends, remarks and words that make no sense are left
+   alone. It judges that in the same turn that would answer you: if the words
+   weren't meant for it, it says nothing, does nothing, doesn't look at your
+   screen and goes on listening, so you can turn back to it without its name. After 30
+   seconds of talk that wasn't meant for it, it waits for its name again. When something it overhears is really
+   funny it may show one emoji by the buddy, at most once in five minutes. When it can't tell,
+   it stays out: say “Groot” to be sure. The first thing you say after its name
+   always counts as meant for it.
 4. Say **“that’s all”**, **“thanks Groot”** or **“stop listening”**, or stay quiet for 20 seconds.
    Groot waits for the wake phrase again, keeping the conversation.
 5. Press **⌥⇧/** again or choose **Disarm Groot** to close the microphone.
@@ -129,7 +145,8 @@ Groot” to wake it. Audio stays in memory.
 While waiting for the wake phrase, Groot retries a failed listener up to
 three times. Three seconds without any audio frames also triggers recovery.
 A quiet room still produces frames. Disarming cancels retries. If the
-problem persists, Groot disarms and reports the error.
+problem persists, Groot disarms and reports the error. When the microphone in use has gone,
+such as a headset that disconnected, the next try finds the ones there are now.
 
 Armed sessions and explicit `groot ask --session` requests have no fixed
 question count. Long sessions can use more tokens and still depend on the
@@ -176,8 +193,9 @@ separate review on the Mac or phone.
 
 ## Music and other sound
 
-On a Mac the helper records the microphone with Apple's voice processing
-(`voice_mic` `apple`, the default). Whatever the Mac itself plays, music from
+Groot records the microphone as is (`voice_mic` `portaudio`, the default), so
+music and Groot's own answer are heard like any voice. On a Mac, `voice_mic`
+`apple` records with Apple's voice processing instead. Whatever the Mac itself plays, music from
 any app, a video, or Groot's own answer, is taken out before anything
 listens, so it neither drowns your voice nor reaches Groot as words: lyrics
 are not heard as a follow-up question or a stop phrase. Background noise is
@@ -226,12 +244,12 @@ groot voice-ctl status
 
 | Setting | Choices |
 | --- | --- |
-| `voice_stt` | `apple` on Mac, `whisper`, `vosk`, plus `mlx_whisper`, `vaani` and `qwen3_asr` on Apple Silicon |
+| `voice_stt` | `apple_dictation` (the default) and `apple` on Mac, `whisper`, `vosk`, plus `mlx_whisper`, `vaani` and `qwen3_asr` on Apple Silicon |
 | `voice_whisper_model` | CPU Whisper model, including `small`, `large-v3-turbo` and `large-v3` |
 | `voice_tts` | `say` on Mac, `kokoro` (the most natural), `piper`, `espeak` with eSpeak NG installed |
 | `voice_kokoro_model` | Kokoro's precision: `fp32` on Mac (326 MB, best), `fp16`, `int8` on a Pi (114 MB) |
-| `voice_wake` | `phrase` uses the selected transcriber, `apple` uses Apple Speech on Mac, `vosk` uses a limited vocabulary |
-| `voice_mic` | `apple` on Mac takes out what the Mac plays, `portaudio` records it too |
+| `voice_wake` | `apple` uses Apple Speech on Mac (the default there), `phrase` uses the selected transcriber, `vosk` uses a limited vocabulary |
+| `voice_mic` | `portaudio` (the default) records as is, `apple` on Mac takes out what the Mac plays |
 | `voice_chimes` | `system` on Mac, `tones`, `off` |
 | `voice_wake_phrases`, `voice_sleep_phrases`, `voice_interrupt_phrases` | Comma-separated phrases |
 | `voice_pause_seconds`, `voice_awake_seconds` | End-of-turn pause and silent time before sleep |
@@ -316,6 +334,20 @@ answer from an older model that marks nothing, or on an account OpenAI doesn't
 let stream.
 
 ## Indian English recognition
+
+A Mac has two recognizers of Apple's, both on the device and both hearing words
+as you say them. `apple` (**Apple Speech**) uses the newest one. `apple_dictation`
+(**Apple Dictation**), the default, uses the one behind the Mac's own dictation, which may hear
+some names and accents better, so try both with your own voice. The Dictation
+switch in System Settings can stay off. To compare them on a recording:
+
+```sh
+clients/macos/build/Groot.app/Contents/MacOS/Groot --transcribe question.wav en-IN
+clients/macos/build/Groot.app/Contents/MacOS/Groot --transcribe question.wav en-IN --dictation
+```
+
+With **Wake** on **Phrase** or **Apple Speech**, “Hey Groot” is heard as
+described [above](#conversation-mode) with either.
 
 In **Settings → Voice → Listening**, choose **Whisper Large V3 Turbo (MLX)**
 and set **Wake** to **Apple Speech (Mac)**. Apple listens for the wake name

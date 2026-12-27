@@ -7,7 +7,7 @@ from typing import Any
 
 from groot.config import Settings
 from groot.errors import VoiceError
-from groot.voice.audio import FRAME_SAMPLES, SAMPLE_RATE, FrameSource, device, portaudio
+from groot.voice.audio import FRAME_SAMPLES, SAMPLE_RATE, STREAMS, FrameSource, device, portaudio
 from groot.voice.base import Microphone
 from groot.voice.playback import Playback
 
@@ -31,24 +31,23 @@ class PortAudioMicrophone(Microphone):
 
 class _MicStream(FrameSource):
     def __init__(self, chosen: int | str | None) -> None:
-        sounddevice = portaudio()
-
         self._frames: queue.Queue[bytes] = queue.Queue()
 
         def captured(data: Any, frames: int, time: Any, status: object) -> None:
             self._frames.put(bytes(data))
 
         try:
-            self._stream = sounddevice.RawInputStream(
-                samplerate=SAMPLE_RATE,
-                blocksize=FRAME_SAMPLES,
-                device=chosen,
-                channels=1,
-                dtype="int16",
-                callback=captured,
+            self._stream = STREAMS.open(
+                lambda sounddevice: sounddevice.RawInputStream(
+                    samplerate=SAMPLE_RATE,
+                    blocksize=FRAME_SAMPLES,
+                    device=chosen,
+                    channels=1,
+                    dtype="int16",
+                    callback=captured,
+                )
             )
-            self._stream.start()
-        except (sounddevice.PortAudioError, ValueError) as exc:
+        except VoiceError as exc:
             raise VoiceError(f"cannot open the microphone: {exc}") from exc
 
     def read(self, timeout: float) -> bytes | None:
@@ -59,4 +58,4 @@ class _MicStream(FrameSource):
 
     def close(self) -> None:
         self._stream.stop()
-        self._stream.close()
+        STREAMS.close(self._stream)

@@ -276,7 +276,8 @@ def test_settings_offers_every_writer_and_its_models(settings: Settings, tmp_pat
 @pytest.mark.parametrize(
     ("writer", "found", "note"),
     [
-        (SAME, None, "Written with claude-opus-5-6."),
+        (SAME, None, "Written with gpt-6.3-astra."),
+        ("anthropic", None, "Written with claude-opus-5-6."),
         ("codex", "/bin/codex", "Written with gpt-6.3-astra."),
         ("codex", None, "Codex isn't installed on this machine."),
         ("nobody", None, ""),

@@ -13,6 +13,7 @@ again from the start by the adapter: what was said of it is not said twice.
 
 import re
 from collections.abc import Callable
+from unicodedata import category
 
 from groot.agent.prompt import EXPAND, NOT_FOR_ME, QUIET_MARK, SILENT_MARK
 
@@ -29,6 +30,23 @@ def _marked(*marks: str) -> re.Pattern[str]:
 QUIET = _marked(QUIET_MARK)
 SILENT = _marked(SILENT_MARK)
 MARKS = _marked(QUIET_MARK, SILENT_MARK)
+
+# Marks, joiners and skin tones that go with a picture to make one emoji.
+_WITH_EMOJI = frozenset({"Mn", "Cf", "Sk"})
+
+
+def reaction_in(text: str) -> str:
+    """The one emoji the model put after saying words weren't meant for it, or "".
+    Anything else there is dropped: Groot has nothing to say to other people's talk."""
+    _, _, after = text.lower().partition(NOT_FOR_ME)
+    emoji = after.strip()
+    pictures = [part for part in emoji.split("\u200d") if part]
+    whole = pictures and all(
+        category(part[0]) == "So" and all(category(c) in _WITH_EMOJI for c in part[1:])
+        for part in pictures
+    )
+    return emoji if whole else ""
+
 
 # A sentence ends at . ! ? followed by space, or at a line break. Only once the
 # space has come is it certain: "3.5" and "e.g." without one stay together.

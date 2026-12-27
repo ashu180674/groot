@@ -16,7 +16,7 @@ from mcp.server.mcpserver.exceptions import ToolError as Refused
 from groot.agent.loop import AgentLoop, AgentRun
 from groot.agent.routing import Scope, selected
 from groot.config import Settings
-from groot.core.board import FRESH_SECONDS, OUTSIDE_SECONDS, UNSEEN, Board, CardView
+from groot.core.board import FRESH_SECONDS, NO_SCREEN, OUTSIDE_SECONDS, UNSEEN, Board, CardView
 from groot.domain.board.blocks import Table
 from groot.domain.permissions import PermissionLevel
 from groot.errors import ToolError
@@ -33,6 +33,7 @@ from tests.conftest import IST, ScriptedProvider, shipped_spec, text_turn, tool_
 NOW = datetime(2026, 7, 24, 9, 0, tzinfo=IST)
 KEEP_FOR = timedelta(days=30)
 SHOW = "whiteboard__show"
+WINDOW = "whiteboard__window"
 LIVE: dict[str, object] = {"title": "Stock", "live": "shop__stock"}
 
 SHOP = ServerSpec(
@@ -463,6 +464,60 @@ async def test_the_model_is_told_when_no_screen_shows_the_board(settings: Settin
         assert UNSEEN not in seen.content
 
 
+async def test_an_empty_board_is_opened_on_the_screen_that_shows_it(settings: Settings) -> None:
+    async with room(settings, tool_turn((WINDOW, {"open": True}))) as here:
+        # Arrange
+        first = await here.board.next(None, 0)
+        assert first is not None
+
+        # Act
+        await here.ask()
+        heard = await here.board.next(first.revision, 0)
+
+        # Assert
+        assert not here.outcome.is_error
+        assert first.window is None
+        assert heard is not None and heard.window is not None
+        assert heard.window.open
+        assert heard.cards == []
+
+
+async def test_asking_again_is_told_from_the_time_before(settings: Settings) -> None:
+    # Arrange
+    turns = [tool_turn((WINDOW, {"open": open})) for open in (True, False)]
+
+    async with room(settings, turns[0], text_turn("ok"), turns[1]) as here:
+        seen = []
+
+        # Act
+        for _ in turns:
+            await here.board.next("old", 0)
+            await here.ask()
+            seen.append((await here.board.view()).window)
+        await here.call(SHOW, title="A", body="b")
+        after = (await here.board.view()).window
+
+        # Assert
+        opened, closed = seen
+        assert opened is not None and closed is not None
+        assert (opened.open, closed.open) == (True, False)
+        assert opened.id != closed.id
+        assert after == closed
+
+
+async def test_the_model_is_told_when_there_is_no_screen_to_open_the_board_on(
+    settings: Settings,
+) -> None:
+    async with room(settings, tool_turn((WINDOW, {"open": True}))) as here:
+        # Act
+        await here.ask()
+
+        # Assert
+        assert here.outcome.is_error
+        assert here.outcome.content == NO_SCREEN
+        assert (await here.board.view()).window is None
+
+
 async def test_a_card_the_user_takes_off_can_be_put_back(settings: Settings) -> None:
     async with room(settings) as here:
         # Arrange
@@ -500,6 +555,7 @@ async def test_the_model_is_taught_the_board_only_when_it_has_one(settings: Sett
             "whiteboard__clear",
             "whiteboard__look",
             "whiteboard__show",
+            "whiteboard__window",
         ]
         assert set(names) >= {t.name for t in selected(here.hub.specs(), Scope.PERSONAL)}
         assert SHOW in {t.name for t in selected(here.hub.specs(), Scope.PERSONAL)}

@@ -129,7 +129,14 @@ struct BoardCard: Decodable, Identifiable, Equatable {
 }
 
 struct BoardContents: Decodable {
+    /// The last time you had Groot open or close the board.
+    struct Window: Decodable, Equatable {
+        let id: String
+        let open: Bool
+    }
+
     let cards: [BoardCard]
+    let window: Window?
 }
 
 /// The running `groot board --watch`, started again when it ends.
@@ -245,12 +252,14 @@ final class BoardModel: ObservableObject {
     let tools = MadeToolsModel()
     let activity = ActivityModel()
 
-    /// Groot drew something, or took the last card off.
+    /// Groot drew something.
     var drew: () -> Void = {}
-    var emptied: () -> Void = {}
+    /// You asked Groot to open the board, or to close it.
+    var turned: (_ open: Bool) -> Void = { _ in }
 
     /// When each card was last changed. Nil until the first answer, which is no news.
     private var known: [String: String]?
+    private var lastTurned: String?
     /// What you put back yourself: seeing it again is not Groot's doing.
     private var putBack: Set<String> = []
     private var looking: Task<Void, Never>?
@@ -264,7 +273,8 @@ final class BoardModel: ObservableObject {
     func receive(_ contents: BoardContents) {
         let news = Self.news(in: contents.cards, since: known).filter { !putBack.contains($0) }
         putBack.subtract(contents.cards.map(\.id))
-        let wasFull = !cards.isEmpty
+        let window = contents.window.flatMap { known == nil || $0.id == lastTurned ? nil : $0 }
+        lastTurned = contents.window?.id
         known = Dictionary(uniqueKeysWithValues: contents.cards.map { ($0.id, $0.changed) })
         withAnimation(Self.motion) { cards = contents.cards }
         loaded = true
@@ -272,8 +282,10 @@ final class BoardModel: ObservableObject {
             section = .board
             ring(first)
             drew()
-        } else if wasFull, cards.isEmpty {
-            emptied()
+        }
+        if let window {
+            if window.open { section = .board }
+            turned(window.open)
         }
     }
 

@@ -125,6 +125,9 @@ def test_the_end_of_turn_pause_follows_the_words(partial: str, scale: float) -> 
         ("What do you want for dinner?", False),
         ("he said he would call later", False),
         ("the game was great last night", False),
+        ("let's go for lunch in ten minutes", False),
+        ("I need a coffee", False),
+        ("I want you to open Slack", True),
         ("", False),
     ],
 )
@@ -188,6 +191,8 @@ def test_an_answer_to_a_card_is_told_from_talk_around_the_user(said: str, meant:
         ("add milk to my to do list", False),
         ("put my week on the board", False),
         ("clear your whiteboard", False),
+        ("open the board", False),
+        ("show me the board", False),
         ("open my Jira board and move the first card", True),
         ("", False),
         ("play some lofi beats on YouTube", False),

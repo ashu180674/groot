@@ -67,6 +67,18 @@ enum BoardTests {
         model.turn(to: .notebook)
         let spaces = (model.section, model.notebook.showsYou)
         model.turn(to: .changes)
+        let asked = BoardModel(todos: TodoModel())
+        var turns: [Bool] = []
+        var opened: BoardSection?
+        asked.turned = { open in
+            turns.append(open)
+            if open { opened = asked.section }
+        }
+        asked.section = .activity
+        // One from before the helper started, one to open, the same again, one to close.
+        for (id, open) in [("a", true), ("b", true), ("b", true), ("c", false)] {
+            asked.receive(BoardContents(cards: [], window: .init(id: id, open: open)))
+        }
         let days = HistoryDay.all(in: [change("First", today.addingTimeInterval(-3600)), change("Second", today.addingTimeInterval(1)), change("Third", today.addingTimeInterval(2))])
             .map { $0.entries.map(\.what) }
 
@@ -82,6 +94,8 @@ enum BoardTests {
             ("the board starts at the right edge", corner.maxX == screen.maxX - 14 && screen.contains(corner)),
             ("it opens where you left it", Board.place(mine, in: screen) == mine),
             ("and on this screen when that one is gone", screen.contains(moved) && moved.size == mine.size),
+            ("it opens and closes once for each time you ask, also when empty", turns == [true, false]),
+            ("and opens at the drawings", opened == .board),
             ("long names are read in rows", ChartBlockView.form(bars(["Groceries and home", "Eating out", "Travel by train"])) == .rows),
             ("short ones in columns", ChartBlockView.form(bars(["Mon", "Tue"])) == .columns),
             ("too many slices become rows", ChartBlockView.form(bars((1...7).map(String.init), style: "pie")) == .rows),

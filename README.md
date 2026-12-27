@@ -47,21 +47,36 @@ The [feature reference](docs/features.md) covers everything, including
 
 ## Quick start
 
-You need [uv](https://docs.astral.sh/uv/getting-started/installation/), which
-fetches Python 3.13, and an [Anthropic API key](https://console.anthropic.com/)
-or [another model](docs/setup.md#choose-a-model).
+You need a ChatGPT Plus or Pro plan or [another model](docs/setup.md#choose-a-model),
+such as an Anthropic API key. Groot starts with a sample calendar and mailbox, so you
+can try it before connecting Google.
 
-### 1. Try it on sample data
+### On a Mac
 
-Groot starts with a sample calendar and mailbox, so you can try it before
-connecting Google.
+On an Apple silicon Mac with macOS 26, one script does it all:
+
+```sh
+git clone https://github.com/rajtoshranjan/groot.git && cd groot
+deploy/macos/install.sh
+```
+
+It installs what Groot needs, signs you in to ChatGPT, builds the menu bar app and
+starts it. macOS then asks you to [allow a few things](docs/voice.md#set-it-up). Hold
+**⌥/** to talk, or press **⌥⇧Space** to type. See [all shortcuts](docs/voice.md#shortcuts).
+
+To update, run `git pull` and the script again. It keeps your settings and data.
+
+### In a terminal
+
+Without the app, on a Mac or Linux, with [uv](https://docs.astral.sh/uv/getting-started/installation/),
+which fetches Python 3.13:
 
 ```sh
 git clone https://github.com/rajtoshranjan/groot.git && cd groot
 uv sync
 cp .env.example .env               # set GROOT_TIMEZONE
 uv run groot init                  # creates ~/.groot: API token, profile, mail rules
-export ANTHROPIC_API_KEY=...
+uv run groot chatgpt-login         # opens the browser, once
 uv run groot serve
 ```
 
@@ -71,25 +86,7 @@ In a second terminal, from the same folder:
 uv run groot ask "what's on tomorrow?"
 ```
 
-### 2. Add the Mac helper
-
-The menu bar app (macOS 26, Apple silicon) adds the hotkeys, and starts the
-service for you.
-
-```sh
-xcode-select --install             # only if swiftc is missing
-clients/macos/make-cert.sh         # once, so permissions survive rebuilds
-clients/macos/build.sh
-open clients/macos/build/Groot.app
-```
-
-Hold **⌥/** to talk, or press **⌥⇧Space** to type. See
-[all shortcuts](docs/voice.md#shortcuts).
-
-To start Groot when you log in, turn on **Open at Login** in its menu. It won't see a
-key you exported in a terminal, so [sign in with `ant auth login`](docs/setup.md#choose-a-model) instead.
-
-### 3. Make it yours
+### Make it yours
 
 - [Set up your profile, model, reminders and background service](docs/setup.md)
 - [Connect Google Calendar and Gmail](docs/google-setup.md)

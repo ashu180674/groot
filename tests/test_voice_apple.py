@@ -8,6 +8,7 @@ import pytest
 
 from groot.config import Settings
 from groot.voice.audio import FRAME_BYTES
+from groot.voice.registry import build_transcriber, build_wake
 from groot.voice.stt import apple
 from groot.voice.wake.phrase import PhraseWake
 
@@ -129,3 +130,51 @@ def test_wake_recognition_respects_the_configured_phrase(
 
     # Assert
     assert not woke
+
+
+@pytest.fixture
+def commands(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """What the Mac helper is started with, after its own path."""
+    started: list[list[str]] = []
+
+    def start(args: list[str], **kwargs: object) -> Recognition:
+        started.append(args[1:])
+        return Recognition(final="")
+
+    monkeypatch.setattr(subprocess, "Popen", start)
+    return started
+
+
+@pytest.mark.parametrize(
+    ("engine", "expected"),
+    [
+        ("apple", ["--listen", "en-IN"]),
+        ("apple_dictation", ["--listen", "en-IN", "--dictation"]),
+    ],
+)
+def test_a_question_goes_to_the_chosen_apple_recognizer(
+    settings: Settings, commands: list[list[str]], engine: str, expected: list[str]
+) -> None:
+    # Arrange
+    settings.voice_stt = engine
+
+    # Act
+    build_transcriber(settings).open()
+
+    # Assert
+    assert commands == [expected]
+
+
+def test_apple_wake_keeps_the_dictation_recognizer(
+    settings: Settings, commands: list[list[str]]
+) -> None:
+    # Arrange
+    settings.voice_stt = "apple_dictation"
+    settings.voice_wake = "apple"
+    settings.voice_wake_phrases = "hey robot"
+
+    # Act
+    build_wake(settings, build_transcriber(settings)).open()
+
+    # Assert
+    assert commands == [["--listen", "en-IN", "--dictation"]]

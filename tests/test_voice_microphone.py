@@ -1,11 +1,14 @@
 import sys
+import threading
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
 from groot.config import Settings
 from groot.errors import ConfigError, VoiceError
-from groot.voice.audio import FRAME_BYTES
+from groot.voice import audio
+from groot.voice.audio import FRAME_BYTES, Speakers
 from groot.voice.mic import apple
 from groot.voice.mic.apple import AppleMicrophone
 from groot.voice.mic.portaudio import PortAudioMicrophone
@@ -34,6 +37,7 @@ def helper(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     path.write_text(FAKE_HELPER)
     path.chmod(0o755)
     monkeypatch.setattr(apple, "HELPER", path)
+    monkeypatch.setattr(Playback, "playing", lambda self: False)
     return path
 
 
@@ -133,3 +137,86 @@ def test_an_unknown_microphone_is_refused(settings: Settings) -> None:
     # Act & Assert
     with pytest.raises(ConfigError, match="unknown microphone"):
         build_microphone(settings)
+
+
+class PortAudio:
+    """Stands in for `sounddevice`: it knows the devices there were when it started."""
+
+    class PortAudioError(Exception):
+        pass
+
+    def __init__(self, *, there: bool = True) -> None:
+        # The microphone it listed has gone, and `there` says if there is another.
+        self.listed = False
+        self.there = there
+        self.restarts = 0
+
+    def _terminate(self) -> None:
+        self.restarts += 1
+
+    def _initialize(self) -> None:
+        self.listed = self.there
+
+    def RawInputStream(self, **options: object) -> "PortAudio.Stream":
+        if not self.listed:
+            raise self.PortAudioError("Internal PortAudio error [PaErrorCode -9986]")
+        return self.Stream()
+
+    def RawOutputStream(self, **options: object) -> "PortAudio.Stream":
+        return self.Stream()
+
+    class Stream:
+        def start(self) -> None: ...
+        def stop(self) -> None: ...
+        def abort(self) -> None: ...
+        def close(self) -> None: ...
+        def write(self, data: bytes) -> bool:
+            return False
+
+
+def test_the_microphone_opens_after_the_headset_in_use_has_gone(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    system = PortAudio()
+    monkeypatch.setattr(audio, "portaudio", lambda: system)
+
+    # Act
+    PortAudioMicrophone(settings).open().close()
+
+    # Assert
+    assert system.restarts == 1
+
+
+def test_a_machine_without_a_microphone_says_so(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    monkeypatch.setattr(audio, "portaudio", lambda: PortAudio(there=False))
+
+    # Act & Assert
+    with pytest.raises(VoiceError, match="cannot open the microphone"):
+        PortAudioMicrophone(settings).open()
+
+
+def test_looking_for_a_new_microphone_never_cuts_off_what_is_playing(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    system = PortAudio()
+    monkeypatch.setattr(audio, "portaudio", lambda: system)
+    refused: list[VoiceError] = []
+
+    def speech() -> Iterator[bytes]:
+        # Asked for once the speaker is open.
+        with pytest.raises(VoiceError) as error:
+            PortAudioMicrophone(settings).open()
+        refused.append(error.value)
+        yield FRAME
+
+    # Act
+    Speakers().play_chunks(speech(), 16_000, threading.Event())
+
+    # Assert
+    assert len(refused) == 1
+    assert system.restarts == 0

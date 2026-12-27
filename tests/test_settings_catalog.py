@@ -144,6 +144,7 @@ def test_catalog_describes_every_setting_without_exposing_secrets(
     assert "private-value" not in json.dumps(data)
     assert rows["voice_stt"]["choices"] == sorted(TRANSCRIBERS)
     assert "Whisper Large V3 Turbo" in rows["voice_stt"]["labels"]["mlx_whisper"]
+    assert rows["voice_stt"]["labels"]["apple_dictation"] == "Apple Dictation (Mac)"
     assert "large-v3-turbo" in rows["voice_whisper_model"]["suggestions"]
     assert rows["voice_tts"]["choices"] == sorted(SYNTHESIZERS)
     assert rows["voice_wake"]["choices"] == sorted(WAKE_DETECTORS)

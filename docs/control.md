@@ -141,9 +141,11 @@ model can:
 
 - **Look at another display** (`screenshot` with `display`), then click, drag
   or scroll there. Screenshots follow the task's app again once a step picks one.
-- **Move the task's window to another display** (`move_window`), by number or
-  to the next one. The window is centred there and shrunk to fit. A full-screen
-  window can't be moved until it leaves full screen (⌃⌘F).
+- **Move a window to another display** (`move_window`). Give an `app` and
+  optionally part of its window `title` to bring a background window forward.
+  Omit both for the task window. Choose a display number or `next` relative to
+  the window's own display. Groot leaves full screen if needed, centres the
+  window and shrinks it to fit, then restores full screen on the new display.
 
 So "move Chrome to my other monitor" or "on my second screen, click Reply" work
 as tasks. If a display is unplugged or changes resolution after a screenshot,

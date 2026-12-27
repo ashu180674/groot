@@ -22,7 +22,7 @@ def listener(
         yield_mic=threading.Event(),
         pause=1.2,
         wake=[["hey", "groot"], ["groot"]],
-        steer=lambda text, intent: steered.append((text, intent)),
+        steer=lambda text, intent, named: steered.append((text, intent)),
         emit=(told if told is not None else []).append,
     )
 
@@ -91,7 +91,7 @@ def test_a_confirmation_card_takes_the_microphone_from_the_listener() -> None:
         yield_mic=yield_mic,
         pause=1.2,
         wake=[],
-        steer=lambda text, intent: None,
+        steer=lambda text, intent, named: None,
         emit=lambda event: None,
     )
 
@@ -197,7 +197,7 @@ def switching(steered: list[tuple[str, Intent]], switched: list[tuple[str, bool]
         yield_mic=threading.Event(),
         pause=1.2,
         wake=[["groot"]],
-        steer=lambda text, intent: steered.append((text, intent)),
+        steer=lambda text, intent, named: steered.append((text, intent)),
         emit=lambda event: None,
         switch=lambda text, make_way: switched.append((text, make_way)),
     )
@@ -263,7 +263,7 @@ def continuing(switched: list[tuple[str, bool]], asked: str) -> SteerListener:
         yield_mic=threading.Event(),
         pause=1.2,
         wake=[["groot"]],
-        steer=lambda text, intent: None,
+        steer=lambda text, intent, named: None,
         emit=lambda event: None,
         switch=lambda text, make_way: switched.append((text, make_way)),
         asked=asked,

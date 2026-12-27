@@ -178,6 +178,13 @@ def build_server(store: BoardStore, *, tz: ZoneInfo, retention: timedelta) -> MC
         return {"taken_off": len(cards)}
 
     @server.tool()
+    def window(open: bool) -> dict[str, Any]:
+        """Open the whiteboard on the user's screen as it is, also when it is empty, or close
+        it. It stays open until they want it closed."""
+        # The service tells the screens (core/board.py): what is open where isn't kept.
+        return {"open": open}
+
+    @server.tool()
     def cards() -> dict[str, Any]:
         """Internal: everything on the board, ready to draw."""
         return {

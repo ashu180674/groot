@@ -136,6 +136,33 @@ async def test_a_window_moves_to_another_display(display: int | str) -> None:
     assert helper.commands == [{"action": "move_window", "display": display}]
 
 
+@pytest.mark.parametrize("target", [{"app": "Notes"}, {"app": "Notes", "title": "Draft"}])
+async def test_move_identifies_a_background_window(target: dict[str, str]) -> None:
+    # Arrange
+    helper = FakeHelper()
+
+    # Act
+    await call(helper, "move_window", {"display": "next", **target})
+
+    # Assert
+    assert helper.commands == [{"action": "move_window", "display": "next", **target}]
+
+
+@pytest.mark.parametrize(
+    "target", [{"title": "Draft"}, {"app": " "}, {"app": "Notes", "title": " "}]
+)
+async def test_invalid_target_never_moves_the_task_window(target: dict[str, str]) -> None:
+    # Arrange
+    helper = FakeHelper()
+
+    # Act
+    result = await call(helper, "move_window", {"display": 2, **target})
+
+    # Assert
+    assert result.is_error
+    assert helper.commands == []
+
+
 @pytest.mark.parametrize("display", [0, 17, "other"])
 async def test_a_display_must_be_a_number_or_next(display: int | str) -> None:
     # Arrange

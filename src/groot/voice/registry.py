@@ -11,7 +11,7 @@ from groot.errors import ConfigError
 from groot.voice.base import Microphone, Synthesizer, Transcriber, WakeDetector
 from groot.voice.mic.apple import AppleMicrophone
 from groot.voice.mic.portaudio import PortAudioMicrophone
-from groot.voice.stt.apple import AppleTranscriber
+from groot.voice.stt.apple import AppleDictationTranscriber, AppleTranscriber
 from groot.voice.stt.mlx import MLXWhisperTranscriber, QwenTranscriber, VaaniTranscriber
 from groot.voice.stt.vosk import VoskTranscriber
 from groot.voice.stt.whisper import WhisperTranscriber
@@ -28,6 +28,7 @@ from groot.voice.wake.vosk import VoskWake
 
 TRANSCRIBERS: dict[str, type[Transcriber]] = {
     AppleTranscriber.name: AppleTranscriber,
+    AppleDictationTranscriber.name: AppleDictationTranscriber,
     VoskTranscriber.name: VoskTranscriber,
     WhisperTranscriber.name: WhisperTranscriber,
     MLXWhisperTranscriber.name: MLXWhisperTranscriber,

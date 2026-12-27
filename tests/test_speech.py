@@ -1,6 +1,6 @@
 import pytest
 
-from groot.agent.speech import SpokenReply
+from groot.agent.speech import SpokenReply, reaction_in
 
 
 def stream(reply: SpokenReply, text: str, piece: int = 4) -> None:
@@ -163,6 +163,27 @@ def test_nothing_is_said_to_words_meant_for_someone_else(text: str) -> None:
     # Assert
     assert not whole
     assert said == []
+
+
+@pytest.mark.parametrize(
+    ("text", "emoji"),
+    [
+        ("[not for me] 😄", "😄"),
+        ("[Not for me]\n❤️", "❤️"),
+        ("[not for me] 👨‍💻", "👨‍💻"),
+        ("[not for me]", ""),
+        ("[not for me].", ""),
+        ("[not for me] haha 😄", ""),
+        ("[not for me] 😄 😄", ""),
+        ("[not for me] That was funny.", ""),
+    ],
+)
+def test_other_peoples_talk_gets_one_emoji_and_never_a_word(text: str, emoji: str) -> None:
+    # Act
+    got = reaction_in(text)
+
+    # Assert
+    assert got == emoji
 
 
 def test_an_unnamed_follow_up_waits_for_classification() -> None:

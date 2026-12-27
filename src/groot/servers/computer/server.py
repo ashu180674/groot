@@ -520,12 +520,23 @@ def build_server(helper: Helper) -> MCPServer:
 
     @server.tool()
     async def move_window(
-        display: DisplayNumber | Literal["next"], done: Done | None = None
+        display: DisplayNumber | Literal["next"],
+        app: AppName | None = None,
+        title: WindowTitle | None = None,
+        done: Done | None = None,
     ) -> CallToolResult:
-        """Move the task app's front window to another display: its number (1 is the
-        main one) or "next". It is centred there and shrunk to fit. A full-screen
-        window can't move: leave full screen first (control+command+f)."""
-        return await step({"action": "move_window", "display": display}, done)
+        """Move a window to a display number (1 is main) or "next" relative to that
+        window. Give app and optionally part of its window title for a background
+        window, or omit both for the task window. Groot brings it forward, centres
+        it and shrinks it to fit, restoring full screen if it was full screen."""
+        command: dict[str, Any] = {"action": "move_window", "display": display}
+        if app is not None:
+            command["app"] = clean_typed(app)
+        if title is not None:
+            if app is None:
+                raise ToolError("give the app for the window title")
+            command["title"] = clean_typed(title)
+        return await step(command, done)
 
     @server.tool()
     async def list_windows() -> CallToolResult:

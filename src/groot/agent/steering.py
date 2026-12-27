@@ -30,6 +30,8 @@ class Steering:
 
     # Whether the user has asked for something to be done after this run.
     followed: bool = False
+    # Whether the latest correction came without Groot's name: it may be other talk.
+    overheard: bool = False
     _stopped: bool = False
     _paused: bool = False
     _corrections: list[str] = field(default_factory=list)
@@ -66,8 +68,9 @@ class Steering:
         self._paused = False
         self._resumed.set()
 
-    def correct(self, text: str) -> None:
+    def correct(self, text: str, *, overheard: bool = False) -> None:
         """The user's own words, changing or adding to what they asked."""
+        self.overheard = overheard and (self.overheard or not self._corrections)
         self._corrections.append(text)
         # A correction is also a resume: the user is back and has said what next.
         self.resume()

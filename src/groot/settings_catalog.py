@@ -54,7 +54,7 @@ def _engine_choices() -> dict[str, Callable[[], list[str]]]:
 
 # Choices that work on one kind of machine only: never offered on the other.
 MAC_ONLY = {
-    "voice_stt": {"apple"},
+    "voice_stt": {"apple", "apple_dictation"},
     "voice_tts": {"say"},
     "voice_wake": {"apple"},
     "voice_mic": {"apple"},
@@ -158,6 +158,7 @@ def _choice_labels() -> dict[str, dict[str, str]]:
         "voice_tts": dict(TTS_LABELS),
         "voice_stt": {
             "apple": "Apple Speech (Mac)",
+            "apple_dictation": "Apple Dictation (Mac)",
             **MLX_STT_LABELS,
             "whisper": "Whisper (CPU)",
             "vosk": "Vosk (Lightweight)",
