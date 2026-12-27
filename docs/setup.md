@@ -18,8 +18,8 @@ in the feature reference.
 
 | Use | `GROOT_LLM_PROVIDER` | Then |
 | --- | --- | --- |
-| Anthropic API | `anthropic` (default) | Set `ANTHROPIC_API_KEY`, or install the [Anthropic CLI](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart) and run `ant auth login`. |
-| ChatGPT Plus or Pro plan | `chatgpt` | Run `uv run groot chatgpt-login` once. No API key. |
+| ChatGPT Plus or Pro plan | `chatgpt` (default) | Run `uv run groot chatgpt-login` once. No API key. |
+| Anthropic API | `anthropic` | Set `ANTHROPIC_API_KEY`, or install the [Anthropic CLI](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart) and run `ant auth login`. |
 | Claude Pro or Max plan | `openai_compatible` | Follow the [OCP guide](ocp.md). No API key. |
 | OpenAI API | `openai` | Set `GROOT_OPENAI_MODEL` in `.env`, and `OPENAI_API_KEY`. |
 | Another Chat Completions server (LM Studio, Ollama, vLLM, llama.cpp) | `openai_compatible` | Set `GROOT_COMPAT_BASE_URL` and `GROOT_COMPAT_MODEL`, and `GROOT_COMPAT_API_KEY` if it needs one. Use https, or plain http on this machine. |
@@ -28,6 +28,11 @@ in the feature reference.
 > `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` are read from the environment of the
 > service, not from `.env`. A service started at login doesn't see keys you export
 > in a terminal. For Claude, `ant auth login` avoids this.
+
+Answers are tuned to come fast: `effort` is `low`, and on a ChatGPT plan
+`chatgpt_fast_mode` is on, which uses up the plan's allowance faster. The tools Groot
+makes for itself are written by the strongest model on the same account
+([made tools](made-tools.md)).
 
 To compare models on your own questions, see [Choosing a model](model-comparison.md).
 
@@ -71,7 +76,7 @@ To get them on your phone too, and to talk to Groot from there,
 
 | Where | How |
 | --- | --- |
-| Mac, with the helper | The helper starts the service and restarts it if it stops. Turn on **Open at Login** in its menu. See [Voice and the Mac helper](voice.md#set-it-up). |
+| Mac, with the helper | Set up by the [Mac installer](voice.md#set-it-up). The helper starts the service and restarts it if it stops. Turn on **Open at Login** in its menu. See [Voice and the Mac helper](voice.md#set-it-up). |
 | Mac, without the helper | A [launchd service](#launchd). |
 | Ubuntu or a Raspberry Pi | systemd user services, set up by the [Linux installer](linux.md#install). |
 | Always-on box | Docker: see [the always-on box](always-on.md). |

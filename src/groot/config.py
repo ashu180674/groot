@@ -124,7 +124,7 @@ class Settings(BaseSettings):
     )
 
     llm_provider: str = setting(
-        "anthropic", group="Model", help="Which model provider answers questions."
+        "chatgpt", group="Model", help="Which model provider answers questions."
     )
     anthropic_model: str = setting(
         "claude-opus-5-5", group="Model", help="Anthropic model.", provider="anthropic"
@@ -136,7 +136,7 @@ class Settings(BaseSettings):
         provider="openai",
     )
     chatgpt_model: str = setting(
-        "gpt-6.2-sol",
+        "gpt-6.1-terra",
         group="Model",
         help="Model for your ChatGPT plan after groot chatgpt-login.",
         provider="chatgpt",
@@ -148,7 +148,7 @@ class Settings(BaseSettings):
         provider="chatgpt",
     )
     chatgpt_fast_mode: bool = setting(
-        False,
+        True,
         group="Model",
         help="Answer your questions sooner. Uses up your plan's allowance faster.",
         provider="chatgpt",
@@ -185,7 +185,7 @@ class Settings(BaseSettings):
         provider="openai_compatible",
         ge=100_000,
     )
-    effort: Effort = setting("medium", group="Model", help="How hard the model thinks.")
+    effort: Effort = setting("low", group="Model", help="How hard the model thinks.")
     # An armed conversation acts as you speak: a quicker model round matters more there.
     session_effort: Effort = setting(
         "low",
@@ -413,7 +413,7 @@ class Settings(BaseSettings):
         help="Recognize questions locally. MLX uses the Apple Silicon GPU. "
         "Models download when first selected.",
         scope="client",
-        default_factory=_on_mac("apple", "whisper"),
+        default_factory=_on_mac("apple_dictation", "whisper"),
     )
     voice_tts: str = setting(
         group="Voice",
@@ -435,7 +435,7 @@ class Settings(BaseSettings):
         section="Listening",
         help="Use the question recognizer, Apple Speech on Mac, or a lightweight Vosk listener.",
         scope="client",
-        default_factory=_on_mac("phrase", "vosk"),
+        default_factory=_on_mac("apple", "vosk"),
     )
     voice_wake_phrases: str = setting(
         "hey groot, groot",
@@ -530,12 +530,12 @@ class Settings(BaseSettings):
         scope="client",
     )
     voice_mic: str = setting(
+        "portaudio",
         group="Voice",
         section="Audio",
-        help="Microphone: apple (Mac; takes out what the Mac plays, so music doesn't drown "
-        "you out or get heard as a question) or portaudio.",
+        help="Microphone: portaudio (records as is) or apple (Mac; takes out what the Mac "
+        "plays, so music doesn't drown you out or get heard as a question).",
         scope="client",
-        default_factory=_on_mac("apple", "portaudio"),
     )
     voice_input_device: str = setting(
         "",

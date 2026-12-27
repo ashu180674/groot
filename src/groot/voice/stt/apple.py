@@ -27,6 +27,8 @@ REPLAY_SECONDS = 8
 class AppleTranscriber(Transcriber):
     name = "apple"
     streams_words = True
+    # What the helper is told besides the language.
+    options: tuple[str, ...] = ()
 
     def prepare(self) -> None:
         if sys.platform != "darwin":
@@ -35,17 +37,28 @@ class AppleTranscriber(Transcriber):
             raise VoiceError("apple speech needs the Mac helper: run clients/macos/build.sh")
 
     def open(self) -> TranscriptStream:
-        return _AppleStream([str(HELPER), "--listen", self.settings.voice_locale])
+        return _AppleStream(self._command())
 
     def open_wake(self) -> TranscriptStream:
         # English dictation with name hints recognizes Groot earlier than
         # general transcription. Leave other locales and custom names alone.
         locale = self.settings.voice_locale
         wake = phrases(self.settings.voice_wake_phrases)
-        args = [str(HELPER), "--listen", locale]
+        args = self._command()
         if language(locale) == "en" and all(p in (["groot"], ["hey", "groot"]) for p in wake):
             args.append("--wake")
         return _AppleStream(args, wake=wake)
+
+    def _command(self) -> list[str]:
+        return [str(HELPER), "--listen", self.settings.voice_locale, *self.options]
+
+
+class AppleDictationTranscriber(AppleTranscriber):
+    """The recognizer behind the Mac's own dictation, which hears some names and
+    accents better. The Dictation switch in System Settings can stay off."""
+
+    name = "apple_dictation"
+    options = ("--dictation",)
 
 
 class _AppleStream(TranscriptStream):

@@ -23,3 +23,6 @@ dist/
 
 # The macOS helper build (clients/macos/build.sh)
 clients/macos/build/
+
+# uv and its Python, when the Mac installer had to fetch them (deploy/macos/install.sh)
+.tools/

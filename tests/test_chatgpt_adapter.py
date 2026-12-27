@@ -279,7 +279,7 @@ def test_registered_with_a_default_model(tmp_path: Path) -> None:
 
     # Assert
     assert isinstance(llm, ChatGPTProvider)
-    assert llm.model == "gpt-6.2-sol"
+    assert llm.model == "gpt-6.1-terra"
 
 
 async def test_plan_offers_only_the_models_it_lists_in_its_own_order(tmp_path: Path) -> None:

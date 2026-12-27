@@ -1,13 +1,14 @@
 """The microphone and the speakers, through PortAudio (`sounddevice`), on a Mac
 and on Linux alike. Everything is 16 kHz mono 16-bit PCM in 100 ms frames."""
 
+import contextlib
 import math
 import threading
 from abc import ABC, abstractmethod
 from array import array
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from types import ModuleType
-from typing import Literal
+from typing import Literal, Protocol
 
 from groot.errors import VoiceError
 
@@ -23,6 +24,64 @@ def portaudio() -> ModuleType:
     except (ImportError, OSError) as exc:
         raise VoiceError("install PortAudio and run uv sync --extra voice") from exc
     return sounddevice
+
+
+class Stream(Protocol):
+    def start(self) -> None: ...
+    def close(self) -> None: ...
+
+
+class Streams:
+    """What is open, of the microphone and the speakers. PortAudio lists the devices
+    once, when it starts: a headset that has gone since is still tried, and one that
+    has come is not found. Starting it again closes every stream, so that is done only
+    when a device won't open and nothing else is."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._open = 0
+
+    def open[S: Stream](self, make: Callable[[ModuleType], S]) -> S:
+        """The started stream `make` builds; raises VoiceError when there is none."""
+        sounddevice = portaudio()
+        with self._lock:
+            try:
+                stream = self._start(make, sounddevice)
+            except (sounddevice.PortAudioError, ValueError) as exc:
+                if self._open:
+                    raise VoiceError(str(exc)) from exc
+                stream = self._start_afresh(make, sounddevice)
+            self._open += 1
+        return stream
+
+    def close(self, stream: Stream) -> None:
+        with self._lock:
+            self._open -= 1
+            stream.close()
+
+    def _start_afresh[S: Stream](
+        self, make: Callable[[ModuleType], S], sounddevice: ModuleType
+    ) -> S:
+        # It isn't running if it could not start the last time.
+        with contextlib.suppress(sounddevice.PortAudioError):
+            sounddevice._terminate()
+        try:
+            sounddevice._initialize()
+            return self._start(make, sounddevice)
+        except (sounddevice.PortAudioError, ValueError) as exc:
+            raise VoiceError(str(exc)) from exc
+
+    def _start[S: Stream](self, make: Callable[[ModuleType], S], sounddevice: ModuleType) -> S:
+        stream = make(sounddevice)
+        try:
+            stream.start()
+        except sounddevice.PortAudioError:
+            stream.close()
+            raise
+        return stream
+
+
+STREAMS = Streams()
 
 
 def loudness(frame: bytes) -> float:
@@ -82,14 +141,14 @@ class Speakers(AudioOutput):
         """Keep one output stream open for the duration of streamed speech."""
         if stopped.is_set():
             return
-        sounddevice = portaudio()
         piece = rate // 10 * 2
         try:
-            stream = sounddevice.RawOutputStream(
-                samplerate=rate, device=self._device, channels=1, dtype="int16"
+            stream = STREAMS.open(
+                lambda sounddevice: sounddevice.RawOutputStream(
+                    samplerate=rate, device=self._device, channels=1, dtype="int16"
+                )
             )
-            stream.start()
-        except (sounddevice.PortAudioError, ValueError) as exc:
+        except VoiceError as exc:
             raise VoiceError(f"cannot open the speaker: {exc}") from exc
         try:
             for pcm in chunks:
@@ -103,7 +162,7 @@ class Speakers(AudioOutput):
             else:
                 stream.stop()
         finally:
-            stream.close()
+            STREAMS.close(stream)
 
     def stop(self) -> None:
         self._stopped.set()
