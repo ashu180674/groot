@@ -65,6 +65,8 @@ final class Controller {
     /// Whether a step of this task has needed an app in front yet.
     private var tookFront = false
     /// How long a step waits for the user to pause before it is given up.
+    @TaskLocal private static var stepDeadline: ContinuousClock.Instant?
+    private var lastOutline: (CGWindowID, WindowOutline)?
     private static let turnWithin = Duration.seconds(60)
     private(set) var didControl = false
     /// An armed conversation is on: apps keep the settings Groot turned on to
@@ -195,7 +197,8 @@ final class Controller {
         let action = command["action"] as? String ?? "?"
         var reply: JSON
         do {
-            reply = try await respond(command)
+            lastOutline = nil
+            reply = try await Self.$stepDeadline.withValue(started + .seconds(90)) { try await respond(command) }
         } catch let answer as CardReply {
             // The words go apart from the note: they are the user's, not the screen's.
             reply = [
@@ -297,6 +300,7 @@ final class Controller {
     }
 
     private func checkActive() throws {
+        if let deadline = Self.stepDeadline, ContinuousClock.now >= deadline { throw HelperError("The step timed out.") }
         switch state {
         case .idle: throw HelperError("Groot acts on this Mac only while answering a question from the helper.")
         case .stopped: throw HelperError("The user stopped the task with Esc. Stop and say so.")
@@ -442,18 +446,19 @@ final class Controller {
     private func pressBehind(at pixel: (x: Int, y: Int)?, named name: String?) async throws -> String? {
         guard let app = targetApp, let seen = WindowBehind.main(of: app) else { return nil }
         let point = try pixel.flatMap { try pointNow($0, in: seen.window) }
+        if pixel != nil && point == nil { return nil }
         let before = await seen.read()
-        guard let control = seen.control(named: name, at: point, in: before), let element = control.element,
+        guard let control = try seen.control(named: name, at: point, in: before), let element = control.element,
             await WindowBehind.offMain({ WindowBehind.offersPress(element) })
         else {
-            if pixel == nil, let name, !before.says(name), MenuBar.item(named: name, of: app.processIdentifier) == nil {
+            if pixel == nil, let name, !before.says(name), MenuBar.statusIcon(named: name) == nil, MenuBar.item(named: name, of: app.processIdentifier) == nil {
                 throw HelperError("There is no control named “\(name)” in \(seen.name)'s window.")
             }
             return nil
         }
         if try await check(seen.decision(on: control, as: name), in: app, seen.window) {
             // The window may have changed while the card was up.
-            guard let now = seen.control(named: name, at: point, in: await seen.read()), now.names == control.names,
+            guard let now = try seen.control(named: name, at: point, in: await seen.read()), now.names == control.names,
                 now.element.map({ CFEqual($0, element) }) == true
             else { throw HelperError("The target changed before Groot could act.") }
         }
@@ -461,7 +466,7 @@ final class Controller {
         let user = NSWorkspace.shared.frontmostApplication, started = ContinuousClock.now
         let result = await WindowBehind.offMain {
             // An app that opens a dialog of its own answers late.
-            AXUIElementSetMessagingTimeout(element, 5)
+            AXUIElementSetMessagingTimeout(element, 0.3)
             return AXUIElementPerformAction(element, kAXPressAction as CFString)
         }
         // One that didn't answer in time is never pressed again: it may well have worked.
@@ -493,12 +498,16 @@ final class Controller {
         let started = ContinuousClock.now
         defer { settleTime += ContinuousClock.now - started }
         var last = before.lines, changed = false
+        var end = started + .milliseconds(1500)
         while true {
             try await pause(seconds: 0.2)
-            let lines = await seen.read().lines
-            let same = lines == last, waited = ContinuousClock.now - started
+            let outline = await seen.read()
+            lastOutline = (seen.window.id, outline)
+            let lines = outline.lines
+            let same = lines == last
+            if !same && !changed { end = min(end, ContinuousClock.now + .milliseconds(500)) }
             changed = changed || !same
-            if changed && (same || endsTask) || waited > (changed ? .seconds(5) : .milliseconds(1500)) { return changed }
+            if changed && (same || endsTask) || ContinuousClock.now >= end { return changed }
             last = lines
         }
     }
@@ -1053,7 +1062,6 @@ final class Controller {
             guard ContinuousClock.now < end else {
                 // What it asks has to be seen, and answered there.
                 targetApp = open
-                try? await bringForward()
                 throw HelperError("\(found) hasn't quit: it may be asking about unsaved work. Look at the screen.")
             }
             try await Task.sleep(for: .milliseconds(50))
@@ -1293,11 +1301,12 @@ final class Controller {
 
     private func openApp(_ name: String) async throws -> String {
         let url = try Apps.find(name)
-        try await takeTurn(toOpen: true)
         // Already in front: nothing has to launch or draw, so no long wait.
         let front = NSWorkspace.shared.frontmostApplication?.bundleURL?.standardizedFileURL == url.standardizedFileURL
+        if !front { try await takeTurn(toOpen: true) }
         let watch = try await watching(everyDisplay: true)
         let app = try await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+        if !front && Self.inFront(app) { tookFront = true }
         targetApp = app
         let named = url.deletingPathExtension().lastPathComponent
         let note = front ? "\(named) is already in front." : try await settled(watch, "Opened \(named).", .opening)
@@ -1322,10 +1331,12 @@ final class Controller {
         if case .refuse(let reason) = ControlRules.app(Bundle(url: browser)?.bundleIdentifier ?? "") {
             throw HelperError(reason)
         }
+        let previous = NSWorkspace.shared.frontmostApplication
         try await takeTurn(toOpen: true)
         let watch = try await watching(everyDisplay: true)
         let app = try await NSWorkspace.shared.open(
             [url], withApplicationAt: browser, configuration: NSWorkspace.OpenConfiguration())
+        if previous?.processIdentifier != app.processIdentifier && Self.inFront(app) { tookFront = true }
         targetApp = app
         return try await settled(watch, "Opened the address.", .opening)
     }
@@ -1477,7 +1488,8 @@ final class Controller {
             + "`element`. Typing, keys and scrolling wait until the user pauses, so send those in one do_steps call."
         guard Permissions.screenRecording, !(seen.stopsDrawing && seen.isHidden) else {
             geometry = nil
-            let outline = await seen.read()
+            let outline: WindowOutline
+            if let cached = lastOutline, cached.0 == seen.window.id { outline = cached.1 } else { outline = await seen.read() }
             try checkActive()
             return ["ok": true, "note": "\(about) Its window now, as text:\n\(outline.start())"]
         }
@@ -1627,12 +1639,15 @@ final class Controller {
     /// may put a window on any of them) just before a step acts. Nil without
     /// Screen Recording: the step then waits a fixed time.
     private func watching(everyDisplay: Bool = false) async throws -> ScreenWatch? {
+        try checkActive()
         guard Permissions.screenRecording else { return nil }
         let displays = Display.all()
         let watched =
             everyDisplay
             ? displays.map(\.id) : taskDisplay(displays, windows: ControlWindow.visible()).map { [$0.id] } ?? []
-        return try await ScreenWatch.start(watched, hidden: Self.hidden)
+        let watch = try await ScreenWatch.start(watched, hidden: Self.hidden)
+        try checkActive()
+        return watch
     }
 
     /// `note` once the screen has answered the step, saying so when nothing
@@ -1661,6 +1676,12 @@ final class Controller {
     private func ask(_ what: String, for commit: Commit?, review seconds: Double? = nil) async -> CardAnswer {
         let confirmation = Confirmation(what, commit: commit, panel: panel, review: seconds)
         self.confirmation = confirmation
+        let timeout = Task { [weak confirmation] in
+            guard let deadline = Self.stepDeadline else { return }
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            confirmation?.resolve(.no)
+        }
+        defer { timeout.cancel() }
         let answer = await confirmation.ask(voice: voice)
         self.confirmation = nil
         // The card must be gone before the step it allowed, so nothing lands
@@ -1678,6 +1699,7 @@ final class Controller {
     private func check(
         _ decision: ControlDecision, in app: NSRunningApplication, _ window: ControlWindow? = nil
     ) async throws -> Bool {
+        try checkActive()
         switch decision {
         case .allow: return false
         case .refuse(let reason): throw HelperError(reason)
@@ -1742,8 +1764,9 @@ final class Controller {
         }
         let pid = app.processIdentifier
         let inFront = { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid }
-        if !inFront() { try await takeTurn() }
-        tookFront = true
+        if inFront() { return }
+        try await takeTurn()
+        try checkActive()
         if inFront() { return }
         // macOS may leave an app with no window behind the one in front.
         let failure = {
@@ -1758,6 +1781,7 @@ final class Controller {
             try await Task.sleep(for: .milliseconds(50))
             waited += 1
         }
+        tookFront = true
         // Switching desktops animates: wait for the app's windows to appear.
         waited = 0
         while waited < 20, !ControlWindow.visible().contains(where: { $0.pid == pid }) {
@@ -1784,12 +1808,12 @@ final class Controller {
     /// waits until they come back or pause, and remembers to give it back. The
     /// app a task opens first is what they are waiting for: that comes at once.
     private func takeTurn(toOpen: Bool = false) async throws {
-        defer { tookFront = true }
+        try checkActive()
         if toOpen, !tookFront { return }
         let end = ContinuousClock.now + Self.turnWithin
         while userPlace.isAway(from: targetApp) {
             try checkActive()
-            if UserPlace.handsAreStill(), !panel.isVisible {
+            if UserPlace.handsAreStill(), !isAsking {
                 lent = NSWorkspace.shared.frontmostApplication
                 return
             }

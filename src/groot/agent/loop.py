@@ -603,7 +603,7 @@ class AgentLoop:
             now=now,
             request_id=request_id,
         )
-        if seen.is_error or seen.image is None:
+        if seen.is_error:
             return "", None
         return f"\n\n{SCREEN_NOW}\n{seen.content}", seen.image
 
@@ -633,7 +633,7 @@ class AgentLoop:
         image = captured
         if look:
             note, seen = await self._look(conversation.state, run, now, request_id)
-            told, image = told + note, seen or captured
+            told, image = told + note, seen if note else captured
         fresh = self.start(
             conversation.profile, effort=conversation.effort, scope=conversation.scope
         )
@@ -1191,7 +1191,7 @@ class AgentLoop:
             if tool is not None and tool.permission is PermissionLevel.LOCAL_INPUT
             else call.arguments,
             "result": "Screen labels omitted"
-            if call.name == "computer__screenshot" and call.arguments.get("controls")
+            if tool is not None and tool.permission is PermissionLevel.LOCAL_CONTROL
             else outcome.content[:TRACED_CHARS],
         }
         if outcome.image is not None:

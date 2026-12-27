@@ -70,12 +70,16 @@ class Rig:
 
 @asynccontextmanager
 async def rig(
-    settings: Settings, *, planned_rounds: int = 60, start_over_tokens: int = 100_000
+    settings: Settings,
+    *,
+    planned_rounds: int = 60,
+    start_over_tokens: int = 100_000,
+    helper: FakeHelper | None = None,
 ) -> AsyncIterator[Rig]:
     store = TaskStore(None)
     provider = ScriptedProvider(settings, [])
     servers = [
-        (shipped_spec("computer"), build_computer_server(FakeHelper())),
+        (shipped_spec("computer"), build_computer_server(helper or FakeHelper())),
         (shipped_spec("tasks"), build_tasks_server(store, tz=IST, retention=timedelta(days=7))),
     ]
     async with ToolHub(servers) as hub:
@@ -173,6 +177,27 @@ async def test_the_transcript_starts_over_from_what_was_written_down(settings: S
     assert "bucket &lt;b&gt;" in restarted
     assert r.provider.user_images[2] is not None
     assert r.conversation.state.read_untrusted
+
+
+async def test_starting_over_keeps_the_text_of_a_covered_window(settings: Settings) -> None:
+    # Arrange
+    helper = FakeHelper(note="The covered window shows the project list.")
+    helper.screen = None
+    async with rig(settings, start_over_tokens=30, helper=helper) as r:
+        turns = [
+            r.plan("Projects", "Machines"),
+            tool_turn(("computer__click", {"x": 1, "y": 2})),
+            r.finish(1, "Two projects"),
+            r.finish(2, "none"),
+            text_turn("Done."),
+        ]
+
+        # Act
+        await r.run(*turns, can_control=True)
+
+    # Assert
+    assert "The covered window shows the project list." in r.provider.user_texts[2]
+    assert r.provider.user_images[2] is None
 
 
 async def test_starting_over_keeps_the_captured_screen_the_field_and_what_came_before(

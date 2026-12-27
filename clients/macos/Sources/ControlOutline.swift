@@ -142,6 +142,11 @@ struct WindowOutline {
         return chosen
     }
 
+    func hasNamedControl(_ name: String) -> Bool {
+        let wanted = Elements.normal(name)
+        return items.contains { $0.isControl && Self.rank($0, wanted) != nil }
+    }
+
     private static func rank(_ item: OutlineItem, _ wanted: String) -> Int? {
         guard item.kind != .text, item.kind != .progress else { return nil }
         // A menu also goes by what is chosen in it.
@@ -153,7 +158,7 @@ struct WindowOutline {
 
     private static let attributes = [
         kAXRoleAttribute, kAXSubroleAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXEnabledAttribute,
-        kAXChildrenAttribute, kAXValueAttribute,
+        kAXChildrenAttribute,
     ] + Elements.naming
 
     /// Roles pressed by name, in the words the model sees.
@@ -193,7 +198,7 @@ struct WindowOutline {
             let names = Elements.names(from: Array(about.suffix(Elements.naming.count)), role: role)
                 .map(tidy).filter { !$0.isEmpty }
             var part = next.part
-            if var item = item(role, subrole, names: names, value: about[6], inPage: next.inPage) {
+            if var item = item(role, subrole, names: names, value: about[9], inPage: next.inPage) {
                 item.frame = AX.rect(about[2], about[3]) ?? .zero
                 item.inPage = next.inPage
                 item.element = next.element

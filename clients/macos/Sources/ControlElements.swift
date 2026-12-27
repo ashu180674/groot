@@ -259,7 +259,8 @@ enum Elements {
     }
 
     private static func names(of element: AXUIElement, role: String) -> [String] {
-        names(from: AX.values(element, naming), role: role)
+        let attributes = fields.contains(role) ? naming.filter { $0 != kAXValueAttribute } : naming
+        return names(from: AX.values(element, attributes), role: role)
     }
 
     /// The attributes a control's names come from, in the order `names(from:)` reads them.

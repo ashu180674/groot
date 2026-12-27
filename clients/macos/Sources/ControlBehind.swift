@@ -227,8 +227,8 @@ struct WindowBehind {
     }
 
     /// The control a click means: the only one called `name`, else the one at `point`.
-    func control(named name: String?, at point: CGPoint?, in outline: WindowOutline) -> OutlineItem? {
-        if let name, let named = try? outline.control(named: name) { return named }
+    func control(named name: String?, at point: CGPoint?, in outline: WindowOutline) throws -> OutlineItem? {
+        if let name, outline.hasNamedControl(name) { return try outline.control(named: name) }
         return point.flatMap { control(at: $0, in: outline) }
     }
 
@@ -260,6 +260,7 @@ struct WindowBehind {
             {
                 return item.isControl && !item.states.contains("disabled") ? item : nil
             }
+            if Self.offersPress(element) { return nil }
             found = AX.element(element, kAXParentAttribute)
         }
         return nil
