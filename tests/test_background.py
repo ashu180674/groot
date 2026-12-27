@@ -407,6 +407,7 @@ async def test_stop_said_on_its_own_stops_the_one_thing_that_goes_on(settings: S
         # Act
         result = await rig.ask("Stop")
         nothing = await rig.finished.next(MAC, after=None, wait=0.05)
+        await until(lambda: rig.store.recent(finished=1)[0].status is not Status.BACKGROUND)
 
     # Assert
     assert result.answer == "Stopped “Work out the long thing”."
