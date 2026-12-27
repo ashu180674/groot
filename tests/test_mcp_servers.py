@@ -111,7 +111,7 @@ def test_without_your_file_only_groots_own_servers_load(tmp_path: Path) -> None:
     # Assert
     assert registry.added == ()
     assert {s.name for s in registry.active()} == {
-        s.name for s in load_servers(BUILTIN) if s.behind is None
+        s.name for s in load_servers(BUILTIN) if s.behind is None and not s.default_off
     }
 
 
