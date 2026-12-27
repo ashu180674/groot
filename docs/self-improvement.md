@@ -11,7 +11,7 @@ uv run groot improve show i07799e        # the report; --diff for the change
 uv run groot improve accept i07799e      # keep it, as a new local branch
 ```
 
-Or ask Groot: "What do you do badly?", "Mark that as a bug", "Fix that". Only the last
+To ask by voice, first enable the improve server in Settings → MCP Servers. Then ask Groot: "What do you do badly?", "Mark that as a bug", "Fix that". Only the last
 one asks for your yes.
 
 ## From a log line to a branch

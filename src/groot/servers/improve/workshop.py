@@ -37,6 +37,7 @@ PROTECTED = (
     "src/groot/domain/redact.py",
     "src/groot/integrations/google/oauth.py",
     "src/groot/llm/chatgpt_auth.py",
+    "src/groot/llm/agent_cli.py",
     "src/groot/servers/improve/",
     "src/groot/storage/improvements.py",
     "tests/test_improve",
@@ -47,7 +48,7 @@ GIT_SECONDS = 120.0
 BENCHMARK = "benchmarks/control_latency.py"
 PYTEST = ("-m", "pytest", "-p", "no:cacheprovider", "--color=no")
 # The test files are dealt out to this many pytest runs at the same time.
-TEST_SHARDS = 3
+TEST_SHARDS = 2
 _COUNT = re.compile(r"(\d+) (passed|failed|errors?|skipped|xfailed|xpassed)\b")
 _TEST = re.compile(r"^\s*(?:async )?def (test_\w+)", re.MULTILINE)
 
@@ -329,7 +330,7 @@ class Workshop:
             writable = [self.root / name for name in ("work", "before", "home", "tmp")]
             args = process.for_checks(args, root=self.root, writable=writable, closed=self._closed)
         return await process.run(
-            args,
+            [process.tool("nice"), "-n", "10", *args],
             cwd=cwd or (self.work if self.work.is_dir() else self.root),
             env={
                 "PATH": self._path(),

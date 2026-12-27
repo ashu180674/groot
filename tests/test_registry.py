@@ -7,7 +7,7 @@ from groot.config import REPO_ROOT
 from groot.domain.permissions import PermissionLevel
 from groot.errors import ConfigError
 from groot.storage.telemetry import OWN_SERVERS
-from groot.tools.registry import load_servers
+from groot.tools.registry import load_registry, load_servers, save_registry
 
 
 def write(tmp_path: Path, body: str) -> Path:
@@ -146,3 +146,19 @@ def test_missing_file(tmp_path: Path) -> None:
     # Act & Assert
     with pytest.raises(ConfigError, match="not found"):
         load_servers(path)
+
+
+def test_improve_only_starts_after_opt_in(tmp_path: Path) -> None:
+    # Arrange
+    shipped = REPO_ROOT / "config" / "servers.toml"
+    user = write(tmp_path, 'disabled = ["desk"]')
+    initial = load_registry(shipped, user)
+
+    # Act
+    save_registry(initial.turned("improve", on=True), user)
+    saved = load_registry(shipped, user)
+
+    # Assert
+    assert "improve" in initial.disabled
+    assert "improve" not in saved.disabled
+    assert "desk" in saved.disabled

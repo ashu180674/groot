@@ -13,15 +13,18 @@ import os
 import shutil
 import signal
 from abc import abstractmethod
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from groot.config import Settings
 from groot.errors import LLMError, ToolError
 from groot.llm.base import StructuredModel, StructuredResult, Usage
+
+if TYPE_CHECKING:
+    from groot.servers.improve.process import Ended
 
 Agent = Literal["claude", "codex"]
 REPLY_BYTES = 1_000_000
@@ -265,3 +268,62 @@ class Codex(AgentCLI):
                 cache_read_tokens=used["cached_input_tokens"],
             ),
         )
+
+
+def _edit_command(model: str, policy: str) -> list[str]:
+    if (executable := find("claude")) is None:
+        raise ToolError("Install claude on the service PATH and sign in first")
+    return [
+        executable,
+        "--print",
+        "--safe-mode",
+        "--restricted",
+        "--strict-mcp-config",
+        "--no-session-persistence",
+        "--disable-slash-commands",
+        "--permission-mode",
+        "acceptEdits",
+        "--tools",
+        "Read,Edit,Write,Glob,Grep",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        *(["--model", model] if model else []),
+        "--system-prompt",
+        policy,
+    ]
+
+
+async def edit_copy(
+    *,
+    model: str,
+    policy: str,
+    prompt: str,
+    sandboxed: bool,
+    repo: Path,
+    data: Path,
+    work: Path,
+    log: Path,
+    seconds: float,
+    heard: Callable[[str], None],
+) -> "Ended":
+    from groot.servers.improve import process
+
+    args = _edit_command(model, policy)
+    if sandboxed:
+        args = process.for_agent(args, repo=repo, data=data, work=work)
+    # No API key: it uses the sign-in it already has, never a metered key.
+    env = {
+        name: value
+        for name in ("PATH", "HOME", "USER", "TMPDIR")
+        if (value := os.environ.get(name))
+    }
+    return await process.run(
+        args,
+        cwd=work,
+        env={**env, "LANG": "en_US.UTF-8"},
+        log=log,
+        seconds=seconds,
+        stdin=prompt,
+        on_line=heard,
+    )

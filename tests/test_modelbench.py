@@ -285,6 +285,15 @@ def test_a_small_sample_leaves_a_wide_range() -> None:
 
 
 def test_a_candidate_is_a_model_with_an_effort(settings: Settings) -> None:
+    # Arrange
+    settings = settings.model_copy(
+        update={
+            "llm_provider": "anthropic",
+            "anthropic_model": "claude-opus-5-5",
+            "effort": "medium",
+        }
+    )
+
     # Act & Assert
     given = "openai_compatible:claude-haiku-5-5@high"
     assert parse_candidate(given, settings) == Candidate(

@@ -337,7 +337,7 @@ only that one. See [delivery and retries](always-on.md#1-choose-where-notificati
 | --- | --- |
 | **`groot stats`** | Week by week: questions you started, voice questions, follow-ups, tokens, typical speed. |
 | **`groot perf`** | Where the time goes, stage by stage: the model's rounds, each tool, Mac steps, and voice's pause and speech to text. Lists the slowest questions and what would help. `groot ask --timing` shows one answer's breakdown. Names and milliseconds only. See [performance.md](performance.md). |
-| **Improves itself** | `groot improve run` finds failures and slow spots in the logs, has Claude Code fix one in a private copy, runs every check and brings you a report to accept or reject. Also by asking Groot. Nothing is pushed. See [self-improvement.md](self-improvement.md). |
+| **Improves itself** | `groot improve run` finds failures and slow spots in the logs, has Claude Code fix one in a private copy, runs every check and brings you a report to accept or reject. Enable the improve server in Settings → MCP Servers to ask Groot by voice. Nothing is pushed. See [self-improvement.md](self-improvement.md). |
 | **Compares models** | `groot bench-models` gives several models the same 14 made-up tasks and grades them by what happened: done right, speed, rounds and tokens. See [model-comparison.md](model-comparison.md). |
 | **Label your mail** | `groot label-mail --days 7`: mark recent mail surface or ignore with one key each. |
 | **Score the triage** | `groot eval-mail` compares Groot's picks with yours and shows every disagreement with its reason. Target: 27 of 30. |

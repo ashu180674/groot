@@ -60,41 +60,9 @@ class ClaudeCode:
         self._sandboxed = sandboxed
         self._model = model
 
-    def command(self) -> list[str]:
-        if (executable := agent_cli.find("claude")) is None:
-            raise ToolError("Install claude on the service PATH and sign in first")
-        return [
-            executable,
-            "--print",
-            "--safe-mode",
-            "--restricted",
-            "--strict-mcp-config",
-            "--no-session-persistence",
-            "--disable-slash-commands",
-            "--permission-mode",
-            "acceptEdits",
-            "--tools",
-            "Read,Edit,Write,Glob,Grep",
-            "--output-format",
-            "stream-json",
-            "--verbose",
-            *(["--model", self._model] if self._model else []),
-            "--system-prompt",
-            POLICY,
-        ]
-
     async def develop(
         self, shop: Workshop, prompt: str, attempt: int, say: Callable[[str], None]
     ) -> Work:
-        args = self.command()
-        if self._sandboxed:
-            args = process.for_agent(args, repo=shop.repo, data=shop.data, work=shop.work)
-        # No API key: it uses the sign-in it already has, never a metered key.
-        env = {
-            name: value
-            for name in ("PATH", "HOME", "USER", "TMPDIR")
-            if (value := os.environ.get(name))
-        }
         result: dict[str, Any] = {}
 
         def heard(line: str) -> None:
@@ -109,14 +77,17 @@ class ClaudeCode:
             for step in _steps(event, shop.work):
                 say(step)
 
-        ended = await process.run(
-            args,
-            cwd=shop.work,
-            env={**env, "LANG": "en_US.UTF-8"},
+        ended = await agent_cli.edit_copy(
+            model=self._model,
+            policy=POLICY,
+            prompt=prompt,
+            sandboxed=self._sandboxed,
+            repo=shop.repo,
+            data=shop.data,
+            work=shop.work,
             log=shop.logs / f"agent-{attempt}.log",
             seconds=self._seconds,
-            stdin=prompt,
-            on_line=heard,
+            heard=heard,
         )
         if ended.cut:
             raise ToolError(f"The agent {ended.cut}")

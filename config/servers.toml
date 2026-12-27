@@ -125,6 +125,7 @@ tool_permissions = { performance_backlog = "read", find = "read", read = "read",
 internal_tools = ["untold_runs", "mark_runs_told", "overview", "add_file", "remove"]
 
 [servers.improve]
+default_off = true
 module = "groot.servers.improve"
 # Groot improving its own code: what its logs show, and tasks it gives itself.
 # Looking and noting a bug touch only Groot's own data and never wait for a yes,

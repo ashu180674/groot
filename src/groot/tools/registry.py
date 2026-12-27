@@ -87,6 +87,7 @@ class ServerSpec(BaseModel):
     headers: dict[str, str] = Field(default_factory=dict)
     permission: PermissionLevel = PermissionLevel.READ
     tool_permissions: dict[str, PermissionLevel] = Field(default_factory=dict)
+    default_off: bool = False
     # True when results can carry text written by other people (mail, invites).
     untrusted_content: bool = False
     # The same for single tools of a server whose other results are Groot's own.
@@ -276,23 +277,31 @@ def load_servers(path: Path, *, added: bool = False) -> list[ServerSpec]:
 def load_registry(builtin_path: Path, added_path: Path) -> Registry:
     """Groot's own servers, then yours from `added_path` if it exists."""
     builtin = load_servers(builtin_path)
+    defaults = {s.name for s in builtin if s.default_off}
     if not added_path.exists():
-        return Registry(tuple(builtin))
+        return Registry(tuple(builtin), disabled=frozenset(defaults))
     added = load_servers(added_path, added=True)
     taken = {s.name for s in builtin}
     for spec in added:
         if spec.name in taken:
             raise ConfigError(f"{added_path}: {spec.name!r} is one of Groot's own servers")
-    disabled = _read(added_path).get("disabled", [])
+    raw = _read(added_path)
+    enabled = raw.get("enabled", [])
+    if not isinstance(enabled, list) or not all(isinstance(n, str) for n in enabled):
+        raise ConfigError(f"{added_path}: enabled must be a list of server names")
+    disabled = raw.get("disabled", [])
     if not isinstance(disabled, list) or not all(isinstance(n, str) for n in disabled):
         raise ConfigError(f"{added_path}: disabled must be a list of server names")
-    return Registry(tuple(builtin), tuple(added), frozenset(disabled))
+    return Registry(tuple(builtin), tuple(added), frozenset(disabled) | (defaults - set(enabled)))
 
 
 def save_registry(registry: Registry, added_path: Path) -> None:
     """Writes your servers and what is off, owner-only, checked before replacing the file."""
     added_path.parent.mkdir(parents=True, exist_ok=True)
-    text = _HEADER + _toml(registry.added, registry.disabled)
+    enabled = sorted(
+        s.name for s in registry.builtin if s.default_off and s.name not in registry.disabled
+    )
+    text = _HEADER + f"enabled = {_value(enabled)}\n" + _toml(registry.added, registry.disabled)
     with NamedTemporaryFile(mode="w", dir=added_path.parent, delete_on_close=False) as file:
         file.write(text)
         file.close()

@@ -332,6 +332,7 @@ def running_groot(person: Person, model: Model) -> Iterator[None]:
         person.settings.compat_base_url = f"http://127.0.0.1:{port}/v1"
         person.settings.compat_model = "stand-in"
         person.types("init")
+        person.settings.added_servers_path.write_text('enabled = ["improve"]\n')
         logs = person.settings.data_dir / "logs"
         logs.mkdir(exist_ok=True)
         with (logs / "serve.log").open("w") as log:

@@ -19,9 +19,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from statistics import median
 
-from groot.config import Settings
+from groot.config import REPO_ROOT, Settings
 from groot.domain.improvement import FindingKind
 from groot.domain.timing import MODEL, PAUSED, TOOL, VOICE
+from groot.tools.registry import load_servers
 
 _PHASES = {
     "helper:act",
@@ -32,26 +33,8 @@ _PHASES = {
     "voice:helper",
     MODEL,
 }
-# Groot's own servers, in config/servers.toml. A server the user adds can't take one
-# of these names, so their tools can be named; a test keeps the two lists equal.
-OWN_SERVERS = frozenset(
-    {
-        "rules",
-        "google_calendar",
-        "gmail",
-        "memory",
-        "recall",
-        "reminders",
-        "todos",
-        "tasks",
-        "workspace",
-        "improve",
-        "whiteboard",
-        "desk",
-        "computer",
-        "toolbox",
-    }
-)
+# Only the shipped registry can supply names that appear in plain text.
+OWN_SERVERS = frozenset(s.name for s in load_servers(REPO_ROOT / "config" / "servers.toml"))
 # Runs that ended without the answer the user asked for.
 GAVE_UP = ("max_rounds", "truncated")
 FINISHED = ("ok", "error", *GAVE_UP)
