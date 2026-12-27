@@ -619,6 +619,76 @@ async def test_words_not_meant_for_groot_leave_no_task(settings: Settings) -> No
         assert r.store.recent(finished=10) == []
 
 
+async def test_an_emoji_for_other_peoples_talk_is_shown_only_now_and_then(
+    settings: Settings,
+) -> None:
+    # Arrange
+    funny = text_turn("[not for me] 😄")
+    async with rig(settings, [funny, funny]) as r:
+        event = UserMessage(
+            text="he walked into the glass door",
+            client="voice",
+            in_session=True,
+            overhearing=True,
+        )
+
+        # Act
+        first = await r.handler.handle(event)
+        second = await r.handler.handle(event)
+
+    # Assert
+    assert [(x.outcome, x.answer, x.reaction) for x in (first, second)] == [
+        ("overheard", "", "😄"),
+        ("overheard", "", ""),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("said", "overhearing", "looked"),
+    [
+        ("we saw this in the first video", True, False),
+        ("close this window", True, True),
+        ("we saw this in the first video", False, True),
+    ],
+)
+async def test_the_screen_is_not_looked_at_for_talk_that_may_be_someone_elses(
+    settings: Settings, said: str, overhearing: bool, looked: bool
+) -> None:
+    # Arrange
+    async with rig(settings, [text_turn("[not for me]")]) as r:
+        event = UserMessage(
+            text=said, client="voice", can_control=True, in_session=True, overhearing=overhearing
+        )
+
+        # Act
+        await r.handler.handle(event)
+
+    # Assert
+    assert ("screenshot" in [c["action"] for c in r.helper.commands]) is looked
+
+
+@pytest.mark.parametrize("overhearing", [True, False])
+async def test_the_model_is_told_when_a_correction_came_without_its_name(
+    settings: Settings, overhearing: bool
+) -> None:
+    # Arrange
+    async with rig(settings, [forever(), text_turn("Done.")]) as r:
+        task = asyncio.ensure_future(r.say("make the title red"))
+        await thinking(r)
+        said = UserMessage(
+            text="no, he already left", client="voice", steer=True, overhearing=overhearing
+        )
+
+        # Act
+        await r.handler.handle(said)
+        await task
+
+    # Assert
+    told = r.provider.user_texts[-1]
+    assert "no, he already left" in told
+    assert ("Nobody said your name" in told) is overhearing
+
+
 async def test_a_late_queue_only_speaks_the_remaining_answer(
     settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:

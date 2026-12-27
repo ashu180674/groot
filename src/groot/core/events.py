@@ -148,6 +148,9 @@ class EventResult(BaseModel):
     # the Mac plainly worked and the screen already shows it; the answer is
     # still returned for the client to show.
     speak: bool = True
+    # An emoji for the client to show beside Groot, now and then, for talk that
+    # wasn't meant for it (outcome "overheard"). There is no answer then.
+    reaction: str = ""
     # Whether the answer was already sent to the voice client a sentence at a
     # time (POST /events/stream), so it must not be said again.
     streamed: bool = False

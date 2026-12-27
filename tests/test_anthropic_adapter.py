@@ -108,7 +108,7 @@ async def test_tool_round_trip_wire_format(settings: Settings) -> None:
     assert (second.text, second.stop) == ("Free.", StopReason.END)
     body = sent[1]["body"]
     assert body["model"] == "claude-opus-5-5"
-    assert body["output_config"] == {"effort": "medium"}
+    assert body["output_config"] == {"effort": "low"}
     assert body["fallbacks"] == "default"
     assert body["system"][0]["cache_control"] == {"type": "ephemeral"}
     assert body["cache_control"] == {"type": "ephemeral"}

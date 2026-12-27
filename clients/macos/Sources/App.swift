@@ -77,7 +77,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             onPress: { [weak self] key in MainActor.assumeIsolated { self?.pressed(key) } },
             onRelease: { [weak self] key in MainActor.assumeIsolated { self?.released(key) } })
         control.voice = voice
-        control.board = board
         control.start()
         buddy.visibilityChanged = { [weak self] place in self?.control.buddyMoved(to: place) }
         voice.receive = { [weak self] event in self?.voiceEvent(event) }
@@ -306,6 +305,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard voiceAnswering, let reply = event.reply else { return }
             control.end()
             voiceGoesOn = reply.goesOn
+            // Only beside the buddy: never worth a panel.
+            if let reaction = reply.reaction { buddy.say(reaction) }
             if let text = reply.fill, let target = focus {
                 Task {
                     let result = await fill(text, into: target)
@@ -799,12 +800,18 @@ enum Main {
             let buddy = MainActor.assumeIsolated { BuddyTests.run() }
             let logs = LogParserTests.run()
             let board = MainActor.assumeIsolated { BoardTests.run() }
-            exit(fill && control && confirm && consent && input && held && names && apps && menus && annotate && review && made && geometry && logs && buddy && board ? 0 : 1)
+            Task { @MainActor in
+                let moves = await WindowMove.selfTest()
+                exit(moves && fill && control && confirm && consent && input && held && names && apps && menus && annotate && review && made && geometry && logs && buddy && board ? 0 : 1)
+            }
+            dispatchMain()
         }
         if arguments.count >= 3, arguments[1] == "--listen" {
             Task {
                 do {
-                    try await listen(locale: Locale(identifier: arguments[2]), wake: arguments.contains("--wake"))
+                    try await listen(
+                        locale: Locale(identifier: arguments[2]), wake: arguments.contains("--wake"),
+                        dictation: arguments.contains("--dictation"))
                     exit(0)
                 } catch {
                     speechLine("error", String(describing: error))
@@ -823,11 +830,12 @@ enum Main {
             }
         }
         if arguments.count >= 3, arguments[1] == "--transcribe" {
-            let locale = Locale(identifier: arguments.count > 3 ? arguments[3] : "en-IN")
+            let dictation = arguments.contains("--dictation")
+            let locale = Locale(identifier: arguments.dropFirst(3).first { $0 != "--dictation" } ?? "en-IN")
             Task {
                 let started = Date()
                 do {
-                    print(try await transcribe(file: arguments[2], locale: locale))
+                    print(try await transcribe(file: arguments[2], locale: locale, dictation: dictation))
                     let seconds = String(format: "%.2fs\n", Date().timeIntervalSince(started))
                     FileHandle.standardError.write(Data(seconds.utf8))
                     exit(0)

@@ -37,6 +37,7 @@ FRESH_SECONDS = 20.0
 OUTSIDE_SECONDS = 300.0
 ERROR_CHARS = 300
 UNSEEN = "No screen shows the board right now: also give the answer in words."
+NO_SCREEN = "No screen that can show the board is connected right now."
 
 
 class Reads(Protocol):
@@ -61,9 +62,18 @@ class CardView(BaseModel):
     problem: str = ""
 
 
+class Window(BaseModel):
+    """The last time the user had Groot open or close the board."""
+
+    # Another each time, so a client does it once and never for an old one.
+    id: str
+    open: bool
+
+
 class BoardView(BaseModel):
     revision: str
     cards: list[CardView]
+    window: Window | None = None
 
 
 @dataclass
@@ -100,6 +110,7 @@ class Board:
         # Of this run of the service, so a client never takes an older one's for it.
         self._run = uuid.uuid4().hex[:8]
         self._count = 0
+        self._window: Window | None = None
         self._changed = asyncio.Event()
         self._waiting = 0
         self._heard = float("-inf")
@@ -126,7 +137,11 @@ class Board:
         if not self.on:
             raise ToolError("the board is off: turn it on in Settings → MCP Servers")
         cards = await self._load()
-        return BoardView(revision=self._revision, cards=[self._card(card) for card in cards])
+        return BoardView(
+            revision=self._revision,
+            cards=[self._card(card) for card in cards],
+            window=self._window,
+        )
 
     async def next(self, after: str | None, wait: float) -> BoardView | None:
         """The board once it is no longer as it was at `after`. None: nothing changed
@@ -169,9 +184,14 @@ class Board:
     # For the agent loop and the hub
 
     async def follow(self, change: Changed) -> Followed:
-        """Reads what a card the model just made live shows, and tells the model what
-        kind of thing it is. A card that can't be drawn is as if it was never made."""
-        if change.tool.server.name != BOARD or change.tool.tool_name != "show":
+        """Opens or closes the board where it is shown. Reads what a card the model just
+        made live shows, and tells the model what kind of thing it is. A card that can't be
+        drawn is as if it was never made."""
+        if change.tool.server.name != BOARD:
+            return Followed()
+        if change.tool.tool_name == "window":
+            return self._turn(open=json.loads(change.result)["open"])
+        if change.tool.tool_name != "show":
             return Followed()
         card_id = json.loads(change.result)["id"]
         card = next((card for card in await self._load() if card["id"] == card_id), None)
@@ -195,8 +215,9 @@ class Board:
         if tool.server.name == BOARD:
             self._cards = None
             self._edition += 1
-            if tool.tool_name != "show":
-                # A card just drawn is shown once it has been read (`follow`).
+            if tool.tool_name not in ("show", "window"):
+                # A card just drawn is shown once it has been read, and the board opened
+                # or closed, in `follow`.
                 self._publish()
             return
         asking = f"{tool.server.name}{SEPARATOR}"
@@ -211,6 +232,13 @@ class Board:
     @property
     def _revision(self) -> str:
         return f"{self._run}-{self._count}"
+
+    def _turn(self, *, open: bool) -> Followed:
+        if not self.watched:
+            return Followed(NO_SCREEN, failed=True)
+        self._publish()
+        self._window = Window(id=self._revision, open=open)
+        return Followed()
 
     def _publish(self) -> None:
         self._count += 1

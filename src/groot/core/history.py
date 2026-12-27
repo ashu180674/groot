@@ -38,6 +38,7 @@ LABELS = {
     "toolbox__cancel_timer": "Cancelled a tool's timer",
     "whiteboard__show": "Drew on the board",
     "whiteboard__clear": "Changed what is on the board",
+    "whiteboard__window": "Opened or closed the board",
     "desk__fill_field": "Typed into a field",
     "rules__create_hold": "Added a hold",
     "rules__remove_hold": "Removed a hold",

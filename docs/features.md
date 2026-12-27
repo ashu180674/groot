@@ -42,8 +42,8 @@ Contents:
 | **Voice questions** | Hold ⌥/ in the macOS helper, speak, let go. The answer is spoken back. |
 | **Typed questions** | ⌥⇧Space opens the Groot panel; the answer appears under your question, and you can type a follow-up. Or run `groot ask "..."` in a terminal. |
 | **One question on Linux** | `groot voice-ctl talk`, on a keyboard shortcut or a button: Groot listens at once and a pause ends the question. See [Linux](linux.md#talk-to-it). |
-| **Conversation mode** | Arm with ⌥⇧/ and say “Groot” or “Hey Groot”. Follow-ups need no wake phrase until 20 seconds of silence or a sleep phrase. Press again to disarm. See [Voice](voice.md#conversation-mode). |
-| **Talking over music** | On a Mac, whatever the Mac plays (music, videos, Groot's own voice) is taken out of what the microphone hears, so Groot hears you over it and never takes lyrics for a question. Sound from other devices in the room is still heard. See [Voice](voice.md#music-and-other-sound). |
+| **Conversation mode** | Arm with ⌥⇧/ and say “Groot” or “Hey Groot”. Follow-ups need no wake phrase until 20 seconds of silence, 30 seconds of talk that isn't meant for Groot, or a sleep phrase. Press again to disarm. See [Voice](voice.md#conversation-mode). |
+| **Talking over music** | On a Mac with `GROOT_VOICE_MIC=apple`, whatever the Mac plays (music, videos, Groot's own voice) is taken out of what the microphone hears, so Groot hears you over it and never takes lyrics for a question. Sound from other devices in the room is still heard. See [Voice](voice.md#music-and-other-sound). |
 | **Questions about your screen** | Hold ⌥⇧S instead of ⌥/, or tick "Include the … window" in the panel: the front window's text and a screenshot go with the question. Only when you ask. |
 | **Filling a field** | "Fill this with my free slots on Thursday" types the answer into the field you had focused. Never submitted. |
 | **Doing things on your Mac** | "Open Chrome, go to YouTube and play the new Veritasium video": Groot does it step by step while you watch, by voice or typed from the helper. Esc stops it at once. See [Controlling your Mac](control.md). |
@@ -103,6 +103,7 @@ The helper runs `groot` commands from this repo.
 | **Logs… → Conversations** | What happened, request by request, newest first. Each question (typed, spoken, a word to a running task, or a timer job that did something) starts with a plain-language summary ("Voice question, answered in 4.2 s, 2 model rounds and 3 tool calls."), then what went wrong or was slow (a failed tool, a retry, an error, a step past its time: 8 s for a model round, 3 s for a tool, 10 s for the whole request), then what you said and what Groot replied. Problems are highlighted and their cards start open. Open **Steps** to see each one with its time from the start and its duration: model rounds and what they chose, tool calls, proposals and your later decision on them (linked to the question that proposed them), words you said to the running task, queued requests, retries and warnings an SDK logged while answering. Open a step for its technical details (arguments, result, tokens, status). Search covers questions, replies, tool names, details and request ids; **Only problems** hides the rest. `groot timeline [--steps] [--search …] [--hours …] [--json]` shows the same in the terminal. It is kept in `trace.db` (owner-only) for `GROOT_TRACE_RETENTION_DAYS` (7) and is redacted before it is stored: keys, tokens, passwords, values under secret-looking names, card numbers and the part of email addresses before the @ are removed, long text is shortened, what Groot types into your field is kept only as a length, and screenshots are never kept. `GROOT_TRACE_ENABLED=false` turns it off. Recording costs under a microsecond per step on the reply path: a background thread redacts and writes. |
 | **Logs… → Raw logs** | One window that follows every log as it is written: the service (`logs/serve.log`), the voice runtime (`logs/voice.log`), the helper itself (`logs/helper.log`) and OCP (`.ocp/ocp.log`), merged by time or one at a time. Filter by level or text, follow new lines, copy what is shown or reveal the files in Finder. Errors are red, warnings yellow. The files are readable only by you and are moved aside to `<name>.1` past 10 MB. They hold names, ids, counts and times (each request's outcome, tools, tokens and latency; each tool call's name, level and result; each step on your Mac by kind; services starting and stopping), never questions, answers, transcripts, tool arguments, screen contents or fills. The service logs at INFO, never DEBUG, since model SDKs log request bodies at DEBUG. |
 | **Self-test** | `Groot.app/Contents/MacOS/Groot --transcribe <audio file> [locale]` transcribes a file without the microphone and prints the time taken. |
+| **One installer** | `deploy/macos/install.sh` installs what Groot needs, writes `.env` with this Mac's time zone, signs you in to ChatGPT, builds the app and starts it. Run again, it updates and keeps your settings and data. See [Voice](voice.md#set-it-up). |
 | **Built in the repo** | `clients/macos/build.sh` builds `clients/macos/build/Groot.app` (ignored by git). It records where `node` and `claude` are, since apps opened at login get a bare `PATH`. Rebuild after moving the repo or those tools. |
 
 ## 3. Calendar
@@ -251,7 +252,7 @@ Everything about it: [made-tools.md](made-tools.md).
 | Feature | What it does |
 | --- | --- |
 | **Shows instead of telling** | When seeing beats hearing, Groot draws on its board and says only the point of it: tables, big numbers, bar, line, area and pie charts, timelines, flows, sketches, lists and text. Ask ("chart that", "put my week on the board") or leave it to Groot. A follow-up redraws the same card. |
-| **The board (⌥⇧W)** | A sheet of glass at the side of the Mac's screen. It comes in when Groot draws (**Open When Groot Draws** in its menu turns that off), never takes the keyboard, opens where you left it and steps aside while Groot works on your Mac. |
+| **The board (⌥⇧W)** | A sheet of glass at the side of the Mac's screen. It comes in when Groot draws (**Open When Groot Draws** in its menu turns that off), never takes the keyboard, opens where you left it and stays, empty or not, while Groot thinks, draws and works on your Mac, until you put it away. Or say "open the board" and "close the board". |
 | **Live cards** | A card can name a tool that reads, or one Groot made, instead of holding text. Groot's code fetches it, again every minute while you look (every five for a server you added or a made tool) and as soon as Groot changes something there. The model never reads or writes the data, so a long list costs no more than a short one. |
 | **Keep or clear** | Pin a card to keep it. Take one off, or all you don't keep, with a few seconds to undo. |
 | **Today, Notebook, Tools, Activity** | Always there beside the cards. **Today**: to-dos, reminders and tasks. **Notebook**: what Groot knows about you, and your workspaces. **Tools**: the ones Groot made. **Activity**: what every tool returned in the last week, what Groot changed and the tokens it used. Tick off, add, cancel and delete right there. No model is asked. |
@@ -312,11 +313,11 @@ only that one. See [delivery and retries](always-on.md#1-choose-where-notificati
 | Feature | Description |
 | --- | --- |
 | **Claude on your subscription (OCP)** | Uses your Claude Pro/Max plan through OCP, set up inside this repo (`deploy/ocp/`, [docs/ocp.md](ocp.md)). It runs on this Mac only, with all of Claude Code's own tools turned off and no conversation history saved. |
-| **Anthropic API** | `GROOT_LLM_PROVIDER=anthropic`, default model `claude-opus-5-5`, with prompt caching and server-side fallback. Key from `ANTHROPIC_API_KEY` or `ant auth login`. |
-| **ChatGPT on your subscription** | `GROOT_LLM_PROVIDER=chatgpt`: OpenAI models on your ChatGPT Plus or Pro plan, no API key. Sign in once with `groot chatgpt-login`; Groot renews the sign-in by itself. Default model `gpt-6.2-sol` (`GROOT_CHATGPT_MODEL`); Settings → Model lists the models your plan offers once ChatGPT is the provider. Plus usage is shared with ChatGPT and Codex in a five-hour window; when it runs out, Groot says so. Uses OpenAI's [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source) for open-source apps. |
+| **Anthropic API** | `GROOT_LLM_PROVIDER=anthropic`, model `claude-opus-5-5`, with prompt caching and server-side fallback. Key from `ANTHROPIC_API_KEY` or `ant auth login`. |
+| **ChatGPT on your subscription** | `GROOT_LLM_PROVIDER=chatgpt`, the default: OpenAI models on your ChatGPT Plus or Pro plan, no API key. Sign in once with `groot chatgpt-login`; Groot renews the sign-in by itself. Default model `gpt-6.1-terra` (`GROOT_CHATGPT_MODEL`); Settings → Model lists the models your plan offers once ChatGPT is the provider. Plus usage is shared with ChatGPT and Codex in a five-hour window; when it runs out, Groot says so. Uses OpenAI's [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source) for open-source apps. |
 | **OpenAI API** | `GROOT_LLM_PROVIDER=openai` with `GROOT_OPENAI_MODEL`. |
 | **Any compatible server** | `openai_compatible` works with OCP, LM Studio, Ollama, vLLM or llama.cpp: plain http to this Mac, or https elsewhere. |
-| **Effort** | `GROOT_EFFORT`: `low`, `medium` (default), `high`, `xhigh`, `max`. |
+| **Effort** | `GROOT_EFFORT`: `low` (default), `medium`, `high`, `xhigh`, `max`. |
 | **Model bakeoff** | `groot bakeoff questions.txt --providers anthropic,openai` asks every question of each model and writes a report with answers, speed, tokens and the tools used, ready to grade. Nothing it proposes can run. |
 
 ## 12. Google connection
@@ -511,21 +512,21 @@ All in `.env` (see `.env.example`).
 | `GROOT_DATA_DIR` | `~/.groot` | Where your data lives. |
 | `GROOT_AGENT_ROOT` | empty | Absolute source folder for confirmed agent file inputs. Empty disables files. |
 | `GROOT_SERVERS_FILE` | `config/servers.toml` | The tool server registry. |
-| `GROOT_LLM_PROVIDER` | `anthropic` | `anthropic`, `chatgpt`, `openai` or `openai_compatible`. |
+| `GROOT_LLM_PROVIDER` | `chatgpt` | `anthropic`, `chatgpt`, `openai` or `openai_compatible`. |
 | `GROOT_ANTHROPIC_MODEL` | `claude-opus-5-5` | Anthropic model. |
-| `GROOT_CHATGPT_MODEL` | `gpt-6.2-sol` | Model on your ChatGPT plan (`chatgpt`). |
+| `GROOT_CHATGPT_MODEL` | `gpt-6.1-terra` | Model on your ChatGPT plan (`chatgpt`). |
 | `GROOT_CHATGPT_KEEP_CONNECTION` | `true` | Keeps a connection open during a conversation on your ChatGPT plan, so each step answers sooner. |
-| `GROOT_CHATGPT_FAST_MODE` | `false` | Answers your questions sooner and uses up your ChatGPT plan's allowance faster. Never used for background jobs. |
+| `GROOT_CHATGPT_FAST_MODE` | `true` | Answers your questions sooner and uses up your ChatGPT plan's allowance faster. Never used for background jobs. |
 | `GROOT_OPENAI_MODEL` | empty | OpenAI model (required for `openai`). |
 | `GROOT_COMPAT_BASE_URL` | `http://127.0.0.1:3456/v1` | Compatible server (OCP by default). |
 | `GROOT_COMPAT_MODEL` | `claude-opus-5-5` | Model on that server. |
 | `GROOT_COMPAT_API_KEY` | empty | Its key, if it needs one. |
 | `GROOT_COMPAT_MAX_REQUEST_CHARS` | `5000000` | The longest request that server takes; old screenshots and tool results are cleared to stay under it. Keep it under OCP's `CLAUDE_MAX_BODY_SIZE`. |
-| `GROOT_EFFORT` | `medium` | How hard the model thinks. |
+| `GROOT_EFFORT` | `low` | How hard the model thinks. |
 | `GROOT_SESSION_EFFORT` | `low` | The same in an armed conversation, where answers should come fast. |
 | `GROOT_MAKE_TOOLS` | `true` | Let Groot write small tools for what it can't do yet, and use them again ([made-tools.md](made-tools.md)). |
 | `GROOT_TOOL_WRITER` | `same` | Who writes them: `same` (the account that answers), `claude_code`, `codex`, `anthropic`, `chatgpt`, `openai` or `openai_compatible`. |
-| `GROOT_TOOL_WRITER_MODEL` | empty | The model that writes them. Empty: the strongest one Groot knows there. Cleared when you change `GROOT_TOOL_WRITER` in Settings. |
+| `GROOT_TOOL_WRITER_MODEL` | empty | The model that writes them. Empty: the strongest one Groot knows there (`gpt-6.3-astra` on a ChatGPT plan). Cleared when you change `GROOT_TOOL_WRITER` in Settings. |
 | `GROOT_TOOL_WRITER_EFFORT` | `high` | How hard it thinks while writing. |
 | `GROOT_SMART_CONTEXT` | `true` | A smaller prompt for clear calendar and workspace questions. |
 | `GROOT_CONTEXT_TOKEN_BUDGET` | `0` | Compact context between questions above this token count. 0 turns it off. |
@@ -569,10 +570,10 @@ All in `.env` (see `.env.example`).
 | `GROOT_VOICE_TTS` | `say` on Mac, `piper` elsewhere | Engine that speaks answers and reminders. |
 | `GROOT_VOICE_TTS_VOICE` | empty | Voice for answers and reminders, e.g. `Rishi`, `Lekha`, or Kokoro's `af_heart`. |
 | `GROOT_VOICE_KOKORO_MODEL` | `fp32` on Mac, `int8` elsewhere | Kokoro's precision. |
-| `GROOT_VOICE_STT` | `apple` on Mac, `whisper` elsewhere | Engine that recognizes what you say. |
+| `GROOT_VOICE_STT` | `apple_dictation` on Mac, `whisper` elsewhere | Engine that recognizes what you say. `apple` is the Mac's other recognizer ([Voice](voice.md#indian-english-recognition)). |
 | `GROOT_VOICE_WHISPER_MODEL` | `base` | Model for `whisper`. |
 | `GROOT_VOICE_VOSK_MODEL` | empty | Vosk model folder; empty: the small one for your language. |
-| `GROOT_VOICE_WAKE` | `phrase` on Mac, `vosk` elsewhere | What listens for the wake phrase. |
+| `GROOT_VOICE_WAKE` | `apple` on Mac, `vosk` elsewhere | What listens for the wake phrase. |
 | `GROOT_VOICE_WAKE_PHRASES` | `hey groot, groot` | What wakes Groot while armed. |
 | `GROOT_VOICE_SLEEP_PHRASES` | `that's all, thanks groot, …` | What puts it back to sleep. |
 | `GROOT_VOICE_INTERRUPT_PHRASES` | `stop, wait, hold on, …` | What stops it mid-answer to listen. |
@@ -582,7 +583,7 @@ All in `.env` (see `.env.example`).
 | `GROOT_VOICE_CHIMES` | `system` on Mac, `tones` elsewhere | Listening sounds, or `off`. |
 | `GROOT_VOICE_INPUT_DEVICE` | empty | Microphone (`groot voice-devices`). |
 | `GROOT_VOICE_OUTPUT_DEVICE` | empty | Speaker, by name or number. |
-| `GROOT_VOICE_MIC` | `apple` on Mac, `portaudio` elsewhere | `apple` takes out what the Mac plays; `portaudio` records as is. |
+| `GROOT_VOICE_MIC` | `portaudio` | `portaudio` records as is; `apple`, on a Mac, takes out what the Mac plays. |
 
 ## 20. Extending Groot
 
@@ -618,7 +619,7 @@ and briefings are the same everywhere. What differs is what the client itself ca
 | Wake phrase and follow-ups | ⌥⇧/ | `voice-ctl arm`, or from the start on a Pi | `voice-ctl arm` | No | No |
 | Answer read aloud | Yes | Yes | `ask --speak` | Speak Text | No |
 | Stop an answer | Esc | `voice-ctl stop` | `voice-ctl stop` | No | `/stop` |
-| Talk over an answer | Yes, also over music | Yes, better with headphones | n/a | No | n/a |
+| Talk over an answer | Yes; over music with the `apple` microphone | Yes, better with headphones | n/a | No | n/a |
 | Review and confirm writes | Panel | Terminal | `actions`, `confirm`, `reject` | Yes | Buttons, `/waiting` |
 | To-dos | ⌥⇧T, the board's Today | Terminal | `todos`, `todo-done` | `GET /todos` | Ask |
 | Reminders | The board's Today | Terminal | `reminders` | `GET /reminders` | Ask |
