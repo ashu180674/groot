@@ -942,7 +942,9 @@ enum Main {
         if arguments.count >= 3, arguments[1] == "--listen" {
             Task {
                 do {
-                    try await listen(locale: Locale(identifier: arguments[2]), wake: arguments.contains("--wake"))
+                    try await listen(
+                        locale: Locale(identifier: arguments[2]), wake: arguments.contains("--wake"),
+                        dictation: arguments.contains("--dictation"))
                     exit(0)
                 } catch {
                     speechLine("error", String(describing: error))
@@ -961,11 +963,12 @@ enum Main {
             }
         }
         if arguments.count >= 3, arguments[1] == "--transcribe" {
-            let locale = Locale(identifier: arguments.count > 3 ? arguments[3] : "en-IN")
+            let dictation = arguments.contains("--dictation")
+            let locale = Locale(identifier: arguments.dropFirst(3).first { $0 != "--dictation" } ?? "en-IN")
             Task {
                 let started = Date()
                 do {
-                    print(try await transcribe(file: arguments[2], locale: locale))
+                    print(try await transcribe(file: arguments[2], locale: locale, dictation: dictation))
                     let seconds = String(format: "%.2fs\n", Date().timeIntervalSince(started))
                     FileHandle.standardError.write(Data(seconds.utf8))
                     exit(0)

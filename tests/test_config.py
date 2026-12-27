@@ -4,6 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from groot.config import Settings
+from groot.llm.registry import writer_model
 
 
 def make(tmp_path: Path, timezone: str, host: str = "127.0.0.1") -> Settings:
@@ -131,3 +132,33 @@ def test_notifications_go_to_the_chosen_banners_and_to_a_connected_bot(
 
     # Assert
     assert destinations == expected
+
+
+@pytest.mark.parametrize(
+    ("platform", "engines"),
+    [
+        ("darwin", ("apple_dictation", "apple", "portaudio")),
+        ("linux", ("whisper", "vosk", "portaudio")),
+    ],
+)
+def test_voice_engines_default_to_what_the_machine_has(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str, engines: tuple[str, str, str]
+) -> None:
+    # Arrange
+    monkeypatch.setattr("groot.config.sys.platform", platform)
+
+    # Act
+    settings = make(tmp_path, timezone="UTC")
+
+    # Assert
+    assert (settings.voice_stt, settings.voice_wake, settings.voice_mic) == engines
+
+
+def test_a_quick_model_answers_and_the_strongest_writes_tools_by_default(tmp_path: Path) -> None:
+    # Act
+    settings = make(tmp_path, timezone="UTC")
+
+    # Assert
+    assert (settings.llm_provider, settings.chatgpt_model) == ("chatgpt", "gpt-6.1-terra")
+    assert (settings.chatgpt_fast_mode, settings.effort) == (True, "low")
+    assert writer_model(settings) == "gpt-6.3-astra"

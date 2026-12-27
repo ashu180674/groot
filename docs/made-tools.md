@@ -27,7 +27,7 @@ so a stronger model writes it, and takes its time. Choose it in Settings → **M
 | Setting | What it does |
 | --- | --- |
 | `GROOT_TOOL_WRITER` | `same` (the account that answers you, the default), `claude_code`, `codex`, `chatgpt`, `anthropic`, `openai` or `openai_compatible` |
-| `GROOT_TOOL_WRITER_MODEL` | The model. Empty: the strongest one Groot knows there. The page says which that is |
+| `GROOT_TOOL_WRITER_MODEL` | The model. Empty: the strongest one Groot knows there, `gpt-6.3-astra` on a ChatGPT plan. The page says which that is |
 | `GROOT_TOOL_WRITER_EFFORT` | How hard it thinks: `low` to `max`, `high` by default |
 
 Claude Code and Codex run on this machine with your own sign-in and use that plan's allowance.
